@@ -82,11 +82,22 @@ def write(d, j, bin_off, ai, arr):
     a["min"], a["max"] = f.min(0).tolist(), f.max(0).tolist()
 
 
+def spec_opts(spec):
+    """One body glb spec 'file.glb|hide=0,1,2|gs|extra' -> (path, hidden submeshes, gs, extra). hide: a chest shape
+    add-on replaces those submeshes (as the body mod's .xl does with hide: [0, 1, 2]); gs: the body with its
+    GarmentSupport shape key applied (the shape the game shows under a garment that crushes it); extra: geometry
+    that is shown on the body but has no part in the body-to-body correspondence (nipple meshes)."""
+    path, *opts = spec.split("|")
+    hide = set()
+    for o in opts:
+        if o.startswith("hide="):
+            hide = {int(x) for x in o[5:].split(",")}
+    return path, hide, "gs" in opts, "extra" in opts
+
+
 def lod1(spec):
-    """(glb bytes, json, bin offset, [LOD 1 meshes]) of one body glb. spec 'file.glb|hide=0,1,2' leaves out those
-    submeshes (a chest shape add-on replaces them, as the body mod's .xl does with hide: [0, 1, 2])."""
-    path, _, opt = spec.partition("|")
-    hide = {int(x) for x in opt[5:].split(",")} if opt.startswith("hide=") else set()
+    """(glb bytes, json, bin offset, [LOD 1 meshes]) of one body glb spec (spec_opts)."""
+    path, hide, _, _ = spec_opts(spec)
     d, j, b = load(path)
     ms = []
     for m in j["meshes"]:
@@ -97,16 +108,47 @@ def lod1(spec):
     return d, j, b, ms
 
 
+def body_prims(paths):
+    """Every LOD 1 primitive of a body shape (glb specs joined with ';'), in the order all body arrays use:
+    -> [(part key (file stem, submesh), glb bytes, json, bin offset, primitive, positions, spec is 'extra')]."""
+    out = []
+    for p in paths.split(";"):
+        path, _, gs, extra = spec_opts(p)
+        stem = os.path.splitext(os.path.basename(path))[0].lower()
+        d, j, b, ms = lod1(p)
+        for m in ms:
+            k = re.match(r"submesh_(\d+)", m.get("name") or "")
+            tn = (m.get("extras") or {}).get("targetNames", [])
+            for pr in m["primitives"]:
+                P = read(d, j, b, pr["attributes"]["POSITION"])
+                if gs and "GarmentSupport" in tn and pr.get("targets"):
+                    t = pr["targets"][tn.index("GarmentSupport")].get("POSITION")
+                    if t is not None:
+                        P = P + read(d, j, b, t)
+                if "ride" in p.split("|")[1:]:
+                    # geometry that sits on the body (nipples): it rides along when the chest has another shape
+                    # (a chest add-on, the crushed body), carried from the plain body to this shape
+                    import fit2
+
+                    here = ";".join(q for q in paths.split(";") if not spec_opts(q)[3])
+                    plain = ";".join(
+                        spec_opts(q)[0]
+                        for q in here.split(";")
+                        if os.path.basename(os.path.dirname(os.path.dirname(spec_opts(q)[0]))).lower() != "shapes"
+                    )
+                    if here != plain:
+                        P = fit2.carry(P, plain, here)[0]
+                out.append(((stem, int(k.group(1)) if k else 0), d, j, b, pr, P, extra))
+    return out
+
+
 def body_points(paths):
     """LOD 1 positions + normals of a body shape (one glb or several joined with ';')."""
     pts, nrm = [], []
-    for p in paths.split(";"):
-        d, j, b, ms = lod1(p)
-        for m in ms:
-            for pr in m["primitives"]:
-                pts.append(read(d, j, b, pr["attributes"]["POSITION"]))
-                if "NORMAL" in pr["attributes"]:
-                    nrm.append(read(d, j, b, pr["attributes"]["NORMAL"]))
+    for _, d, j, b, pr, P, _ in body_prims(paths):
+        pts.append(P)
+        if "NORMAL" in pr["attributes"]:
+            nrm.append(read(d, j, b, pr["attributes"]["NORMAL"]))
     return np.vstack(pts), (np.vstack(nrm) if nrm else None)
 
 
@@ -115,7 +157,7 @@ _SHAPE = {}
 
 def forget_bodies():
     """Empty every cache that holds body shapes (a body was read again from a changed body file)."""
-    for c in (_SHAPE, _FIELD, _SURF, _BSKIN, _TREES, _TIPS):
+    for c in (_SHAPE, _FIELD, _SURF, _SUV, _BSKIN, _TREES, _TIPS, _CORR):
         c.clear()
 
 
@@ -128,6 +170,7 @@ def shape(paths):
 
 
 _FIELD = {}
+_CORR = {}  # fit2: body-to-body correspondences and UV locators
 
 
 def field(src, tgt):
@@ -347,20 +390,30 @@ _SURF = {}
 def surface(paths):
     """(positions, unit normals, triangles, kd-tree of triangle centres) of a body's LOD 1 surface, cached."""
     if paths not in _SURF:
-        Ps, Ns, Fs, o = [], [], [], 0
-        for p in paths.split(";"):
-            d, j, b, ms = lod1(p)
-            for m in ms:
-                for pr in m["primitives"]:
-                    P = read(d, j, b, pr["attributes"]["POSITION"])
-                    Ps.append(P)
-                    Ns.append(read(d, j, b, pr["attributes"]["NORMAL"]))
-                    Fs.append(read_index(d, j, b, pr["indices"]).reshape(-1, 3) + o)
-                    o += len(P)
+        Ps, Ns, Fs, UVs, part, keys, o = [], [], [], [], [], [], 0
+        for key, d, j, b, pr, P, extra in body_prims(paths):
+            Ps.append(P)
+            Ns.append(read(d, j, b, pr["attributes"]["NORMAL"]))
+            Fs.append(read_index(d, j, b, pr["indices"]).reshape(-1, 3) + o)
+            uv = pr["attributes"].get("TEXCOORD_0")
+            UVs.append(read(d, j, b, uv) if uv is not None else np.zeros((len(P), 2)))
+            part.append(np.full(len(P), -1 if extra or uv is None else len(keys)))
+            keys.append(key)
+            o += len(P)
         P, N, F = np.vstack(Ps), np.vstack(Ns), np.vstack(Fs)
-        N /= np.linalg.norm(N, axis=1, keepdims=True)
+        N /= np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-12)
         _SURF[paths] = (P, N, F, cKDTree(P[F].mean(1)))
+        _SUV[paths] = (np.vstack(UVs), np.concatenate(part), keys)
     return _SURF[paths]
+
+
+_SUV = {}
+
+
+def surface_uv(paths):
+    """(UV per vertex, part number per vertex (-1: extra geometry), [part key (file stem, submesh)]) of surface()."""
+    surface(paths)
+    return _SUV[paths]
 
 
 def read_index(d, j, b, ai):
@@ -584,10 +637,77 @@ def copy_weights(d, j, b, pr, Q, tgt, near=0.015, far=0.04):
     return int(ok.sum())
 
 
+ENGINE = 2  # 2: fit 2.0 (fit2.py); 1: the 1.9 engine (move), kept for comparison
+
+
+def gs_spec(spec):
+    """The body spec with every part's GarmentSupport shape key applied: the body as shown under a garment that
+    crushes it."""
+    return ";".join(p if spec_opts(p)[2] else p + "|gs" for p in spec.split(";"))
+
+
+def crush_zone(spec):
+    """Per vertex of surface(spec): True where the body's GarmentSupport shape key moves it by more than 0.1 mm."""
+    k = ("zone", spec)
+    if k not in _CORR:
+        _CORR[k] = (
+            np.linalg.norm(surface(gs_spec(spec))[0] - surface(spec)[0], axis=1) > 1e-4
+        )
+    return _CORR[k]
+
+
+def refit_lods(parts, src, tgt, inner=None, shown=None):
+    """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
+    garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
+    together (shared seams stay closed). shown: target body shapes to clear (default [tgt]).
+    -> ([new positions], lifted out of the skin, lifted over the inner layers, [rotation per vertex], rigid parts,
+    [original height over the source skin per vertex])."""
+    import fit2
+
+    out, rots, h0s = [None] * len(parts), [None] * len(parts), [None] * len(parts)
+    pushed = lifted = rigid = 0
+    bs = fit2.base(src)
+    for lod in sorted({p["lod"] for p in parts}):
+        ix = [i for i, p in enumerate(parts) if p["lod"] == lod]
+        grp = [parts[i] for i in ix]
+        # the source body as the game showed it under this garment: crushed where the garment's cap paint is black
+        hv = None
+        if any(p.get("cap") is not None for p in grp) and crush_zone(bs).any():
+            hv = []
+            for p in grp:
+                hb = skin_height(p["P"], bs)[0]
+                if p.get("cap") is not None:
+                    hb = np.where(
+                        p["cap"] < 0.5, skin_height(p["P"], gs_spec(bs))[0], hb
+                    )
+                hv.append(hb)
+        sig = [p.get("sig") for p in grp]
+        Qs, info = fit2.fit(
+            [p["P"] for p in grp],
+            [p.get("F") for p in grp],
+            src,
+            tgt,
+            shown,
+            hv,
+            sig if all(x is not None for x in sig) else None,
+        )
+        rigid += info["rigid"]
+        for i, Q, m, r, h in zip(ix, Qs, info["lifted"], info["rot"], info["h0"]):
+            if inner:
+                lifted += layer_push(Q, inner.get(lod, inner.get(1)), tgt)
+            out[i], rots[i], h0s[i] = Q, r, h
+            pushed += int(m.sum())
+    return out, pushed, lifted, rots, rigid, h0s
+
+
 def refit_parts(parts, src, tgt, inner=None, also=None):
-    """move() + layer_push() for the parts of one mesh: parts = [(LOD key, positions)], inner = {LOD key: inner layer
-    positions} (a LOD the inner layers lack uses their LOD 1). -> ([new positions], pushed out of the skin, lifted
-    over the inner layers)."""
+    """The refit of the parts of one mesh without connectivity (the own mesh reader): parts = [(LOD key,
+    positions)], inner = {LOD key: inner layer positions} (a LOD the inner layers lack uses their LOD 1).
+    -> ([new positions], pushed out of the skin, lifted over the inner layers)."""
+    if ENGINE == 2:
+        shown = [tgt] + ([also] if also else [])
+        r = refit_lods([dict(lod=lod, P=P) for lod, P in parts], src, tgt, inner, shown)
+        return r[0], r[1], r[2]
     out, pushed, lifted = [], 0, 0
     for lod, P in parts:
         Q, n = move(P, src, tgt, also=also)
@@ -604,11 +724,37 @@ def lod_of(name):
     return int(m.group(1)) if m else 1
 
 
-def refit_glb(gar, out, src, tgt, inner=None, weights=False, also=None):
-    """refit_parts() applied to a WolvenKit glb export. Only POSITION bytes change (and with weights=True the skin
-    weights near the body, copy_weights): indices, UVs and normals stay identical. The GarmentSupport morph (the
-    squashed shape the game shows while another layer is worn over the garment) is refit too: its delta is made
-    again from the refit squashed shape, else it would squash the garment into the target body.
+CAP, GSW = "_GARMENTSUPPORTCAP", "_GARMENTSUPPORTWEIGHT"
+
+
+def save_glb(out, d, j):
+    jb = json.dumps(j, separators=(",", ":")).encode()
+    jb += b" " * ((4 - len(jb) % 4) % 4)
+    rest = d[20 + struct.unpack_from("<I", d, 12)[0] :]
+    body = struct.pack("<II", len(jb), 0x4E4F534A) + jb + rest
+    open(out, "wb").write(struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body)
+
+
+def refit_glb(
+    gar,
+    out,
+    src,
+    tgt,
+    inner=None,
+    weights=False,
+    also=None,
+    shown=None,
+    red_cap=False,
+    stats=None,
+):
+    """The refit of a WolvenKit glb export. POSITION changes (and with weights=True the skin weights near the body,
+    copy_weights); indices and UVs stay identical. Fit 2.0 also turns NORMAL / TANGENT with the surface and can
+    paint the garment-support cap red over the part of the body its GarmentSupport key moves (red_cap: the garment
+    then leaves the body there as it is, so the body keeps the shape the garment is fit to).
+    The GarmentSupport morph (the squashed shape the game shows while another layer is worn over the garment) is
+    refit too: its delta is made again from the refit squashed shape, fit to the target body as it shows crushed.
+    shown: target body shapes the rest shape must clear (default: tgt and `also`).
+    stats: a dict that gets the fit report (fit2.report) of the highest LOD.
     -> (vertices, pushed out of the skin, lifted over inner layers, [(LOD, new positions)], vertices that got the
     body's weights, primitives whose garment support was refit)."""
     d, j, b = load(gar)
@@ -622,23 +768,99 @@ def refit_glb(gar, out, src, tgt, inner=None, weights=False, also=None):
     }
     acc = [(lod, pr["attributes"]["POSITION"]) for lod, pr in prims]
     parts = [(lod, read(d, j, b, ai)) for lod, ai in acc]
-    Qs, inside, lifted = refit_parts(parts, src, tgt, inner, also)
     copied = gs = 0
-    for (_, ai), (_, pr), (_, P), Q in zip(acc, prims, parts, Qs):
-        if id(pr) in gsk and gsk[id(pr)] < len(pr["targets"]):
-            ti = pr["targets"][gsk[id(pr)]].get("POSITION")
-            if ti is not None:
-                D = read(d, j, b, ti)
-                write(d, j, b, ti, move(P + D, src, tgt, also=also)[0] - Q)
+    if ENGINE != 2:
+        Qs, inside, lifted = refit_parts(parts, src, tgt, inner, also)
+        for (_, ai), (_, pr), (_, P), Q in zip(acc, prims, parts, Qs):
+            if id(pr) in gsk and gsk[id(pr)] < len(pr["targets"]):
+                ti = pr["targets"][gsk[id(pr)]].get("POSITION")
+                if ti is not None:
+                    D = read(d, j, b, ti)
+                    write(d, j, b, ti, move(P + D, src, tgt, also=also)[0] - Q)
+                    gs += 1
+            write(d, j, b, ai, Q)
+            if weights:
+                copied += copy_weights(d, j, b, pr, Q, tgt)
+    else:
+        import fit2
+
+        full = []
+        for (lod, pr), (_, P) in zip(prims, parts):
+            at = pr["attributes"]
+            sk = prim_skin(d, j, b, pr)
+            full.append(
+                dict(
+                    lod=lod,
+                    P=P,
+                    F=read_index(d, j, b, pr["indices"]).reshape(-1, 3)
+                    if "indices" in pr
+                    else None,
+                    cap=read_vals(d, j, b, at[CAP])[:, 0] if CAP in at else None,
+                    sig=np.hstack([sk[0], sk[1]]) if sk else None,
+                )
+            )
+        if any(p["sig"] is None for p in full):
+            for p in full:
+                p["sig"] = None
+        else:  # one width for all (primitives can have 4 or 8 influences)
+            k = max(p["sig"].shape[1] for p in full)
+            for p in full:
+                p["sig"] = np.hstack(
+                    [p["sig"], np.zeros((len(p["sig"]), k - p["sig"].shape[1]))]
+                )
+        shown = shown or ([tgt] + ([also] if also else []))
+        Qs, inside, lifted, rots, rigid, h0s = refit_lods(full, src, tgt, inner, shown)
+        # the squashed shape: made for the source body as shown crushed, fit to the target body as shown crushed
+        sq = [
+            (i, pr["targets"][gsk[id(pr)]].get("POSITION"))
+            for i, (_, pr) in enumerate(prims)
+            if id(pr) in gsk and gsk[id(pr)] < len(pr["targets"])
+        ]
+        sq = [(i, ti) for i, ti in sq if ti is not None]
+        if sq:
+            # placed like the rest shape (by its height over the body as authored), then cleared against the target
+            # body as it shows crushed; cap 0: its visibility is judged against the crushed source body
+            G = refit_lods(
+                [dict(full[i], P=full[i]["P"] + read(d, j, b, ti), cap=np.zeros(len(full[i]["P"]))) for i, ti in sq],
+                src,
+                tgt,
+                None,
+                [gs_spec(s) for s in shown],
+            )[0]
+            for (i, ti), g in zip(sq, G):
+                write(d, j, b, ti, g - Qs[i])
                 gs += 1
-        write(d, j, b, ai, Q)
-        if weights:
-            copied += copy_weights(d, j, b, pr, Q, tgt)
-    jb = json.dumps(j, separators=(",", ":")).encode()
-    jb += b" " * ((4 - len(jb) % 4) % 4)
-    rest = d[20 + struct.unpack_from("<I", d, 12)[0] :]
-    body = struct.pack("<II", len(jb), 0x4E4F534A) + jb + rest
-    open(out, "wb").write(struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body)
+        zone = crush_zone(fit2.base(tgt)) if red_cap else None
+        for (_, ai), (_, pr), Q, Rm in zip(acc, prims, Qs, rots):
+            at = pr["attributes"]
+            write(d, j, b, ai, Q)
+            for k in ("NORMAL", "TANGENT"):
+                if k in at:
+                    V = read(d, j, b, at[k])
+                    V[:, :3] = np.einsum("nij,nj->ni", Rm, V[:, :3])
+                    write(d, j, b, at[k], V)
+            if red_cap and CAP in at and zone.any():
+                # red where the vertex sits over the part of the body its GarmentSupport key moves
+                fv = skin_height(Q, fit2.base(tgt), faces=True)[3]
+                C = read_vals(d, j, b, at[CAP])
+                C[zone[fv].any(1), 0] = 1.0
+                write_vals(d, j, b, at[CAP], C)
+            if weights:
+                copied += copy_weights(d, j, b, pr, Q, tgt)
+        if stats is not None:
+            top = min(p["lod"] for p in full)
+            l1 = [i for i, p in enumerate(full) if p["lod"] == top]
+            stats.update(
+                fit2.report(
+                    [full[i]["P"] for i in l1],
+                    [Qs[i] for i in l1],
+                    [full[i]["F"] for i in l1],
+                    [h0s[i] for i in l1],
+                    shown,
+                )
+            )
+            stats["rigid"] = rigid
+    save_glb(out, d, j)
     return (
         sum(len(P) for _, P in parts),
         inside,
@@ -1283,6 +1505,31 @@ def inner_layers(slot, worn):
 # ---------------- one outfit ----------------
 
 
+def chest_role(slot, pts, src):
+    """How a garment is worn on the chest: 'inner' (next to the skin: bras, tops, bodysuits, pasties in a chest
+    slot), 'outer' (worn over other clothes: jackets, coats) or 'other' (not a chest-slot item: the bare chest shows
+    under it unless a chest item is worn too). From the item's outfit slot; without one, from how close the mesh
+    sits to the chest (median height under 12 mm over the skin within 12 cm of the breast tips = inner).
+    ponytail: one median for the whole mesh; a per-item answer needs the item list of the 2.0 plan."""
+    if slot:
+        group = LAYER_SLOTS[slot][0]
+        if group == "legs":
+            return "other"
+        return "inner" if slot in ("TorsoUnder", "TorsoInner", "BodyUnder", "BodyInner") else "outer"
+    tips = breast_tips(src)
+    near = pts[np.linalg.norm(pts[:, None] - tips[None], axis=2).min(1) < 0.12]
+    if len(near) < 20:
+        return "outer"
+    return "inner" if np.median(np.abs(skin_height(near, src)[0])) < 0.012 else "outer"
+
+
+def with_nipples(cage, key):
+    r"""The body shape `cage` of body key plus the body's nipple mesh (cages\<key>\nipples\*.glb, when the body
+    has one): the surface a garment must clear. The nipples ride along when the shape is a chest add-on."""
+    g = sorted(glob.glob(os.path.join(os.path.dirname(spec_opts(cage.split(";")[0])[0]), "nipples", "*.glb")))
+    return cage + ";" + g[0] + "|extra|ride" if g else cage
+
+
 SHAPE_TAG = re.compile(r"\bhyst_boobs_[a-z]+\b")
 MESH_PATH = re.compile(r"\*?[A-Za-z0-9_\\/.\-{}]+\.mesh")
 ENT_PATH = re.compile(r"\*?[A-Za-z0-9_\\/.\-{}]+\.ent\b")
@@ -1494,9 +1741,10 @@ def refit_mod(
             % (body_name(tgt), ", ".join(os.path.basename(t) for t in replaced))
         )
     slots = {}
-    if len(jobs) > 1:
+    if len(jobs) > 1 or ENGINE == 2:
         slots = garment_slots(src, js, tweak_items(origin or arcs), sx, wk, game)
         slots = {s: slots[s] for s, _ in jobs if s in slots}
+    if len(jobs) > 1:
         rank = lambda s: LAYER_SLOTS[slots[s]][1] if s in slots else 0
         jobs.sort(key=lambda st: rank(st[0]))  # inner layers first
         if any(under(a, b) for a in slots.values() for b in slots.values()):
@@ -1508,7 +1756,7 @@ def refit_mod(
                     if s in slots
                 )
             )
-    both_said = []
+    both_said, said = [], set()
     worn = []  # (slot, [(LOD, refit positions)]) of the refit garments with a layer slot
     done, glbs = [], {}
 
@@ -1544,7 +1792,7 @@ def refit_mod(
         if c_tgt == cages[tgt]:
             also = shape_cage(cages[tgt], tgt, bodies()["bodies"][tgt].get("uncovered"))
             also = also if also != cages[tgt] else None
-        if also and not both_said:
+        if also and not both_said and ENGINE != 2:
             both_said.append(1)
             log(
                 "  Fit to both of %s's chest shapes (under clothes and bare), with extra room under the breasts"
@@ -1588,11 +1836,39 @@ def refit_mod(
         os.makedirs(os.path.join(raw, tdir), exist_ok=True)
         os.makedirs(os.path.join(pack, tdir), exist_ok=True)
         inner = inner_layers(slots.get(s), worn)
+        # fit 2.0: which chest the game shows under this garment
+        shown, red_cap, role = None, False, None
+        if ENGINE == 2:
+            role = chest_role(slots.get(s), pts, c_src)
+            nip = lambda c: with_nipples(c, tgt)
+            if also and role == "inner":
+                # an innermost chest garment: its cap is painted red over the chest, so the body keeps its normal
+                # shape under it and the garment fits that shape alone, as tight as its author made it
+                shown, red_cap = [nip(c_tgt)], bool(bodies()["bodies"][tgt].get("cap_red"))
+            else:
+                shown = [nip(c_tgt)] + ([nip(also)] if also else [])
+            if also and role not in said:
+                said.add(role)
+                log(
+                    "  %s: %s"
+                    % (
+                        os.path.basename(t),
+                        "worn next to the skin on the chest: fit to %s's normal chest, the body keeps that shape "
+                        "under it" % body_name(tgt)
+                        if role == "inner"
+                        else "fit to both of %s's chest shapes (under clothes and bare)" % body_name(tgt),
+                    )
+                )
         lift = lambda k: ", %d lifted over the layer under it" % k if k else ""
         if own:  # split by render chunk: each chunk's LOD meets the same LOD of the inner layers
             cut = np.cumsum([n for _, _, n in own.spans])[:-1]
             parts = list(zip(own.lods, np.split(pts, cut)))
-            Qs, pushed, lifted = refit_parts(parts, c_src, c_tgt, inner, also)
+            if ENGINE == 2:
+                Qs, pushed, lifted = refit_lods(
+                    [dict(lod=lod, P=P) for lod, P in parts], c_src, c_tgt, inner, shown
+                )[:3]
+            else:
+                Qs, pushed, lifted = refit_parts(parts, c_src, c_tgt, inner, also)
             try:
                 data = own_refit(own, from_glb_space(np.vstack(Qs)))
             except Exception as e:
@@ -1621,8 +1897,9 @@ def refit_mod(
         os.makedirs(os.path.dirname(g2), exist_ok=True)
         shutil.copy(g, g2)
         try:
+            stats = {}
             nv, pushed, lifted, parts, copied, gs = refit_glb(
-                g, tglb, c_src, c_tgt, inner, copy_moves, also
+                g, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap, stats
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
             skipped.append(
@@ -1643,6 +1920,10 @@ def refit_mod(
                 + (", its squashed shape (garment support) refit too" if gs else ""),
             )
         )
+        if stats:
+            import fit2
+
+            log("    " + fit2.report_text(stats))
         shutil.copy(meshes[s], os.path.join(pack, t))
         done.append((s, t))
         if s in slots:

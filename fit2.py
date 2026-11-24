@@ -1,0 +1,492 @@
+"""Fit 2.0: the geometry of a refit.
+
+1. Body-to-body correspondence by UV (corr, carry): the bodies share their skin textures, so the same UV in the same
+   body part is the same anatomical spot. Nearest-3D only where the UV layouts differ (vanilla's lower legs / feet).
+2. Height-preserving carry: a garment vertex near the skin goes to the same anatomical spot of the target body, at its
+   own original height over the skin (bind -> carry).
+3. Mesh-aware solve (solve): the pointwise carry is a constraint only where it is reliable (close to the skin, one
+   clear closest skin point); the rest of the garment follows on its own connectivity (Laplacian of the displacement,
+   coincident split vertices welded), so loose and bridging parts keep their shape.
+4. Rigid parts (same skin weights on every vertex of a connected part) move by one best-fit rigid transform.
+5. Collision safety net against the body as the game shows it, offsets smoothed over the mesh, the order of stacked
+   layers kept (clear).
+6. Per-vertex rotation of the deformation, for normals and tangents (rotations).
+"""
+
+import numpy as np
+import scipy.sparse as sp
+import scipy.sparse.linalg as spl
+from scipy.sparse.csgraph import connected_components
+from scipy.spatial import cKDTree
+
+import refit as R
+
+UV_TOL = 0.003  # UV distance up to which two bodies' UVs count as the same spot
+NEAR, FAR = (
+    0.010,
+    0.035,
+)  # m over the skin: full pointwise constraint up to NEAR, none from FAR
+MINVIS = 0.001  # m: the least clearance of a visible vertex over a body that is shown as it is
+KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
+PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
+HARD = 30.0  # weight of a fully reliable pointwise constraint
+
+
+def base(spec):
+    """The body spec without its 'extra' geometry: the surface the correspondence works on."""
+    return ";".join(p for p in spec.split(";") if not R.spec_opts(p)[3])
+
+
+def _unit(v):
+    return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
+
+
+# ---------------- 1. correspondence ----------------
+
+
+def _locator(tgt, keys):
+    """UV triangles of target parts `keys` (part numbers): (triangle numbers, their UVs, kd-tree of UV centres)."""
+    ck = ("loc", tgt, keys)
+    if ck not in R._CORR:
+        F = R.surface(tgt)[2]
+        UV, part, _ = R.surface_uv(tgt)
+        fsel = np.nonzero(np.isin(part[F[:, 0]], keys))[0]
+        tri = UV[F[fsel]]
+        R._CORR[ck] = (fsel, tri, cKDTree(tri.mean(1)))
+    return R._CORR[ck]
+
+
+def _part_map(src, tgt):
+    """{source part number: (target part numbers)}: the same file + submesh when the target has it, else the target
+    parts no source part matches (a chest add-on mesh stands in for the hidden chest submeshes)."""
+    ks, kt = R.surface_uv(src)[2], R.surface_uv(tgt)[2]
+    rest = tuple(i for i, k in enumerate(kt) if k not in ks)
+    return {i: ((kt.index(k),) if k in kt else rest) for i, k in enumerate(ks)}
+
+
+def uv_locate(uv, part, X, src, tgt):
+    """Where UVs `uv` of source parts `part` lie on target body tgt: -> (triangle corners (n, 3) into surface(tgt),
+    barycentric weights, UV miss). Among triangles that hold the UV (mirrored halves share UVs) the one nearest in
+    3D to X wins. miss = inf where the target has no such part."""
+    Pt, _, Ft, t3d = R.surface(tgt)
+    UVt, partt, _ = R.surface_uv(tgt)
+    n = len(uv)
+    f, bu, miss = np.zeros((n, 3), np.int64), np.zeros((n, 3)), np.full(n, np.inf)
+    pm = _part_map(src, tgt)
+    z = np.zeros((1, 1, 1))
+    for p in np.unique(part):
+        keys = pm.get(int(p), ())
+        sel = np.nonzero(part == p)[0]
+        if p < 0 or not keys:
+            continue
+        fsel, tri, tree = _locator(tgt, keys)
+        if not len(fsel):
+            continue
+        k = min(16, len(fsel))
+        for s in range(0, len(sel), 20000):
+            i = sel[s : s + 20000]
+            # candidates: the k nearest triangles in UV, and the k nearest in 3D (toes and fingers stack many UV
+            # charts on each other; the bodies are close enough there for the 3D neighbours to hold the right one)
+            tg = fsel[tree.query(uv[i], k=k)[1].reshape(len(i), k)]
+            t3 = t3d.query(X[i], k=k)[1].reshape(len(i), k)
+            tg = np.concatenate([tg, t3], 1)
+            T = np.concatenate([UVt[Ft[tg]], np.zeros(tg.shape + (3, 1))], -1)
+            x = np.concatenate([uv[i], np.zeros((len(i), 1))], 1)[:, None]
+            U = R.closest_on_triangles(x, T[..., 0, :], T[..., 1, :], T[..., 2, :])
+            dd = np.linalg.norm(x - (U[..., None] * T).sum(-2), axis=-1)
+            dd[~np.isin(partt[Ft[tg][..., 0]], keys)] = np.inf
+            fc = Ft[tg]
+            d3 = np.linalg.norm(
+                (U[..., None] * Pt[fc]).sum(-2) - X[i][:, None], axis=-1
+            )
+            hitc = dd < 1e-4  # triangles that hold the UV: the nearest in 3D; none: the nearest in UV
+            best = np.where(hitc.any(1), np.where(hitc, d3, np.inf).argmin(1), (dd + 0.01 * d3).argmin(1))
+            r = np.arange(len(i))
+            f[i], bu[i], miss[i] = fc[r, best], U[r, best], dd[r, best]
+    return f, bu, miss
+
+
+def corr(src, tgt):
+    """Correspondence src body -> tgt body per source vertex (cached): dict with
+    T: target point (same UV in the same part; nearest target vertex, smoothed, where the UVs don't match),
+    ok: UV match, w: 1 where the UV mapping is used, fading to 0 within 2 cm of a vertex without a match,
+    D: displacement field (w * UV + (1 - w) * nearest-3D), Dnn: the nearest-3D field alone, tree: kd-tree of the
+    source vertices."""
+    ck = ("corr", src, tgt)
+    if ck not in R._CORR:
+        Ps = R.surface(src)[0]
+        Pt = R.surface(tgt)[0]
+        UV, part, _ = R.surface_uv(src)
+        f, bu, miss = uv_locate(UV, part, Ps, src, tgt)
+        ok = miss < UV_TOL
+        Tuv = (bu[..., None] * Pt[f]).sum(1)
+        stree = cKDTree(Ps)
+        Dnn = R.skin_height(Ps, tgt)[1] - Ps  # nearest point of the target's skin
+        nb = stree.query(Ps, k=6)[1]
+        for _ in range(2):
+            Dnn = Dnn[nb].mean(1)
+        # a lone wrong hit (toes: stacked UV charts): far off what its neighbours do -> treated as no match
+        ok &= np.linalg.norm(Tuv - Ps - np.median((Tuv - Ps)[nb], axis=1), axis=1) < 0.02
+        w = np.ones(len(Ps))
+        if not ok.all():
+            w = np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1)
+        D = np.where(ok[:, None], w[:, None] * (Tuv - Ps), 0) + (1 - w)[:, None] * Dnn
+        R._CORR[ck] = dict(T=Ps + D, ok=ok, w=w, D=D, Dnn=Dnn, tree=stree, miss=miss)
+    return R._CORR[ck]
+
+
+def bind(X, spec, k=32):
+    """Closest point of body surface `spec` for points X: -> dict h (signed height), q (skin point), fv (triangle
+    corners), bu (barycentric weights), n (interpolated unit normal at q), amb (True where a second, separate part of
+    the skin is almost as close: between the breasts, in the armpit, between the legs)."""
+    P, N, F, tree = R.surface(spec)
+    n = len(X)
+    out = dict(
+        h=np.zeros(n),
+        q=np.zeros((n, 3)),
+        fv=np.zeros((n, 3), np.int64),
+        bu=np.zeros((n, 3)),
+        n=np.zeros((n, 3)),
+        amb=np.zeros(n, bool),
+    )
+    for s in range(0, n, 10000):
+        x = X[s : s + 10000]
+        sl = slice(s, s + len(x))
+        f = F[tree.query(x, k=k)[1]]
+        U = R.closest_on_triangles(x[:, None], P[f[..., 0]], P[f[..., 1]], P[f[..., 2]])
+        c = (U[..., None] * P[f]).sum(-2)
+        dd = np.linalg.norm(x[:, None] - c, axis=-1)
+        best = dd.argmin(1)
+        r = np.arange(len(x))
+        cq, u, fb, d0 = c[r, best], U[r, best], f[r, best], dd[r, best]
+        nn = _unit((u[:, :, None] * N[fb]).sum(1))
+        sg = np.sign(((x - cq) * nn).sum(1))
+        sg[sg == 0] = 1
+        # a second sheet: a candidate skin point well away from the closest one (further than the point is from the
+        # skin, at least 1.5 cm), facing another way, and not much further from the point than the closest
+        # a second sheet: a candidate skin point away from the closest one (at least 1.5 cm, and further than the
+        # point is from the skin) that is clearly nearer to the point than it would be on flat skin, and not much
+        # further from the point than the closest
+        gap = np.linalg.norm(c - cq[:, None], axis=-1)
+        other = (gap > np.maximum(1.5 * d0, 0.015)[:, None]) & (dd < 0.8 * np.sqrt(d0[:, None] ** 2 + gap**2))
+        d2 = np.where(other, dd, np.inf).min(1)
+        out["amb"][sl] = d2 < 2.0 * d0 + 0.004
+        out["h"][sl], out["q"][sl], out["fv"][sl], out["bu"][sl], out["n"][sl] = (
+            d0 * sg,
+            cq,
+            fb,
+            u,
+            nn,
+        )
+    return out
+
+
+def rotate(v, a, b):
+    """Vectors v turned by the smallest rotation that takes unit vectors a onto b (row-wise, Rodrigues)."""
+    k = np.cross(a, b)
+    s = np.linalg.norm(k, axis=1, keepdims=True)
+    c = (a * b).sum(1, keepdims=True)
+    k = k / np.maximum(s, 1e-12)
+    out = v * c + np.cross(k, v) * s + k * (k * v).sum(1, keepdims=True) * (1 - c)
+    return np.where(s > 1e-9, out, v)
+
+
+def carry(X, src, tgt, b=None):
+    """Garment points X bound to body src (b = bind(X, src)) -> (their place on body tgt: the same anatomical skin
+    point, the same offset from it turned with the skin's normal; target skin point; target normal)."""
+    b = b or bind(X, src)
+    c = corr(src, tgt)
+    Pt, Nt, _, _ = R.surface(tgt)
+    UV, part, _ = R.surface_uv(src)
+    fv, bu = b["fv"], b["bu"]
+    uv = (bu[..., None] * UV[fv]).sum(1)
+    f, tb, miss = uv_locate(uv, part[fv[:, 0]], b["q"], src, tgt)
+    w = (bu * c["w"][fv]).sum(1)
+    w[miss >= UV_TOL] = 0
+    p = (tb[..., None] * Pt[f]).sum(1)
+    n = (tb[..., None] * Nt[f]).sum(1)
+    fb = np.nonzero(w < 1)[0]
+    if len(fb):  # no UV match here: the nearest-3D field, then onto the target's skin
+        g = bind(b["q"][fb] + (bu[fb][..., None] * c["Dnn"][fv[fb]]).sum(1), tgt)
+        p[fb] = w[fb, None] * p[fb] + (1 - w[fb, None]) * g["q"]
+        n[fb] = w[fb, None] * n[fb] + (1 - w[fb, None]) * g["n"]
+    n = _unit(n)
+    return p + rotate(X - b["q"], b["n"], n), p, n
+
+
+def field(X, src, tgt):
+    """X moved by the body displacement field (inverse-distance weights of the 8 nearest source body vertices)."""
+    c = corr(src, tgt)
+    dist, nb = c["tree"].query(X, k=8)
+    w = 1.0 / np.maximum(dist, 1e-4) ** 2
+    w /= w.sum(1, keepdims=True)
+    return X + (c["D"][nb] * w[..., None]).sum(1)
+
+
+# ---------------- 3. the garment's own connectivity ----------------
+
+
+def weld(X, F):
+    """Coincident vertices as one: -> (welded positions, vertex -> welded index, unique welded edges)."""
+    _, first, inv = np.unique(
+        np.round(X / 1e-5).astype(np.int64),
+        axis=0,
+        return_index=True,
+        return_inverse=True,
+    )
+    inv = inv.ravel()
+    if F is None or not len(F):
+        return X[first], inv, np.zeros((0, 2), np.int64)
+    W = inv[F]
+    E = np.vstack([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]])
+    E = np.unique(np.sort(E[E[:, 0] != E[:, 1]], axis=1), axis=0)
+    return X[first], inv, E
+
+
+def laplacian(n, E):
+    i, j = E[:, 0], E[:, 1]
+    A = sp.coo_matrix((np.ones(len(E)), (i, j)), shape=(n, n))
+    A = (A + A.T).tocsr()
+    return sp.diags(np.asarray(A.sum(1)).ravel()) - A, A
+
+
+def solve(X, E, target, weight, prior):
+    """Positions that follow `target` where `weight` is high and elsewhere keep the garment's shape: minimises
+    sum over edges |d_i - d_j|^2 + weight_i |d_i - (target_i - X_i)|^2 + PRIOR |d_i - (prior_i - X_i)|^2 over the
+    displacement d (one sparse solve, three right-hand sides)."""
+    n = len(X)
+    if not len(E):
+        a = (HARD * weight)[:, None]
+        return X + (a * (target - X) + PRIOR * (prior - X)) / (a + PRIOR)
+    L, _ = laplacian(n, E)
+    c = HARD * weight
+    A = (L + sp.diags(c + PRIOR)).tocsc()
+    rhs = c[:, None] * (target - X) + PRIOR * (prior - X)
+    lu = spl.splu(A)
+    return X + np.column_stack([lu.solve(rhs[:, k]) for k in range(3)])
+
+
+def kabsch(A, B, w=None):
+    """Best rigid transform (rotation R, translation t) taking points A onto B: B ~ A @ R.T + t."""
+    w = np.ones(len(A)) if w is None else w
+    ca, cb = (A * w[:, None]).sum(0) / w.sum(), (B * w[:, None]).sum(0) / w.sum()
+    H = ((A - ca) * w[:, None]).T @ (B - cb)
+    U, _, Vt = np.linalg.svd(H)
+    d = np.sign(np.linalg.det(Vt.T @ U.T)) or 1.0
+    Rm = Vt.T @ np.diag([1, 1, d]) @ U.T
+    return Rm, cb - ca @ Rm.T
+
+
+def rigid_parts(n, E, sig):
+    """Connected parts of the welded mesh that move as one stiff piece in game: every vertex has the same skin
+    weights (sig: one row per vertex that is equal for equal weights; None: no skin). A whole garment hanging on one
+    bone counts too. -> (part label per vertex, [labels of the rigid parts])."""
+    G = sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n))
+    ncomp, lab = connected_components(G, directed=False)
+    if sig is None:
+        return lab, []
+    order = np.argsort(lab, kind="stable")
+    starts = np.searchsorted(lab[order], np.arange(ncomp))
+    first = sig[order[starts]]
+    same = np.ones(ncomp, bool)
+    np.logical_and.at(same, lab, (np.abs(sig - first[lab]) < 0.02).all(1))
+    cnt = np.bincount(lab, minlength=ncomp)
+    return lab, [int(c) for c in np.nonzero(same & (cnt >= 4))[0]]
+
+
+def rotations(X, Y, E):
+    """Per vertex the rotation of the deformation X -> Y, from its edge fan (3x3 matrices; identity where a vertex
+    has fewer than two edges)."""
+    n = len(X)
+    Rm = np.tile(np.eye(3), (n, 1, 1))
+    if not len(E):
+        return Rm
+    i = np.concatenate([E[:, 0], E[:, 1]])
+    j = np.concatenate([E[:, 1], E[:, 0]])
+    a, b = X[j] - X[i], Y[j] - Y[i]
+    H = np.zeros((n, 3, 3))
+    np.add.at(H, i, a[:, :, None] * b[:, None, :])
+    H += 1e-12 * np.eye(3)
+    U, _, Vt = np.linalg.svd(H)
+    d = np.sign(
+        np.linalg.det(
+            np.einsum("nij,njk->nik", Vt.transpose(0, 2, 1), U.transpose(0, 2, 1))
+        )
+    )
+    D = np.tile(np.eye(3), (n, 1, 1))
+    D[:, 2, 2] = d
+    Rm = Vt.transpose(0, 2, 1) @ D @ U.transpose(0, 2, 1)
+    Rm[np.bincount(i, minlength=n) < 2] = np.eye(3)
+    return Rm
+
+
+# ---------------- 5. collision safety net ----------------
+
+
+def floors(h0, hvis):
+    """The least height over the shown target skin for vertices with original height h0 over the source body and hvis
+    over the source body as the game showed it under the garment: (want, visible).
+    - at least KEEP in the original: KEEP (plus up to 1 mm by the original height, so stacked layers keep their order)
+    - between MINVIS and KEEP: the author's own height
+    - below MINVIS but visible in game (the body was crushed under the garment): MINVIS/2 .. MINVIS, by height
+    - hidden (inside the body as shown): no floor, it stays hidden."""
+    vis = hvis > -0.0005
+    low = MINVIS * (0.5 + 0.5 * np.clip((h0 + 0.01) / (0.01 + MINVIS), 0, 1))
+    want = np.where(
+        h0 >= KEEP,
+        KEEP + 0.2 * np.clip(h0 - KEEP, 0, 0.005),
+        np.where(h0 >= MINVIS, h0, low),
+    )
+    return want, vis
+
+
+def clear(Y, A, shown, want, vis, lab=None, rigid=()):
+    """Lift vertices of Y (in place) that are lower than `want` over one of the body shapes `shown`, straight away
+    from the skin; the offsets are spread over the mesh neighbours (adjacency A) so no single vertex sticks out or
+    dents in. A rigid part moves as a whole. -> mask of the vertices that were too low."""
+    hit = np.zeros(len(Y), bool)
+    for _ in range(3):
+        moved = False
+        for s in shown:
+            h, q, n = R.skin_height(Y, s)
+            m = vis & (h < want - 5e-5) & (np.linalg.norm(Y - q, axis=1) < 0.06)
+            if not m.any():
+                continue
+            moved = True
+            hit |= m
+            O = np.zeros_like(Y)
+            O[m] = n[m] * (want[m] - h[m])[:, None]
+            req = O.copy()
+            if A is not None:
+                deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
+                for _ in range(4):
+                    S = 0.6 * (A @ O) / deg
+                    keep = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
+                    O = np.where(keep[:, None], req, S)
+                O[~vis] = 0
+            for c in rigid:
+                k = lab == c
+                if m[k].any():
+                    O[k] = req[k][np.linalg.norm(req[k], axis=1).argmax()]
+            Y += O
+        if not moved:
+            break
+    return hit
+
+
+# ---------------- one LOD of one mesh ----------------
+
+
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
+    """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
+    src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
+    garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
+    the game showed it] or None (= over src), sig: [per primitive: skin weight signature rows] or None.
+    -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
+    'rigid' (number of rigid parts), 'bound' (vertices placed by their own height))."""
+    cut = np.cumsum([len(P) for P in Ps])[:-1]
+    X0 = np.vstack(Ps)
+    F = None
+    if Fs and all(f is not None for f in Fs):
+        F = np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
+    X, inv, E = weld(X0, F)
+    first = np.zeros(len(X), np.int64)
+    first[inv[::-1]] = np.arange(len(X0))[::-1]
+    bs, bt = base(src), base(tgt)
+    b = bind(X, bs)
+    h0 = b["h"]
+    target, _, _ = carry(X, bs, bt, b)
+    weight = np.clip((FAR - np.abs(h0)) / (FAR - NEAR), 0, 1) ** 2 * ~b["amb"]
+    prior = field(X, bs, bt)
+    # the carry is only a constraint where it really keeps the height (in a narrowing valley - cleavage, armpit,
+    # crotch - a point carried along one slope's normal ends up near the other slope) ...
+    weight[np.abs(R.skin_height(target, bt)[0] - h0) > 0.25 * np.abs(h0) + 0.001] = 0
+    # ... and where it doesn't tear or fold the garment: an edge whose carried ends are much further apart than
+    # before, or the other way round compared with the smooth field, loses both ends (and their neighbours)
+    if len(E):
+        i, j = E[:, 0], E[:, 1]
+        e0, e1, ep = X[j] - X[i], target[j] - target[i], prior[j] - prior[i]
+        l0, l1 = np.linalg.norm(e0, axis=1), np.linalg.norm(e1, axis=1)
+        bad = (weight[i] > 0) & (weight[j] > 0) & ((l1 > 2.5 * l0 + 0.001) | ((e1 * ep).sum(1) < 0))
+        off = np.zeros(len(X), bool)
+        off[i[bad]] = off[j[bad]] = True
+        off[i[off[j]]] = True
+        off[j[off[i]]] = True
+        weight[off] = 0
+    Y = solve(X, E, target, weight, prior)
+    lab, rig = np.zeros(len(X), np.int64), []
+    A = None
+    if len(E):
+        A = laplacian(len(X), E)[1]
+        lab, rig = rigid_parts(
+            len(X), E, None if sig is None else np.vstack(sig)[first]
+        )
+        for c in rig:
+            k = lab == c
+            Rm, t = kabsch(X[k], Y[k])
+            Y[k] = X[k] @ Rm.T + t
+    hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
+    want, vis = floors(h0, hvis)
+    hit = clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    rot = rotations(X, Y, E)
+    for c in rig:
+        rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
+    info = dict(
+        lifted=np.split(hit[inv], cut),
+        rot=np.split(rot[inv], cut),
+        rigid=len(rig),
+        bound=int((weight[inv] > 0.5).sum()),
+        weight=weight[inv],
+        h0=np.split(h0[inv], cut),
+    )
+    return np.split(Y[inv], cut), info
+
+
+# ---------------- 12. fit report ----------------
+
+
+def report(Ps, Qs, Fs, h0s, shown):
+    """What a refit did to one LOD (original positions, refit positions, triangles, original heights over the source
+    skin, target body shapes shown): dict with
+    inside: % of the vertices that were above the source skin and are now inside a shown target shape (> 0.1 mm),
+    min / med: lowest and median clearance (mm) of the vertices within 3 cm of the skin (over the highest shape),
+    stretch: the worst edge length ratio (edges of at least 1 mm), flips: triangles turned over,
+    order: stacked vertex pairs over the same skin spot whose height order changed."""
+    P, Q, h0 = np.vstack(Ps), np.vstack(Qs), np.concatenate(h0s)
+    h = np.min([R.skin_height(Q, s)[0] for s in shown], axis=0)
+    was = h0 > 0.0001
+    near = was & (h < 0.03)
+    out = dict(
+        inside=100.0 * (was & (h < -0.0001)).mean(),
+        min=float(h[near].min() * 1e3) if near.any() else 0.0,
+        med=float(np.median(h[near]) * 1e3) if near.any() else 0.0,
+        stretch=1.0,
+        flips=0,
+        order=0,
+    )
+    if Fs and all(f is not None for f in Fs):
+        off = np.cumsum([0] + [len(p) for p in Ps])[:-1]
+        F = np.vstack([f + o for f, o in zip(Fs, off)])
+        E = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0)
+        l0 = np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1)
+        l1 = np.linalg.norm(Q[E[:, 0]] - Q[E[:, 1]], axis=1)
+        k = l0 > 1e-3
+        if k.any():
+            out["stretch"] = float((l1[k] / l0[k]).max())
+        n0 = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
+        n1 = np.cross(Q[F[:, 1]] - Q[F[:, 0]], Q[F[:, 2]] - Q[F[:, 0]])
+        out["flips"] = int(((n0 * n1).sum(1) < 0).sum())
+    # stacked layers: pairs of vertices close together whose height order over the skin turned round
+    cl = np.nonzero(np.abs(h0) < 0.02)[0]
+    if len(cl) > 1:
+        pr = cKDTree(P[cl]).query_pairs(0.002, output_type="ndarray")
+        if len(pr):
+            a, b = cl[pr[:, 0]], cl[pr[:, 1]]
+            d0, d1 = h0[a] - h0[b], h[a] - h[b]
+            out["order"] = int(((np.abs(d0) > 0.0003) & (d0 * d1 < 0)).sum())
+    return out
+
+
+def report_text(r):
+    return "fit: %.1f %% inside, clearance min %.1f / median %.1f mm, worst stretch %.1fx, %d triangles turned, %d layer flips, %d rigid part(s)" % (
+        r["inside"], r["min"], r["med"], r["stretch"], r["flips"], r["order"], r.get("rigid", 0))
