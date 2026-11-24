@@ -26,7 +26,8 @@ NEAR, FAR = (
     0.010,
     0.035,
 )  # m over the skin: full pointwise constraint up to NEAR, none from FAR
-MINVIS = 0.001  # m: the least clearance of a visible vertex over a body that is shown as it is
+MINVIS = 0.001  # m: the least clearance of a visible vertex of a garment that relied on the body being crushed
+MINOWN = 0.0002  # m: the same for a garment that never did (BV's own Angel pasties sit 0.3 mm over the skin)
 KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
 PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
 HARD = 30.0  # weight of a fully reliable pointwise constraint
@@ -383,19 +384,19 @@ def rotations(X, Y, E):
 # ---------------- 5. collision safety net ----------------
 
 
-def floors(h0, hvis):
+def floors(h0, hvis, minvis=MINVIS):
     """The least height over the shown target skin for vertices with original height h0 over the source body and hvis
     over the source body as the game showed it under the garment: (want, visible).
     - at least KEEP in the original: KEEP (plus up to 1 mm by the original height, so stacked layers keep their order)
     - between MINVIS and KEEP: the author's own height
-    - below MINVIS but visible in game (the body was crushed under the garment): MINVIS/2 .. MINVIS, by height
+    - below minvis but visible in game (the body was crushed under the garment): minvis/2 .. minvis, by height
     - hidden (inside the body as shown): no floor, it stays hidden."""
     vis = hvis > -0.0005
-    low = MINVIS * (0.5 + 0.5 * np.clip((h0 + 0.01) / (0.01 + MINVIS), 0, 1))
+    low = minvis * (0.5 + 0.5 * np.clip((h0 + 0.01) / (0.01 + minvis), 0, 1))
     want = np.where(
         h0 >= KEEP,
         KEEP + 0.2 * np.clip(h0 - KEEP, 0, 0.005),
-        np.where(h0 >= MINVIS, h0, low),
+        np.where(h0 >= minvis, h0, low),
     )
     return want, vis
 
@@ -464,7 +465,10 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     h0 = b["h"]
     target, pt, nt = carry(X, bs, bt, b)
     hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
-    want, vis = floors(h0, hvis)
+    # a garment with visible vertices inside the body as authored was made for a body that shrinks under it: on
+    # a body that doesn't, everything below 1 mm is raised; any other garment keeps its author's heights
+    relied = ((hvis > -0.0005) & (h0 < -0.0002)).mean() > 0.002
+    want, vis = floors(h0, hvis, MINVIS if relied else MINOWN)
     # a vertex the game showed although it is inside the body as authored (the body was crushed under the garment)
     # goes straight to its least height over the target skin: never a negative height onto a visible surface
     up = vis & (h0 < want)
