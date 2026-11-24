@@ -107,6 +107,38 @@ def uv_locate(uv, part, X, src, tgt):
     return f, bu, miss
 
 
+def skeleton_vote(src, tgt, f, bu, Ps):
+    """Per source vertex, 1 where the UV mapping is the anatomical one and 0 where the nearest point of the target's
+    skin is: the bodies share one skeleton, so the same spot of the body carries the same bone weights. Compared are
+    the vertex's own weights with those at its UV target and at its nearest target point (L1 distance), smoothed
+    over the surface. On the chest the UV mapping wins by far (vanilla -> Angel 0.02 vs 0.23); on EVE's thighs the
+    UVs have slid 8 mm down the leg against the weights and the nearest point wins. All 1 when a body has no skin."""
+    try:
+        na, Ja, Wa, _ = R.body_skin(src)
+        nb, Jb, Wb, _ = R.body_skin(tgt)
+    except (KeyError, IndexError, ValueError):
+        return np.ones(len(Ps))
+    if len(Ja) != len(Ps) or not Wa.any() or not Wb.any():
+        return np.ones(len(Ps))
+    names = sorted(set(na) | set(nb))
+
+    def dense(nm, J, W):
+        col = np.array([names.index(x) for x in nm])
+        D = np.zeros((len(J), len(names)), np.float32)
+        np.add.at(D, (np.repeat(np.arange(len(J)), J.shape[1]), col[J].ravel()), W.ravel())
+        return D
+
+    A, B = dense(na, Ja, Wa), dense(nb, Jb, Wb)
+    fv, bn = R.skin_height(Ps, tgt, faces=True)[3:]
+    euv = np.abs((bu[..., None] * B[f]).sum(1) - A).sum(1)
+    enn = np.abs((bn[..., None] * B[fv]).sum(1) - A).sum(1)
+    pref = np.clip(0.5 + (enn - euv) / 0.05, 0, 1)
+    nbr = cKDTree(Ps).query(Ps, k=min(24, len(Ps)))[1]
+    for _ in range(3):
+        pref = pref[nbr].mean(1)
+    return np.clip((pref - 0.3) / 0.3, 0, 1)
+
+
 def corr(src, tgt):
     """Correspondence src body -> tgt body per source vertex (cached): dict with
     T: target point (same UV in the same part; nearest target vertex, smoothed, where the UVs don't match),
@@ -128,9 +160,9 @@ def corr(src, tgt):
             Dnn = Dnn[nb].mean(1)
         # a lone wrong hit (toes: stacked UV charts): far off what its neighbours do -> treated as no match
         ok &= np.linalg.norm(Tuv - Ps - np.median((Tuv - Ps)[nb], axis=1), axis=1) < 0.02
-        w = np.ones(len(Ps))
+        w = skeleton_vote(src, tgt, f, bu, Ps)
         if not ok.all():
-            w = np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1)
+            w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))
         D = np.where(ok[:, None], w[:, None] * (Tuv - Ps), 0) + (1 - w)[:, None] * Dnn
         R._CORR[ck] = dict(T=Ps + D, ok=ok, w=w, D=D, Dnn=Dnn, tree=stree, miss=miss)
     return R._CORR[ck]
