@@ -302,6 +302,30 @@ def solve(X, E, target, weight, prior):
     return X + np.column_stack([lu.solve(rhs[:, k]) for k in range(3)])
 
 
+def unfold(X, Y, F, A, weight, rounds=12):
+    """Iron out triangles that turned over (Y in place): where a part is squeezed together (a top bridging the
+    cleavage of a body whose breasts sit closer), its small folds would overlap. The vertices of turned triangles and
+    their neighbours move toward the middle of their own neighbours until nothing is turned any more; vertices held
+    by their height over the skin (weight > 0.5) stay. F: triangles in welded indices. -> triangles turned before."""
+    n0 = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
+    first = None
+    for _ in range(rounds):
+        n1 = np.cross(Y[F[:, 1]] - Y[F[:, 0]], Y[F[:, 2]] - Y[F[:, 0]])
+        bad = (n0 * n1).sum(1) < 0
+        first = int(bad.sum()) if first is None else first
+        if not bad.any():
+            break
+        m = np.zeros(len(X), bool)
+        m[F[bad].ravel()] = True
+        m = (A @ m.astype(float)) > 0  # and their neighbours
+        m &= weight < 0.5
+        if not m.any():
+            break
+        Y[m] = 0.5 * Y[m] + 0.5 * ((A @ Y) / deg)[m]
+    return first
+
+
 def kabsch(A, B, w=None):
     """Best rigid transform (rotation R, translation t) taking points A onto B: B ~ A @ R.T + t."""
     w = np.ones(len(A)) if w is None else w
@@ -450,14 +474,15 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     prior = field(X, bs, bt)
     # the carry is only a constraint where it really keeps the height (in a narrowing valley - cleavage, armpit,
     # crotch - a point carried along one slope's normal ends up near the other slope) ...
-    weight[np.abs(height(target, bt)[0] - he) > 0.25 * np.abs(he) + 0.001] = 0
+    tb = bind(target, bt)
+    weight[(np.abs(tb["h"] - he) > 0.25 * np.abs(he) + 0.001) | tb["amb"]] = 0
     # ... and where it doesn't tear or fold the garment: an edge whose carried ends are much further apart than
     # before, or the other way round compared with the smooth field, loses both ends (and their neighbours)
     if len(E):
         i, j = E[:, 0], E[:, 1]
         e0, e1, ep = X[j] - X[i], target[j] - target[i], prior[j] - prior[i]
         l0, l1 = np.linalg.norm(e0, axis=1), np.linalg.norm(e1, axis=1)
-        bad = (weight[i] > 0) & (weight[j] > 0) & ((l1 > 2.5 * l0 + 0.001) | ((e1 * ep).sum(1) < 0))
+        bad = (weight[i] > 0) & (weight[j] > 0) & ((l1 > 2.5 * l0 + 0.001) | ((e1 * ep).sum(1) < 0) | ((e1 * e0).sum(1) < 0))
         off = np.zeros(len(X), bool)
         off[i[bad]] = off[j[bad]] = True
         off[i[off[j]]] = True
@@ -468,6 +493,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     A = None
     if len(E):
         A = laplacian(len(X), E)[1]
+        unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
         )
@@ -476,6 +502,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
             Rm, t = kabsch(X[k], Y[k])
             Y[k] = X[k] @ Rm.T + t
     hit = clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
+        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
