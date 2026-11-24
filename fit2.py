@@ -557,13 +557,17 @@ def report(Ps, Qs, Fs, h0s, shown):
         n1 = np.cross(Q[F[:, 1]] - Q[F[:, 0]], Q[F[:, 2]] - Q[F[:, 0]])
         out["flips"] = int(((n0 * n1).sum(1) < 0).sum())
     # stacked layers: pairs of vertices close together whose height order over the skin turned round
+    # (each vertex with its 8 nearest within 2 mm: bounded memory also for dense hardware with thousands of
+    # vertices in one spot)
     cl = np.nonzero(np.abs(h0) < 0.02)[0]
-    if len(cl) > 1:
-        pr = cKDTree(P[cl]).query_pairs(0.002, output_type="ndarray")
-        if len(pr):
-            a, b = cl[pr[:, 0]], cl[pr[:, 1]]
-            d0, d1 = h0[a] - h0[b], h[a] - h[b]
-            out["order"] = int(((np.abs(d0) > 0.0003) & (d0 * d1 < 0)).sum())
+    if len(cl) > 9:
+        d, nb = cKDTree(P[cl]).query(P[cl], k=9, distance_upper_bound=0.002)
+        i = np.repeat(np.arange(len(cl)), 8)
+        j = nb[:, 1:].ravel()
+        k = (d[:, 1:].ravel() < np.inf) & (i < j)
+        a_, b_ = cl[i[k]], cl[j[k]]
+        d0, d1 = h0[a_] - h0[b_], h[a_] - h[b_]
+        out["order"] = int(((np.abs(d0) > 0.0003) & (d0 * d1 < 0)).sum())
     return out
 
 
