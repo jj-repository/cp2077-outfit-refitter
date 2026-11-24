@@ -1817,7 +1817,11 @@ def refit_mod(
                 skipped.append((s, "WolvenKit can't read this mesh"))
                 continue
         stem = os.path.splitext(os.path.basename(s))[0]
-        if "_fpp" in stem.lower() and np.median(np.abs(skin_height(pts, c_src)[0])) > 0.015:
+        if (
+            "_fpp" in stem.lower()
+            and (np.abs(pts[:, 0]) > 0.2).mean() > 0.8  # beside the torso: on the arms
+            and np.median(np.abs(skin_height(pts, c_src)[0])) > 0.015
+        ):
             # first-person arm pieces (gloves, sleeves) are modelled on the first-person arms, which stand 4-7 cm
             # away from the body shape used here; the arms are the same on every body, so they stay as they are
             as_is(s, t, "a first-person arm piece (the arms are the same on every body)")
