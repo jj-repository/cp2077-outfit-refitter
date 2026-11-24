@@ -338,6 +338,40 @@ Fit details (1.8):
   vertices up to 25 mm inside the vanilla body in the original). Below 35 cm, vertices that were inside the source
   body stay where the field puts them (a refit moves the feet 1-4 mm); before, 4,990 of them were pushed out.
 
+Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
+`ENGINE = 1`):
+- **Body to body by UV** (`fit2.corr`): the bodies share their skin textures, so the same UV in the same body part is
+  the same spot of the body. Every source body point goes to the target point with the same UV (located in the
+  target's UV triangles; among triangles that share a UV the nearest in 3D). The nearest-3D mapping of 1.0-1.9 was up
+  to 77 mm off on the chest (vanilla to Angel: the vanilla nipple landed 4 cm too high). Nearest-3D is only used where
+  the UV layouts differ (vanilla's lower legs and feet, Angel's and EVE's extra geometry), blended over 2 cm.
+- **Height-preserving** (`fit2.bind`, `carry`): a clothing vertex near the skin goes to the same spot of the target
+  body at its own original height over the skin; the offset turns with the skin's normal. Stacked layers keep their
+  order, second-skin items their 1 mm.
+- **Mesh-aware** (`fit2.solve`): that carry is a constraint only where it is reliable (within 1-3.5 cm of the skin, one
+  clear closest skin point, the height really kept on the target, no edge torn or reversed); the rest of the garment
+  follows on its own connectivity (Laplacian of the displacement, coincident vertices welded per LOD, short edges
+  stiffer). Triangles that turn over where a part is squeezed are ironed out (`unfold`).
+- **Rigid parts** (`fit2.rigid_parts`): a connected part whose vertices all have the same skin weights moves by one
+  best-fit rigid transform.
+- **The body as the game shows it**: heights are measured over the source body as authored, visibility over the body
+  as shown (crushed by its GarmentSupport key where the garment's cap paint is black). A vertex the game showed
+  never gets a negative height on the target (floor 0.5-1 mm, `fit2.floors`); hidden parts stay hidden. The
+  squashed (garment-support) shape is cleared against the target body with its key applied.
+- **Chest** (`chest_role`, bodies.json `cap_red`): a garment worn next to the skin on the chest (outfit slot
+  Under / Inner, or without a slot a median height under 12 mm) is fit to the normal chest alone and its cap is
+  painted red over the part of the body the body's GarmentSupport key moves (WolvenKit's import writes the paint:
+  checked by re-export). Outer layers and items of other slots clear both chest shapes and keep their paint.
+  Whether the game then keeps the normal chest is the open in-game question.
+- **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
+  which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
+  `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.
+- **Normals and tangents** turn with the per-vertex rotation of the deformation (`fit2.rotations`).
+- **Fit report** per mesh in the log (`fit2.report`): % inside the shown body, lowest / median clearance, worst edge
+  stretch, triangles turned, layer flips, rigid parts.
+- First-person arm pieces (`_fpp` meshes more than 15 mm off the body shape) are copied unchanged.
+- Self-test: `fitcheck.py` (one check per fix on garments made from the body shapes) runs after each body shape.
+
 Details (1.9.2):
 - **Zip per refit** (`make_zip`, GUI box, CLI `--zip`): `run_batch` writes `<refit>.zip` next to the refit with the
   archive at `archive/pc/mod/` (written as `.part`, then renamed).
