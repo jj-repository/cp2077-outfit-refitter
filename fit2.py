@@ -407,6 +407,13 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=()):
             Y += O
         if not moved:
             break
+    for s in list(shown) * 2:  # what the spread-out passes left too low: straight up, vertex by vertex
+        h, q, n, rim = height(Y, s)
+        m = vis & ~rim & (h < want - 5e-5) & (np.linalg.norm(Y - q, axis=1) < 0.06)
+        for c in rigid:
+            m[lab == c] = False
+        Y[m] = q[m] + n[m] * want[m, None]
+        hit |= m
     return hit
 
 
