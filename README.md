@@ -348,7 +348,7 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
 - **Height-preserving** (`fit2.bind`, `carry`): a clothing vertex near the skin goes to the same spot of the target
   body at its own original height over the skin; the offset turns with the skin's normal. Stacked layers keep their
   order, second-skin items their 1 mm.
-- **Mesh-aware** (`fit2.solve`): that carry is a constraint only where it is reliable (within 1-3.5 cm of the skin, one
+- **Mesh-aware** (`fit2.solve`): that carry is a constraint only where it is reliable (within 0.5-2 cm of the skin, one
   clear closest skin point, the height really kept on the target, no edge torn or reversed); the rest of the garment
   follows on its own connectivity (Laplacian of the displacement, coincident vertices welded per LOD, short edges
   stiffer). Triangles that turn over where a part is squeezed are ironed out (`unfold`).

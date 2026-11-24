@@ -22,10 +22,7 @@ from scipy.spatial import cKDTree
 import refit as R
 
 UV_TOL = 0.003  # UV distance up to which two bodies' UVs count as the same spot
-NEAR, FAR = (
-    0.010,
-    0.035,
-)  # m over the skin: full pointwise constraint up to NEAR, none from FAR
+NEAR, FAR = 0.005, 0.020  # m over the skin: full pointwise constraint up to NEAR, none from FAR
 MINVIS = 0.001  # m: the least clearance of a visible vertex of a garment that relied on the body being crushed
 MINOWN = 0.0002  # m: the same for a garment that never did (BV's own Angel pasties sit 0.3 mm over the skin)
 KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
