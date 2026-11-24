@@ -2136,6 +2136,14 @@ def main(a):
         except core.ToolError as e:
             log("FAIL body %s: %s" % (t, e))
             fails.append(t)
+            continue
+        # fit 2.0: one measurable check per fix, on garments made from the body shapes themselves
+        import fitcheck
+
+        for name, ok, txt in fitcheck.run(cages["vanilla"], cages[t]):
+            log("%s fit vanilla -> %s, %s: %s" % ("OK  " if ok else "FAIL", t, name, txt))
+            if not ok:
+                fails.append("fit %s: %s" % (t, name))
 
     seen = []  # log lines of the last run_case
 

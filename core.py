@@ -645,6 +645,26 @@ def cage_dir(tag):
     return os.path.join(DATA, "cages", "van" if tag == "vanilla" else tag)
 
 
+def ensure_nipples(d, game, wk):
+    """The base game's nipple mesh as a glb in the 'nipples' folder of cage folder d (bodies.json 'nipples'), read
+    once from the game's own archives. Without it (not found, WolvenKit fails) the fit goes on without that
+    surface."""
+    m = bodies().get("nipples")
+    od = os.path.join(d, "nipples")
+    if not m or glob.glob(os.path.join(od, "*.glb")):
+        return
+    tmp = tempfile.mkdtemp(prefix="nip_", dir=_work_root())
+    try:
+        for s in vanilla_sources(game):
+            run([wk, "unbundle", s, "-o", tmp, "-r", "^" + re.escape(m) + "$"], game)
+        os.makedirs(od, exist_ok=True)
+        run([wk, "export", os.path.join(tmp, m), "-o", od, "-gp", game], game)
+    except (RuntimeError, OSError):
+        shutil.rmtree(od, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def ensure_cages(key, sources, game, wk, log):
     """Body shape glbs for body tag key in cage_dir(key), extracted with WolvenKit from sources (the base game's
     content folder, or the user's body mod: an installed .archive or a picked download). Re-extracted when the source
@@ -659,6 +679,7 @@ def ensure_cages(key, sources, game, wk, log):
             and open(os.path.join(d, "source.txt"), encoding="utf-8").read() == stamp
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
         ):
+            ensure_nipples(d, game, wk)
             return ";".join(glbs)
     except (OSError, ValueError):
         pass
@@ -715,6 +736,7 @@ def ensure_cages(key, sources, game, wk, log):
                 " ".join(got)
             )
         open(os.path.join(d, "source.txt"), "w", encoding="utf-8").write(stamp)
+        ensure_nipples(d, game, wk)
         return ";".join(glbs)
     except Exception:
         shutil.rmtree(d, ignore_errors=True)

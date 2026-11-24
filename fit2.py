@@ -135,11 +135,29 @@ def corr(src, tgt):
     return R._CORR[ck]
 
 
+def rim_vertices(spec):
+    """Per vertex of surface(spec): True on an open edge of the body shape (an edge with one triangle, after
+    welding the coincident borders of its parts)."""
+    ck = ("rim", spec)
+    if ck not in R._CORR:
+        P, _, F, _ = R.surface(spec)
+        _, inv = np.unique(np.round(P / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+        W = inv.ravel()[F]
+        E = np.sort(np.vstack([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]]), axis=1)
+        E = E[E[:, 0] != E[:, 1]]
+        u, cnt = np.unique(E, axis=0, return_counts=True)
+        on = np.zeros(inv.max() + 1, bool)
+        on[u[cnt == 1].ravel()] = True
+        R._CORR[ck] = on[inv.ravel()]
+    return R._CORR[ck]
+
+
 def bind(X, spec, k=32):
     """Closest point of body surface `spec` for points X: -> dict h (signed height), q (skin point), fv (triangle
     corners), bu (barycentric weights), n (interpolated unit normal at q), amb (True where a second, separate part of
     the skin is almost as close: between the breasts, in the armpit, between the legs)."""
     P, N, F, tree = R.surface(spec)
+    edge = rim_vertices(spec)
     n = len(X)
     out = dict(
         h=np.zeros(n),
@@ -170,7 +188,11 @@ def bind(X, spec, k=32):
         gap = np.linalg.norm(c - cq[:, None], axis=-1)
         other = (gap > np.maximum(1.5 * d0, 0.015)[:, None]) & (dd < 0.8 * np.sqrt(d0[:, None] ** 2 + gap**2))
         d2 = np.where(other, dd, np.inf).min(1)
-        out["amb"][sl] = d2 < 2.0 * d0 + 0.004
+        # beyond an open edge of the body shape (the neck: the head is another mesh): the closest point is on
+        # the rim, so the offset is no height and has no sign
+        rim = ((u * edge[fb]).sum(1) > 0.999) & (d0 > 0.002)
+        sg[rim] = 1
+        out["amb"][sl] = (d2 < 2.0 * d0 + 0.004) | rim
         out["h"][sl], out["q"][sl], out["fv"][sl], out["bu"][sl], out["n"][sl] = (
             d0 * sg,
             cq,
@@ -179,6 +201,16 @@ def bind(X, spec, k=32):
             nn,
         )
     return out
+
+
+def height(X, spec):
+    """refit.skin_height with the open rims of the body shape handled: -> (height, skin point, direction away from
+    the skin, on the rim). Past a rim (the neck opening) the distance has no sign: it counts as above the skin."""
+    h, q, n, fv, bu = R.skin_height(X, spec, faces=True)
+    rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
+    flip = rim & (h < 0)
+    h[flip], n[flip] = -h[flip], -n[flip]
+    return h, q, n, rim
 
 
 def rotate(v, a, b):
@@ -243,9 +275,10 @@ def weld(X, F):
     return X[first], inv, E
 
 
-def laplacian(n, E):
+def laplacian(n, E, w=None):
+    """(graph Laplacian, adjacency) of the welded mesh; w: weight per edge (default 1)."""
     i, j = E[:, 0], E[:, 1]
-    A = sp.coo_matrix((np.ones(len(E)), (i, j)), shape=(n, n))
+    A = sp.coo_matrix((np.ones(len(E)) if w is None else w, (i, j)), shape=(n, n))
     A = (A + A.T).tocsr()
     return sp.diags(np.asarray(A.sum(1)).ravel()) - A, A
 
@@ -258,7 +291,10 @@ def solve(X, E, target, weight, prior):
     if not len(E):
         a = (HARD * weight)[:, None]
         return X + (a * (target - X) + PRIOR * (prior - X)) / (a + PRIOR)
-    L, _ = laplacian(n, E)
+    # short edges are stiffer (weight = median edge length / length, 0.2 .. 20): the rim between the inner and the
+    # outer face of a thick part, seams and small details keep their size while the long edges take the change
+    le = np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1)
+    L, _ = laplacian(n, E, np.clip(np.median(le) / np.maximum(le, 1e-9), 0.2, 20.0))
     c = HARD * weight
     A = (L + sp.diags(c + PRIOR)).tocsc()
     rhs = c[:, None] * (target - X) + PRIOR * (prior - X)
@@ -348,8 +384,8 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=()):
     for _ in range(3):
         moved = False
         for s in shown:
-            h, q, n = R.skin_height(Y, s)
-            m = vis & (h < want - 5e-5) & (np.linalg.norm(Y - q, axis=1) < 0.06)
+            h, q, n, rim = height(Y, s)
+            m = vis & ~rim & (h < want - 5e-5) & (np.linalg.norm(Y - q, axis=1) < 0.06)
             if not m.any():
                 continue
             moved = True
@@ -395,12 +431,19 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     bs, bt = base(src), base(tgt)
     b = bind(X, bs)
     h0 = b["h"]
-    target, _, _ = carry(X, bs, bt, b)
-    weight = np.clip((FAR - np.abs(h0)) / (FAR - NEAR), 0, 1) ** 2 * ~b["amb"]
+    target, pt, nt = carry(X, bs, bt, b)
+    hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
+    want, vis = floors(h0, hvis)
+    # a vertex the game showed although it is inside the body as authored (the body was crushed under the garment)
+    # goes straight to its least height over the target skin: never a negative height onto a visible surface
+    up = vis & (h0 < want)
+    target[up] = pt[up] + nt[up] * want[up, None]
+    he = np.where(up, want, h0)  # the height the vertex is placed at
+    weight = np.clip((FAR - np.abs(he)) / (FAR - NEAR), 0, 1) ** 2 * ~b["amb"]
     prior = field(X, bs, bt)
     # the carry is only a constraint where it really keeps the height (in a narrowing valley - cleavage, armpit,
     # crotch - a point carried along one slope's normal ends up near the other slope) ...
-    weight[np.abs(R.skin_height(target, bt)[0] - h0) > 0.25 * np.abs(h0) + 0.001] = 0
+    weight[np.abs(height(target, bt)[0] - he) > 0.25 * np.abs(he) + 0.001] = 0
     # ... and where it doesn't tear or fold the garment: an edge whose carried ends are much further apart than
     # before, or the other way round compared with the smooth field, loses both ends (and their neighbours)
     if len(E):
@@ -425,8 +468,6 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
             k = lab == c
             Rm, t = kabsch(X[k], Y[k])
             Y[k] = X[k] @ Rm.T + t
-    hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
-    want, vis = floors(h0, hvis)
     hit = clear(Y, A, shown or [tgt], want, vis, lab, rig)
     rot = rotations(X, Y, E)
     for c in rig:
@@ -453,7 +494,7 @@ def report(Ps, Qs, Fs, h0s, shown):
     stretch: the worst edge length ratio (edges of at least 1 mm), flips: triangles turned over,
     order: stacked vertex pairs over the same skin spot whose height order changed."""
     P, Q, h0 = np.vstack(Ps), np.vstack(Qs), np.concatenate(h0s)
-    h = np.min([R.skin_height(Q, s)[0] for s in shown], axis=0)
+    h = np.min([height(Q, s)[0] for s in shown], axis=0)
     was = h0 > 0.0001
     near = was & (h < 0.03)
     out = dict(

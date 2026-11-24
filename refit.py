@@ -125,19 +125,6 @@ def body_prims(paths):
                     t = pr["targets"][tn.index("GarmentSupport")].get("POSITION")
                     if t is not None:
                         P = P + read(d, j, b, t)
-                if "ride" in p.split("|")[1:]:
-                    # geometry that sits on the body (nipples): it rides along when the chest has another shape
-                    # (a chest add-on, the crushed body), carried from the plain body to this shape
-                    import fit2
-
-                    here = ";".join(q for q in paths.split(";") if not spec_opts(q)[3])
-                    plain = ";".join(
-                        spec_opts(q)[0]
-                        for q in here.split(";")
-                        if os.path.basename(os.path.dirname(os.path.dirname(spec_opts(q)[0]))).lower() != "shapes"
-                    )
-                    if here != plain:
-                        P = fit2.carry(P, plain, here)[0]
                 out.append(((stem, int(k.group(1)) if k else 0), d, j, b, pr, P, extra))
     return out
 
@@ -675,10 +662,10 @@ def refit_lods(parts, src, tgt, inner=None, shown=None):
         if any(p.get("cap") is not None for p in grp) and crush_zone(bs).any():
             hv = []
             for p in grp:
-                hb = skin_height(p["P"], bs)[0]
+                hb = fit2.height(p["P"], bs)[0]
                 if p.get("cap") is not None:
                     hb = np.where(
-                        p["cap"] < 0.5, skin_height(p["P"], gs_spec(bs))[0], hb
+                        p["cap"] < 0.5, fit2.height(p["P"], gs_spec(bs))[0], hb
                     )
                 hv.append(hb)
         sig = [p.get("sig") for p in grp]
@@ -1524,10 +1511,11 @@ def chest_role(slot, pts, src):
 
 
 def with_nipples(cage, key):
-    r"""The body shape `cage` of body key plus the body's nipple mesh (cages\<key>\nipples\*.glb, when the body
-    has one): the surface a garment must clear. The nipples ride along when the shape is a chest add-on."""
+    """The body shape `cage` plus the nipple mesh the game shows on V (the 'nipples' folder of the body's cage): the base
+    game's own small patch, which the Hyst bodies leave at the vanilla chest's place, so on Angel it sticks out of
+    the upper breast by up to 2.6 mm (5.3 mm over the natural chest). Part of the surface a garment must clear."""
     g = sorted(glob.glob(os.path.join(os.path.dirname(spec_opts(cage.split(";")[0])[0]), "nipples", "*.glb")))
-    return cage + ";" + g[0] + "|extra|ride" if g else cage
+    return cage + ";" + g[0] + "|extra" if g else cage
 
 
 SHAPE_TAG = re.compile(r"\bhyst_boobs_[a-z]+\b")
@@ -1829,6 +1817,11 @@ def refit_mod(
                 skipped.append((s, "WolvenKit can't read this mesh"))
                 continue
         stem = os.path.splitext(os.path.basename(s))[0]
+        if "_fpp" in stem.lower() and np.median(np.abs(skin_height(pts, c_src)[0])) > 0.015:
+            # first-person arm pieces (gloves, sleeves) are modelled on the first-person arms, which stand 4-7 cm
+            # away from the body shape used here; the arms are the same on every body, so they stay as they are
+            as_is(s, t, "a first-person arm piece (the arms are the same on every body)")
+            continue
         if not BODY_SUFFIX.search(stem) and far_from_body(pts, (c_src, c_tgt)):
             as_is(s, t, "not worn on the body (same on every body)")
             continue
