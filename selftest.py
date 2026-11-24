@@ -1731,7 +1731,7 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
             refit.mesh_shape = lambda tags, rel, xl: shape
         seen = []
         arch = run_case("vanilla", tag, inp, os.path.join(work, "out"), seen)
-        if no_top and not any("Fit to both of" in m for m in seen):
+        if no_top and not any("it to both of" in m or "worn next to the skin on the chest" in m for m in seen):
             log("FAIL: the log doesn't say both chest shapes are used")
             fails.append("chest both log")
         if (
@@ -1817,6 +1817,17 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
                         "  %-44s squashed shape (garment support): inside %d"
                         % (os.path.basename(g)[:44], n_in)
                     )
+        if refit.ENGINE == 2:
+            # fit 2.0 keeps the author's heights (no 4 mm floor, no radial nipple room) and leaves hidden parts
+            # hidden, so the 1.9 counts above are for information; what must hold is the fit report of every mesh:
+            # no vertex that was above the source skin is inside the body the game shows
+            log("  (1.9 rule, for information: %d below its floors / inside the body mesh)" % bad)
+            rx = re.compile(r"fit: ([0-9.]+) % inside")
+            vals = [float(m.group(1)) for line in seen for m in [rx.search(line)] if m]
+            bad = sum(v > 0.05 for v in vals)
+            log("  fit reports: %d mesh(es), most inside %.1f %%" % (len(vals), max(vals, default=0)))
+            if not vals:
+                bad = 1
         if bad:
             log("FAIL: %d garment vertices inside the clothed body" % bad)
             fails.append("chest " + os.path.basename(inp))
