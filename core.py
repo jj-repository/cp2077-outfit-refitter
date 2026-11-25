@@ -1236,18 +1236,35 @@ def install(files, game, log, outfit=""):
         os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
         for f in files
     }
+    # the files of one call are one refit (.xl + .archive): all of them are installed or none. A file of the same name
+    # that this tool did not put there is never replaced, so it holds back its partner as well (an .archive without
+    # its .xl crashes the game)
+    foreign = [
+        os.path.basename(f)
+        for f in files
+        if os.path.exists(os.path.join(mod_dir(game), os.path.basename(f)))
+        and os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
+        not in mine
+        and os.path.normcase(os.path.abspath(f))
+        != os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
+    ]
+    for f in files if foreign else ():
+        name = os.path.basename(f)
+        log(
+            "Not installed: %s already exists in the game and was not made by this tool."
+            % name
+            if name in foreign
+            else "Not installed: %s (it only works together with %s)."
+            % (name, ", ".join(foreign))
+        )
+    if foreign:
+        return
     for f in files:
         dst = os.path.join(mod_dir(game), os.path.basename(f))
         k = os.path.normcase(dst)
         same = (
             os.path.normcase(os.path.abspath(f)) == k
         )  # output folder = the game's mod folder itself
-        if os.path.exists(dst) and k not in mine and not same:
-            log(
-                "Not installed: %s already exists in the game and was not made by this tool."
-                % os.path.basename(f)
-            )
-            continue
         if not same:
             _copy(f, dst)
         lst = [e for e in lst if _key(e) != k] + [_entry(dst, game, "refit", outfit)]
@@ -1532,6 +1549,7 @@ def run_batch(
         work = tempfile.mkdtemp(prefix="job_", dir=_work_root())
         try:
             arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
+            left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
             res = refit.refit_mod(
                 arcs,
                 name,
@@ -1550,7 +1568,16 @@ def run_batch(
                 else arcs,
                 replace_own,
                 copy_moves,
+                left_out,
             )
+            if left_out:
+                log(
+                    "%s: %s"
+                    % (
+                        "This refit is INCOMPLETE" if res else "Nothing could be refit",
+                        "; ".join(left_out),
+                    )
+                )
             missing = bool(res) and original_missing(arcs, game)
             if res and make_zip:
                 zp = os.path.splitext(res)[0] + ".zip"
@@ -1585,7 +1612,10 @@ def run_batch(
                         log("Original outfit already installed — kept as is")
             elif missing:
                 log(MISSING_TEXT % shown)
-            results.append((inp, res, "ok" if res else "nothing to refit", missing))
+            msg = "ok" if res else "nothing to refit"
+            if left_out:
+                msg = ("incomplete: " if res else "nothing could be refit: ") + "; ".join(left_out)
+            results.append((inp, res, msg, missing))
         except (
             Exception
         ) as e:  # keep going with the next outfit; full detail goes to the log

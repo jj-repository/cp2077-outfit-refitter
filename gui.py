@@ -873,6 +873,9 @@ class App:
                     "To use them, copy the .archive files (and the .xl files next to them) into <game>\\archive\\pc\\mod (or tick 'Install')."
                 )
             for r in res:
+                if r[2].startswith(("incomplete: ", "nothing could be refit: ")):
+                    put("%s is not complete: %s" % (core.shown_name(r[0]), r[2].split(": ", 1)[1]))
+            for r in res:
                 if r[3]:
                     put(core.MISSING_TEXT % core.shown_name(r[0]))
             if ok:

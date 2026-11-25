@@ -46,7 +46,7 @@ def cli_refit(a):
         copy_moves="--copy-moves" in a,
         make_zip="--zip" in a,
     )
-    return 0 if all(r[1] or r[2] == "nothing to refit" for r in res) else 1
+    return 0 if all(r[2] in ("ok", "nothing to refit") for r in res) else 1
 
 
 def main():
