@@ -841,7 +841,7 @@ def refit_glb(
     The GarmentSupport morph (the squashed shape the game shows while another layer is worn over the garment) is
     refit too: its delta is made again from the refit squashed shape, fit to the target body as it shows crushed.
     shown: target body shapes the rest shape must clear (default: tgt and `also`).
-    extra: 'Extra room at the chest' in m (fit2.chest_room; the squashed shape gets the same lift), fit 2.0 only.
+    extra: 'Adjust room at the chest' in m (fit2.chest_room; the squashed shape gets the same lift), fit 2.0 only.
     stats: a dict that gets the fit report (fit2.report) of the highest LOD.
     -> (vertices, pushed out of the skin, lifted over inner layers, [(LOD, new positions)], vertices that got the
     body's weights, primitives whose garment support was refit)."""
@@ -2128,8 +2128,8 @@ def refit_mod(
     copy_moves: clothing close to the body gets the body's skin weights (copy_weights), so it moves with the body,
     also with rig / breast physics mods. Meshes written without WolvenKit's import (own reader, rebuilt big
     buffers) keep their own weights; the log says so.
-    chest_room: 'Extra room at the chest' in mm (0, 2 or 4): every part over the chest sits that much further from
-    the skin, for users who still see the chest poke through (fit 2.0 only).
+    chest_room: 'Adjust room at the chest' in mm (-2 .. +6, 0 = the normal fit): every part over the chest sits that
+    much further from the skin (negative: closer, never below the hard minimum), see fit2.chest_room (fit 2.0 only).
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, positive = up): meshes that are small chest pieces
     (fit2.chest_pieces) slide that far along the skin; the log names them (fit 2.0 only).
     -> path of the written refit archive, or None if nothing needed a refit.
