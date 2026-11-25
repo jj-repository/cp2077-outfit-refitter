@@ -33,6 +33,10 @@ with refits you trust (e.g. ones made by hand).
     same positions as WolvenKit's export, byte-exact round trip, displaced write read back by WolvenKit.
 --support DIR --support-outfit OUTFIT (3x: two zips with r6\tweaks, then one more): 'Report Issues' tests in the
     real window on two fake games made in DIR (with / without ArchiveXL etc.), incl. a restart (previous session).
+--gui-extra DIR --gui-extra-pasties OUTFIT [--gui-extra-pair OUTFIT] [--gui-extra-lone ARCHIVE]: in the real window:
+    every button once, the two options with real refits (unticked / 0 = no change, room -2.0 / +6.0 mm, pasties
+    -30 / +30 mm), wrong inputs (text file, empty folder, an already refit archive), an outfit whose refit needs
+    its .xl (pair OUTFIT -> EVE) and the incomplete result (lone ARCHIVE without its .xl -> EVE).
 Exit code 0 = everything passed."""
 
 import glob, os, re, shutil, struct, sys, tempfile, traceback, zipfile
@@ -2520,6 +2524,438 @@ def motion_test(core, wk, game, spec, barch, log, fails):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
+    r"""--gui-extra DIR --gui-extra-pasties OUTFIT [--gui-extra-pair OUTFIT] [--gui-extra-lone ARCHIVE]: in the real
+    window: every button once (file dialogs answered by the test), the two options with real refits of a pasties
+    outfit to Angel (unticked = no change, 0 = no change, -2.0 / +6.0 mm room, -30 / +30 mm pasties), wrong inputs
+    (a text file, an empty folder, an already refit archive), an outfit whose refit needs its .xl (pair OUTFIT ->
+    EVE: .archive + .xl) and the incomplete result (lone ARCHIVE of such an outfit without its .xl -> EVE).
+    Everything is written below DIR (umlauts and spaces in the paths); the game folder is only read."""
+    import numpy as np
+    import refit, support
+    from tkinter import filedialog, messagebox
+
+    base = os.path.abspath(opt(a, "--gui-extra"))
+    pasties = opt(a, "--gui-extra-pasties")
+    os.makedirs(base, exist_ok=True)
+    log("\n### Extra window tests (buttons, options, wrong inputs) in %s" % base)
+
+    def check(name, cond, detail=""):
+        log(
+            "  %s %s%s"
+            % (
+                "OK  " if cond else "FAIL",
+                name,
+                (" -- %s" % (detail,)) if detail and not cond else "",
+            )
+        )
+        if not cond:
+            fails.append("extra: " + name)
+        return cond
+
+    def archives(d):
+        return sorted(
+            f
+            for f in (os.listdir(d) if os.path.isdir(d) else [])
+            if f.endswith(".archive")
+        )
+
+    # ---- 1. every button ----
+    saved = core.load_settings()
+    answers, boxes, opened = {}, [], []
+    real = (
+        filedialog.askdirectory,
+        filedialog.askopenfilenames,
+        filedialog.askopenfilename,
+        messagebox.showerror,
+        messagebox.showinfo,
+        os.startfile,
+        support.show_in_explorer,
+    )
+    filedialog.askdirectory = lambda **k: answers.get("dir", "")
+    filedialog.askopenfilenames = lambda **k: answers.get("files", ())
+    filedialog.askopenfilename = lambda **k: answers.get("file", "")
+    messagebox.showerror = lambda t, m, **k: boxes.append(m)
+    messagebox.showinfo = lambda t, m, **k: boxes.append(m)
+    os.startfile = lambda *x, **k: opened.append(x[0])
+    support.show_in_explorer = opened.append
+    folder = os.path.join(base, "Ordner zum Hinzufügen ä")
+    os.makedirs(folder, exist_ok=True)
+    outdir = os.path.join(base, "Ausgabe Knöpfe ü")
+    os.makedirs(outdir, exist_ok=True)
+    want_buttons = [
+        "Change...",
+        "Body file...",
+        "Body file...",
+        "Change...",
+        "Add outfit...",
+        "Add folder...",
+        "Remove",
+        "Refit",
+        "Open output folder",
+        "Uninstall...",
+        "Help",
+        "Report Issues",
+        "WolvenKit...",
+    ]
+
+    def buttons(w):
+        import tkinter.ttk as ttk
+
+        out = []
+        for c in w.winfo_children():
+            if isinstance(c, ttk.Button):
+                out.append(c)
+            elif c.winfo_class() != "Toplevel":
+                out += buttons(c)
+        return out
+
+    def script(app, root):
+        yield lambda: True
+        bs = buttons(root)
+        by = lambda text, n=0: [b for b in bs if b["text"] == text][n]
+        check(
+            "buttons: the window has exactly the expected buttons",
+            sorted(b["text"] for b in bs) == sorted(want_buttons),
+            [b["text"] for b in bs],
+        )
+        answers["files"] = (pasties,)
+        by("Add outfit...").invoke()
+        check(
+            "button 'Add outfit...': the outfit is in the list",
+            list(app.lst.get(0, "end")) == [os.path.normpath(pasties)],
+        )
+        answers["dir"] = folder
+        by("Add folder...").invoke()
+        check(
+            "button 'Add folder...': the folder is in the list",
+            app.lst.size() == 2 and app.lst.get(1) == os.path.normpath(folder),
+        )
+        app.lst.selection_set(1)
+        by("Remove").invoke()
+        check(
+            "button 'Remove': the selected entry is gone",
+            list(app.lst.get(0, "end")) == [os.path.normpath(pasties)],
+        )
+        del boxes[:]
+        by("Change...", 0).invoke()  # game folder: a folder that is no game
+        check(
+            "button 'Change...' (game): a wrong folder is refused with a message",
+            any("not the game folder" in m for m in boxes),
+            boxes,
+        )
+        answers["dir"] = game
+        by("Change...", 0).invoke()
+        check(
+            "button 'Change...' (game): the game folder is taken",
+            os.path.normcase(app.game.get()) == os.path.normcase(game),
+            app.game.get(),
+        )
+        answers["dir"] = outdir
+        by("Change...", 1).invoke()
+        check(
+            "button 'Change...' (output): the folder is taken",
+            app.out.get() == os.path.normpath(outdir),
+            app.out.get(),
+        )
+        by("Open output folder").invoke()
+        check(
+            "button 'Open output folder': opens that folder",
+            opened == [os.path.normpath(outdir)],
+            opened,
+        )
+        del boxes[:]
+        answers["dir"] = folder
+        by("WolvenKit...").invoke()
+        check(
+            "button 'WolvenKit...': a folder without WolvenKit is refused with a message",
+            len(boxes) == 1,
+            boxes,
+        )
+        answers["dir"] = os.path.dirname(wk)
+        by("WolvenKit...").invoke()
+        check(
+            "button 'WolvenKit...': a WolvenKit folder is taken",
+            os.path.normcase(app.s.get("wk_existing", ""))
+            == os.path.normcase(os.path.dirname(wk)),
+            app.s.get("wk_existing"),
+        )
+        by("Help").invoke()
+        yield lambda: True
+        helps = [c for c in root.winfo_children() if c.winfo_class() == "Toplevel"]
+        text = helps[0].winfo_children()[0].get("1.0", "end") if helps else ""
+        check(
+            "button 'Help': the guide opens with its steps", "Steps, in order" in text
+        )
+        check(
+            "button 'Help': the guide explains both new options",
+            "Adjust room at the chest" in text and "Move pasties up / down" in text,
+        )
+        for h in helps:
+            [b for b in buttons(h) if b["text"] == "Close"][0].invoke()
+        yield lambda: True
+        check(
+            "button 'Close' (Help): the guide is closed",
+            not [c for c in root.winfo_children() if c.winfo_class() == "Toplevel"],
+        )
+        del boxes[:]
+        core.uninstall(core.installed(), lambda m: None)
+        by("Uninstall...").invoke()
+        check(
+            "button 'Uninstall...': with nothing installed it says so",
+            any("not put anything" in m for m in boxes),
+            boxes,
+        )
+        del boxes[:]
+        by("Body file...", 0).invoke()  # 'Outfit made for' is vanilla: no file needed
+        check(
+            "button 'Body file...' (outfit made for vanilla): says none is needed",
+            len(boxes) == 1,
+            boxes,
+        )
+        answers["file"] = os.path.join(folder, "nichts.txt")
+        open(answers["file"], "w").write("not a body")
+        del boxes[:]
+        app.body.set(core.body_name("angel"))
+        app.show_body()
+        by("Body file...", 1).invoke()
+        check(
+            "button 'Body file...' (your body mod): a text file is refused with a message",
+            len(boxes) == 1,
+            boxes,
+        )
+        del boxes[:], opened[:]
+        by("Report Issues").invoke()
+        yield lambda: True
+        check(
+            "button 'Report Issues': a report is made and shown",
+            bool(opened) or bool(boxes),
+            (opened, boxes),
+        )
+        check(
+            "button 'Refit': enabled and labelled 'Refit' while idle",
+            str(by("Refit")["state"]) != "disabled" and not app.busy,
+        )
+        app.s.clear()
+        app.s.update(saved)
+        app.save = lambda: None  # closing must not keep the test's values
+        core.save_settings(saved)
+
+    try:
+        check("buttons: the script ran to its end", gui.drive_script(script, log))
+    finally:
+        (
+            filedialog.askdirectory,
+            filedialog.askopenfilenames,
+            filedialog.askopenfilename,
+            messagebox.showerror,
+            messagebox.showinfo,
+            os.startfile,
+            support.show_in_explorer,
+        ) = real
+        core.save_settings(saved)
+
+    # ---- 2. the two options, with real refits in the window ----
+    _, cages = core.setup(game, "vanilla", "angel", log, body_files=barch)
+    work = tempfile.mkdtemp(prefix="extra_", dir=core._work_root())
+    runs = {}
+
+    def run(key, **o):
+        out = os.path.join(base, "Option %s ä" % key)
+        shutil.rmtree(out, ignore_errors=True)
+        # the window remembers its options from run to run (settings): every run starts from the same ones
+        core.save_settings(o.pop("settings", saved))
+        st = gui.drive(pasties, "angel", out, log, game=game, body_files=barch, **o)
+        arcs = archives(out)
+        if not (st["ok"] and len(arcs) == 1):
+            check(
+                "option run '%s': refit made" % key,
+                False,
+                (st["ok"], arcs, st.get("errors")),
+            )
+            return
+        pos = positions(wk, game, os.path.join(out, arcs[0]), os.path.join(work, key))
+        runs[key] = (
+            np.vstack([p for k in sorted(pos) for p in pos[k]]),
+            st["log"],
+            os.path.join(out, arcs[0]),
+        )
+
+    try:
+        run("aus")
+        # boxes unticked, but the value lists hold +6.0 and +30 (as left from an earlier session)
+        run(
+            "aus mit Werten",
+            settings=dict(
+                saved,
+                chest_room_on=False,
+                chest_room=6.0,
+                pasties_on=False,
+                pasties_shift=30,
+            ),
+        )
+        for v in ("-2.0", "+0.0", "+6.0"):
+            run("Raum " + v, chest_room=v)
+        for v in ("-30", "+0", "+30"):
+            run("Pasties " + v, pasties_shift=v)
+        core.save_settings(saved)
+        if "aus" in runs:
+            P0 = runs["aus"][0]
+            h0 = refit.skin_height(P0, cages["angel"])[0]
+            far = lambda k: (
+                float(np.linalg.norm(runs[k][0] - P0, axis=1).max() * 1000)
+                if k in runs and runs[k][0].shape == P0.shape
+                else float("nan")
+            )
+            dh = lambda k: (
+                float(
+                    np.median(refit.skin_height(runs[k][0], cages["angel"])[0] - h0)
+                    * 1000
+                )
+                if k in runs
+                else float("nan")
+            )
+            for k, what in (
+                ("aus mit Werten", "boxes unticked (values +6.0 / +30 in the lists)"),
+                ("Raum +0.0", "room ticked, 0.0 mm"),
+                ("Pasties +0", "pasties ticked, 0 mm"),
+            ):
+                check(
+                    "options: %s = the same refit as without options" % what,
+                    far(k) <= 0.0005,
+                    "largest difference %.4f mm" % far(k),
+                )
+            log(
+                "    room -2.0: height over the skin changes by %+.2f mm (median), +6.0: %+.2f mm; largest move %.2f / %.2f mm"
+                % (dh("Raum -2.0"), dh("Raum +6.0"), far("Raum -2.0"), far("Raum +6.0"))
+            )
+            check(
+                "options: room +6.0 mm lifts the piece about 6 mm",
+                4.0 < dh("Raum +6.0") < 6.6,
+                "%.2f mm" % dh("Raum +6.0"),
+            )
+            check(
+                "options: room -2.0 mm brings it closer, at most 2 mm",
+                -2.1 < dh("Raum -2.0") < -0.2,
+                "%.2f mm" % dh("Raum -2.0"),
+            )
+            up = {}
+            for k in ("Pasties -30", "Pasties +30"):
+                if k in runs and runs[k][0].shape == P0.shape:
+                    d = (runs[k][0].mean(0) - P0.mean(0)) * 1000
+                    up[k] = (float(np.linalg.norm(d)), float(d[1]))  # glb: y is up
+                    log(
+                        "    %s: centre moved %.1f mm (up %+.1f mm), height over the skin %+.2f mm"
+                        % (k, up[k][0], up[k][1], dh(k))
+                    )
+            check(
+                "options: pasties +30 mm moves the piece up, about 30 mm",
+                "Pasties +30" in up
+                and 20 < up["Pasties +30"][0] < 35
+                and up["Pasties +30"][1] > 5,
+                up.get("Pasties +30"),
+            )
+            check(
+                "options: pasties -30 mm moves the piece down, about 30 mm",
+                "Pasties -30" in up
+                and 20 < up["Pasties -30"][0] < 35
+                and up["Pasties -30"][1] < -5,
+                up.get("Pasties -30"),
+            )
+            check(
+                "options: the log names the options",
+                any("moved 30 mm up" in m for m in runs.get("Pasties +30", (0, []))[1])
+                and any(
+                    "moved 30 mm down" in m for m in runs.get("Pasties -30", (0, []))[1]
+                ),
+            )
+        # ---- 3. wrong inputs ----
+        txt = os.path.join(base, "kein Mod ö.txt")
+        open(txt, "w").write("not an outfit")
+        empty = os.path.join(base, "leerer Ordner ä")
+        os.makedirs(empty, exist_ok=True)
+        cases = [("a text file", txt, "vanilla"), ("an empty folder", empty, "vanilla")]
+        if "aus" in runs:
+            cases.append(
+                ("an already refit archive (for the same body)", runs["aus"][2], None)
+            )
+        for what, inp, src in cases:
+            out = os.path.join(base, "Falsch %d ü" % len(os.listdir(base)))
+            core.save_settings(saved)
+            st = gui.drive(inp, "angel", out, log, game=game, body_files=barch, src=src)
+            said = [m for m in st["log"] + st.get("errors", []) if m.strip()]
+            for m in said[-4:]:
+                log("    | " + m.replace("\n", " ")[:300])
+            check(
+                "wrong input, %s: nothing is written" % what,
+                not archives(out),
+                archives(out),
+            )
+            check(
+                "wrong input, %s: the window says why" % what,
+                any(
+                    re.search(
+                        "Could not refit|nothing to refit|Nothing to refit|No clothing|are both|already fits|no \\.archive",
+                        m,
+                    )
+                    for m in said
+                ),
+                said[-3:],
+            )
+        # ---- 4. an outfit whose refit needs its .xl, and the incomplete result ----
+        if opt(a, "--gui-extra-pair"):
+            out = os.path.join(base, "Paar ä ö")
+            shutil.rmtree(out, ignore_errors=True)
+            core.save_settings(saved)
+            st = gui.drive(
+                opt(a, "--gui-extra-pair"), "eve", out, log, game=game, body_files=barch
+            )
+            got = sorted(os.listdir(out)) if os.path.isdir(out) else []
+            arcs = archives(out)
+            check("pair: refit finished", st["ok"], st.get("errors"))
+            check(
+                "pair: the output is an .archive with its .xl of the same name",
+                len(arcs) == 1 and arcs[0][:-8] + ".xl" in got,
+                got,
+            )
+            check(
+                "pair: the window names the .xl and says to copy it too",
+                any("The two files belong together" in m for m in st["log"])
+                and any(".xl files next to them" in m for m in st["log"]),
+            )
+            if arcs:
+                check(
+                    "pair: safety check of the output",
+                    not refit.buffer_gate(os.path.join(out, arcs[0]), {}),
+                )
+        if opt(a, "--gui-extra-lone"):
+            out = os.path.join(base, "Unvollständig ä")
+            shutil.rmtree(out, ignore_errors=True)
+            core.save_settings(saved)
+            st = gui.drive(
+                opt(a, "--gui-extra-lone"), "eve", out, log, game=game, body_files=barch
+            )
+            for m in [m for m in st["log"] if "INCOMPLETE" in m or "not complete" in m]:
+                log("    | " + m[:300])
+            check(
+                "incomplete: the log says the refit is INCOMPLETE and why",
+                any("This refit is INCOMPLETE" in m and ".xl" in m for m in st["log"]),
+            )
+            check(
+                "incomplete: the summary names the outfit as not complete",
+                any("is not complete:" in m for m in st["log"]),
+            )
+            got = sorted(os.listdir(out)) if os.path.isdir(out) else []
+            check(
+                "incomplete: an .archive is written, no .xl",
+                len(archives(out)) == 1 and not [f for f in got if f.endswith(".xl")],
+                got,
+            )
+    finally:
+        core.save_settings(saved)
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def main(a):
     if opt(a, "--home"):
         os.environ["BODYREFIT_HOME"] = os.path.abspath(opt(a, "--home"))
@@ -2872,5 +3308,13 @@ def main(a):
         except Exception:
             log("FAIL: support report tests crashed:\n" + traceback.format_exc())
             fails.append("support")
+    if opt(a, "--gui-extra"):
+        try:
+            import gui
+
+            gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails)
+        except Exception:
+            log("FAIL: extra window tests crashed:\n" + traceback.format_exc())
+            fails.append("gui-extra")
     log("\nSELFTEST %s" % ("PASSED" if not fails else "FAILED: %s" % fails))
     return 1 if fails else 0
