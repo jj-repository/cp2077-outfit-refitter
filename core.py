@@ -1216,10 +1216,26 @@ def _refit_body(name):
     return m.group(1).lower() if m else None
 
 
+def xl_beside(archive):
+    """The .xl file a refit .archive can come with (refit.xl_extra), whether it is there or not. It gives new mesh
+    paths the outfit's materials; without it those meshes crash the game, so the two always travel together."""
+    return archive[: -len(".archive")] + ".xl"
+
+
+def refit_files(archive):
+    """A finished refit as the files to hand out: its .xl first (when it has one), then the .archive."""
+    x = xl_beside(archive)
+    return ([x] if os.path.isfile(x) else []) + [archive]
+
+
 def install(files, game, log, outfit=""):
     r"""Copy refits into archive\pc\mod and add them to the uninstall list."""
     lst = installed()
     mine = {_key(e) for e in lst}
+    now = {
+        os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
+        for f in files
+    }
     for f in files:
         dst = os.path.join(mod_dir(game), os.path.basename(f))
         k = os.path.normcase(dst)
@@ -1247,7 +1263,7 @@ def install(files, game, log, outfit=""):
             if e.get("kind") == "refit"
             and outfit
             and outfit_key(e.get("outfit")) == outfit_key(outfit)
-            and _key(e) != k
+            and _key(e) not in now
             and (
                 e["file"].startswith("!")
                 or (_refit_body(f) and _refit_body(e["file"]) == _refit_body(f))
@@ -1365,7 +1381,13 @@ def uninstall(entries, log, locked=False, game=None):
         with (
             INSTALL_LOCK
         ):  # never at the same time as a refit being installed (both write the list)
-            return uninstall(entries, log, True, game)
+            # a refit's .archive and its .xl go together: the .archive alone would crash the game
+            swap = lambda k: (
+                k[:-8] + ".xl" if k.endswith(".archive") else k[:-3] + ".archive"
+            )
+            pair = {swap(_key(e)) for e in entries if e.get("kind") == "refit"}
+            more = [e for e in installed() if _key(e) in pair and e not in entries]
+            return uninstall(entries + more, log, True, game)
     gone = {_key(e) for e in entries}
     keep = []
     for e in installed():
@@ -1533,7 +1555,8 @@ def run_batch(
             if res and make_zip:
                 zp = os.path.splitext(res)[0] + ".zip"
                 with zipfile.ZipFile(zp + ".part", "w", zipfile.ZIP_DEFLATED) as z:
-                    z.write(res, "archive/pc/mod/" + os.path.basename(res))
+                    for f in refit_files(res):
+                        z.write(f, "archive/pc/mod/" + os.path.basename(f))
                 os.replace(zp + ".part", zp)
                 log("Zip for Vortex / Mod Organizer 2: %s" % os.path.basename(zp))
             if res and do_install:
@@ -1541,7 +1564,7 @@ def run_batch(
                     if cancel.is_set():
                         log("Stopped before installing.")
                         break
-                    install([res], game, log, shown)
+                    install(refit_files(res), game, log, shown)
                     if missing:
                         root = inp if os.path.isdir(inp) else os.path.join(work, "in")
                         n = install_original(
