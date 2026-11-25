@@ -572,7 +572,16 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     A = None
     if len(E):
         A = laplacian(len(X), E)[1]
+        # sliding must not fold the garment: gathered cloth, ruffles and stacked layers can turn triangles over
+        # when they slide. If it turns over more than 3 in 1,000 triangles that were fine before (at least 20), the
+        # mesh keeps its anatomical placement. ponytail: all or nothing per mesh; a per-part decision if needed
+        Fw = inv[F]
+        turned = lambda Z: (np.cross(X[Fw[:, 1]] - X[Fw[:, 0]], X[Fw[:, 2]] - X[Fw[:, 0]]) * np.cross(Z[Fw[:, 1]] - Z[Fw[:, 0]], Z[Fw[:, 2]] - Z[Fw[:, 0]])).sum(1) < 0
+        before, Ypre = turned(Y), Y.copy()
         slide(X, Y, E, he, weight, bt)
+        slid = int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
+        if not slid:
+            Y[:] = Ypre
         unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
@@ -592,6 +601,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
         rot=np.split(rot[inv], cut),
         rigid=len(rig),
         bound=int((weight[inv] > 0.5).sum()),
+        slid=bool(len(E)) and slid,
         weight=weight[inv],
         h0=np.split(h0[inv], cut),
     )
