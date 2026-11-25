@@ -306,6 +306,177 @@ def run(src, tgt):
         "height %.1f mm, on the rim: %s" % (h[0] * mm, bool(rim[0])),
     )
 
+    # ---- checks that fail when one part of the engine is taken out (each was proven with that part removed) ----
+    crushed = R.gs_spec(tgt)  # the target as it shows crushed: Angel's bare chest, up to 1 cm over the normal one
+    two = [tgt, crushed]
+
+    # 9. the correspondence itself: the same spot of the body carries the same bone weights (one skeleton for all
+    #    bodies). Fails for a nearest-point mapping (chest: 0.2 instead of 0.02).
+    try:
+        na, Ja, Wa, _ = R.body_skin(src)
+        nb, Jb, Wb, _ = R.body_skin(tgt)
+        names = sorted(set(na) | set(nb))
+
+        def dense(nm, J, W):
+            col = np.array([names.index(x) for x in nm])
+            D = np.zeros((len(J), len(names)))
+            np.add.at(D, (np.repeat(np.arange(len(J)), J.shape[1]), col[J].ravel()), W.ravel())
+            return D
+
+        Wsrc, Wtgt = dense(na, Ja, Wa), dense(nb, Jb, Wb)
+        chest = (P[:, 1] > 1.22) & (P[:, 1] < 1.45) & (P[:, 2] < 0) & (np.abs(P[:, 0]) < 0.2)
+        fv, bn = R.skin_height(Tm[chest], tgt, faces=True)[3:]
+        mis = np.abs((bn[..., None] * Wtgt[fv]).sum(1) - Wsrc[chest]).sum(1).mean()
+        add(
+            "correspondence keeps the bone weights (chest)",
+            mis < 0.08,
+            "mean difference of the bone weights between a chest vertex and the point it is sent to: %.3f (0 = same, 2 = "
+            "nothing in common)" % mis,
+        )
+    except (KeyError, IndexError, ValueError) as e:
+        add("correspondence keeps the bone weights (chest)", False, "no skin weights in the body shapes: %r" % e)
+
+    # 9b. left stays left: where both body halves share their UVs (toes, fingers on the dense bodies) the nearer half
+    #     must win; no vertex away from the middle may be sent to the other side
+    side = np.abs(P[:, 0]) > 0.03
+    swapped = int((side & (np.sign(Tm[:, 0]) != np.sign(P[:, 0])) & (np.abs(Tm[:, 0]) > 0.03)).sum())
+    add("correspondence keeps left and right", swapped == 0, "body vertices sent to the other side: %d of %d" % (swapped, int(side.sum())))
+
+    # 10. a garment bridging the cleavage: a band from breast to breast, 4 mm over the breasts and straight across the
+    #     gap. Its carried points cross between the breasts; the valley rule, the mesh-aware solve and the unfold pass
+    #     keep it from folding.
+    front = (P[:, 1] > 1.15) & (P[:, 1] < 1.5) & (P[:, 2] < 0) & (np.abs(P[:, 0]) < 0.18)
+    tree = cKDTree(P[front][:, :2])
+    tx = float(np.abs(tips_s[:, 0]).mean())
+    ty = float(tips_s[:, 1].mean())
+
+    def band(gap, half, ruffle=0.0, nx=49, down=0.0):
+        """A band from breast to breast: `gap` m over the breasts, straight across between them, `half` m up and
+        `half + down` m down from the tips, with ruffles `ruffle` m high."""
+        xs = np.linspace(-tx - 0.03, tx + 0.03, nx)
+        ys = np.linspace(ty - half - down, ty + half, int(round((2 * half + down) / 0.0045)) + 1)
+        zs = np.array([[P[front][tree.query([x, y])[1], 2] for x in xs] for y in ys])
+        for r in range(len(ys)):  # across the gap: the straight line between the two breasts' most forward points
+            il, ir = np.argmin(zs[r, : nx // 2]), nx // 2 + np.argmin(zs[r, nx // 2 :])
+            zs[r, il : ir + 1] = np.linspace(zs[r, il], zs[r, ir], ir - il + 1)
+        B_ = np.array(
+            [[x, y, zs[r, c] - gap - ruffle * 0.5 * (1 + np.sin(x * 520) * np.sin(y * 520))] for r, y in enumerate(ys) for c, x in enumerate(xs)]
+        )
+        F_ = np.array(
+            [t for r in range(len(ys) - 1) for c in range(nx - 1) for t in ((r * nx + c, r * nx + c + 1, (r + 1) * nx + c), (r * nx + c + 1, (r + 1) * nx + c + 1, (r + 1) * nx + c))]
+        )
+        return B_, F_
+
+    Bd, Fb = band(0.004, 0.035)
+    (Qbd,), _ = fit2.fit([Bd], [Fb], src, tgt)
+    fb, sb = _flips(Bd, Qbd, Fb), _stretch(Bd, Qbd, Fb)
+    add(
+        "band across the cleavage does not fold",
+        fb == 0 and sb < 2.5,
+        "triangles turned %d of %d, worst edge stretch %.2fx, lowest height %.2f mm"
+        % (fb, len(Fb), sb, fit2.height(Qbd, tgt)[0].min() * mm),
+    )
+
+    # 10b. the same band wider and with ruffles 4 mm high: carried point by point (no solve on the mesh) its
+    #      ruffles fold
+    Br, Fr = band(0.002, 0.06, 0.004)
+    (Qbr,), _ = fit2.fit([Br], [Fr], src, tgt)
+    fr = _flips(Br, Qbr, Fr)
+    add(
+        "ruffled band across the cleavage (mesh-aware solve)",
+        fr <= 6,
+        "triangles turned %d of %d, worst edge stretch %.2fx" % (fr, len(Fr), _stretch(Br, Qbr, Fr)),
+    )
+    # 10c. a fine band that also reaches under the bust (the crease): the unfold pass and the valley rule keep the
+    #      turned triangles low
+    Bu, Fu = band(0.003, 0.035, 0.0, 97, 0.07)
+    (Qbu,), _ = fit2.fit([Bu], [Fu], src, tgt)
+    fu = _flips(Bu, Qbu, Fu)
+    add(
+        "fine band down to under the bust (unfold, valley rule)",
+        fu <= 0.013 * len(Fu),
+        "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(0.013 * len(Fu))),
+    )
+
+    # 11. gathered cloth in two layers: ruffles 2 cm wide and 3 mm high, a second layer 1 mm above the first
+    ruf = 0.003 + 0.0015 * (1 + np.sin(Pc[:, 0] * 314) * np.sin(Pc[:, 1] * 314))
+    G1, G2 = Pc + Nc * ruf[:, None], Pc + Nc * (ruf + 0.001)[:, None]
+    (Q1g, Q2g), _ = fit2.fit([G1, G2], [Fc, Fc], src, tgt)
+    fg = _flips(G1, Q1g, Fc) + _flips(G2, Q2g, Fc)
+    og = int((fit2.height(Q2g, tgt)[0] < fit2.height(Q1g, tgt)[0]).sum())
+    add(
+        "gathered cloth in two layers",
+        fg <= 0.02 * len(Fc) and og <= 0.02 * len(G1) and (fit2.height(Q1g, tgt)[0] < 0).sum() == 0,
+        "triangles turned %d of %d, lower layer above upper at %d of %d vertices, inside %d"
+        % (fg, 2 * len(Fc), og, len(G1), (fit2.height(Q1g, tgt)[0] < 0).sum()),
+    )
+
+    # 12. two shown shapes (the normal chest and the crushed one): a 1 mm skin must end above both, to the last vertex
+    (Qw,), _ = fit2.fit([S], [Fc], src, tgt, shown=two)
+    lows = [fit2.height(Qw, sh)[0] * mm for sh in two]
+    add(
+        "every vertex above every shown shape",
+        all(h.min() > 0.5 for h in lows),
+        "1 mm skin with two shapes shown: lowest height %.2f mm over the normal body, %.2f mm over the crushed one"
+        % (lows[0].min(), lows[1].min()),
+    )
+
+    # 13. a rigid part that must be lifted (a stiff block 0.5 mm over the lower breast, where the crushed chest is
+    #     higher): it is lifted as a whole, not vertex by vertex
+    low = R.skin_height((tips_s[0] + [0, -0.04, 0.0])[None], src)
+    qb, nb_ = low[1][0], low[2][0]
+    blk = np.array([[x, y, z] for x in (0, 0.012) for y in (0, 0.012) for z in (0, 0.004)])
+    ex, ey = np.cross(nb_, [0, 1.0, 0]), None
+    ex /= np.linalg.norm(ex)
+    ey = np.cross(nb_, ex)
+    Bk = qb + nb_ * 0.0005 + blk[:, [0]] * ex + blk[:, [1]] * ey + blk[:, [2]] * nb_
+    (Qk,), infk = fit2.fit([Bk], [Fq], src, tgt, shown=two, sig=[sig])
+    dk0 = np.linalg.norm(Bk[:, None] - Bk[None], axis=2)
+    dk1 = np.linalg.norm(Qk[:, None] - Qk[None], axis=2)
+    add(
+        "a rigid part is lifted as a whole",
+        infk["rigid"] == 1 and np.abs(dk1 - dk0).max() < 1e-5,
+        "%d rigid part, largest change of a distance inside it %.4f mm, lowest height over the crushed body %.2f mm"
+        % (infk["rigid"], np.abs(dk1 - dk0).max() * mm, fit2.height(Qk, crushed)[0].min() * mm),
+    )
+
+    # 14. the squashed (GarmentSupport) shape comes out of the rest shape's fit: a skin at 3 mm that its author
+    #     squashes by up to 2.5 mm. The squashed shape may not fold against the rest shape, may not end inside the
+    #     crushed body, and keeps most of the squash.
+    dA = -Nc * (0.00125 * (1 + np.sin(Pc[:, 1] * 60)))[:, None]
+    (Qr,), infs = fit2.fit([A], [Fc], src, tgt, deltas=[dA])
+    Qs = infs["squashed"][0]
+    f_o, f_n = _flips(A, A + dA, Fc), _flips(Qr, Qs, Fc)
+    kept = np.median(np.linalg.norm(Qs - Qr, axis=1)) / np.median(np.linalg.norm(dA, axis=1))
+    ins = int((fit2.height(Qs, crushed)[0] < -0.0001).sum())
+    add(
+        "squashed shape made with the rest shape",
+        f_n <= f_o + 0.002 * len(Fc) and ins == 0 and kept > 0.4,
+        "triangles turned between rest and squashed %d (author's: %d), squashed shape inside the crushed body %d, "
+        "median squash %.0f %% of the author's" % (f_n, f_o, ins, 100 * kept),
+    )
+
+    # 15. a soft garment hanging on ONE bone (the same skin weights everywhere) is not a rigid part: it takes the
+    #     shape of the new chest
+    one = np.tile([3.0, 0, 0, 0, 1.0, 0, 0, 0], (len(A), 1))
+    (Qo,), info1 = fit2.fit([A], [Fc], src, tgt, sig=[one])
+    ho = fit2.height(Qo, tgt)[0] * mm
+    add(
+        "a soft garment on one bone is not rigid",
+        info1["rigid"] == 0 and (ho < 0).sum() == 0 and np.percentile(np.abs(ho - h0a), 95) < 0.5,
+        "%d rigid part(s), inside %d of %d, height error 95 %% %.2f mm"
+        % (info1["rigid"], (ho < 0).sum(), len(A), np.percentile(np.abs(ho - h0a), 95)),
+    )
+
+    # 16. pasties moved 30 mm down with two shapes shown: above both at the new place
+    (Qm,), infm = fit2.fit([Pp], [Fp], src, tgt, shown=two, shift=-0.030)
+    lowm = [fit2.height(Qm, sh)[0].min() * mm for sh in two]
+    add(
+        "moved pasties clear every shown shape",
+        infm["shifted"] and min(lowm) > 0.15,
+        "moved 30 mm down: lowest height %.2f mm over the normal body, %.2f mm over the crushed one" % tuple(lowm),
+    )
+
     # 8. fit report
     r = fit2.report([A, B], [Qa, Qb], [Fc, Fc], info["h0"], [tgt])
     add(

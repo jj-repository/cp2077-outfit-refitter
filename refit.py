@@ -327,6 +327,51 @@ def layer_push(Q, inner, tgt, gap=0.001, reach=0.006):
     return int(lifted.sum())
 
 
+def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
+    """layer_push() for the primitives of one LOD of one mesh (Qs: [positions], changed in place; Fs: [triangles]),
+    with the lifts spread over the mesh: a vertex that must rise over the inner layer takes its neighbours along
+    (LAYER_SPREAD: 90 % per ring, 16 rings; coincident vertices welded), so the outer layer is not dented vertex by vertex and
+    fewer triangles turn over. Every vertex still ends at least `gap` over the inner layer. -> vertices lifted."""
+    import fit2
+
+    if inner is None or not len(inner):
+        return 0
+    hi, fi, _ = skin_height(inner, tgt)
+    keep = np.abs(hi) < 0.06
+    if not keep.any():
+        return 0
+    hi, ftree = hi[keep], cKDTree(fi[keep])
+    cut = np.cumsum([len(Q) for Q in Qs])[:-1]
+    X0 = np.vstack(Qs)
+    F = np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
+    X, inv, E = fit2.weld(X0, F)
+    A = fit2.laplacian(len(X), E)[1] if len(E) else None
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
+    lifted = np.zeros(len(X), bool)
+    for _ in range(4):  # a lifted vertex can land over another skin spot: again until nothing moves
+        ho, fo, n = skin_height(X, tgt)
+        need = np.zeros(len(X))
+        for i, L in enumerate(ftree.query_ball_point(fo, reach)):
+            if len(L) >= 3 and abs(ho[i]) < 0.06:
+                need[i] = hi[L].max() + gap - ho[i]
+        m = need > 1e-6
+        if not m.any():
+            break
+        req = np.zeros_like(X)
+        req[m] = n[m] * need[m][:, None]
+        O = req.copy()
+        if A is not None:
+            for _ in range(LAYER_SPREAD[0]):
+                S = LAYER_SPREAD[1] * (A @ O) / deg
+                own = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
+                O = np.where(own[:, None], req, S)
+        X += O
+        lifted |= m
+    for Q, part in zip(Qs, np.split(X[inv], cut)):
+        Q[:] = part
+    return int(lifted[inv].sum())
+
+
 def closest_on_triangles(X, A, B, C):
     """Barycentric (u, v, w) of the point of each triangle (A, B, C) closest to X (Ericson, Real-Time Collision
     Detection 5.1.5; vectorised over any leading shape)."""
@@ -630,6 +675,8 @@ ENGINE = 2  # 2: fit 2.0 (fit2.py); 1: the 1.9 engine (move), kept for compariso
 # looked the same (the game shows the normal chest under a chest item either way), so the author's garment-support
 # data stays as it is.
 PAINT_CAP = False
+LAYER_SPREAD = (16, 0.9)  # rings of neighbours / share passed on per ring (Pt5 jacket: 561 -> 493 turned triangles)
+LAYER_MESH = True  # spread the lift over inner layers over the mesh (layer_push_mesh); False: vertex by vertex
 
 
 def gs_spec(spec):
@@ -699,12 +746,15 @@ def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, no
             notes.append("slide: too big")
         sq = info.get("squashed") or [None] * len(ix)
         rigid += info["rigid"]
-        for i, Q, m, r, h, g in zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq):
-            if inner:
-                Q0 = Q.copy()
+        before = [Q.copy() for Q in Qs] if inner else None
+        if inner and LAYER_MESH and all(p.get("F") is not None for p in grp):
+            lifted += layer_push_mesh(Qs, [p["F"] for p in grp], inner.get(lod, inner.get(1)), tgt)
+        elif inner:
+            for Q in Qs:
                 lifted += layer_push(Q, inner.get(lod, inner.get(1)), tgt)
-                if g is not None:  # the squashed shape is lifted over the inner layers by the same amount
-                    g += Q - Q0
+        for k, (i, Q, m, r, h, g) in enumerate(zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq)):
+            if inner and g is not None:  # the squashed shape is lifted over the inner layers by the same amount
+                g += Q - before[k]
             out[i], rots[i], h0s[i], sqs[i] = Q, r, h, g
             pushed += int(m.sum())
     return out, pushed, lifted, rots, rigid, h0s, sqs
