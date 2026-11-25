@@ -42,20 +42,24 @@ HELPER = re.compile(
     re.I,
 )
 MALE = re.compile(
-    r"(^|[\\/_])pma([_\\/.]|$)|[\\/_]m_base_body|_male[_.]"
+    r"(^|[\\/_])p?ma([_\\/.]|$)|[\\/_]m_base_body|_male[_.]"
     r"|[\\/_]m_(adonis|aeiou|atlas|gymfiend|lush|big|vanilla)\b|_mbb",
     re.I,
-)
+)  # 'ma' / 'pma': the game's own names (man average, player man average), as in t1_001_ma_shirt, t0_000_pma_base
 
 
 def is_male(k, meshes):
-    """Is mesh path k for male V? Named so, or the same name with the word 'm' turned into 'w' is another mesh of the
-    outfit (m_base_body / w_base_body, vest_m / vest_w, m / w)."""
+    """Is mesh path k for male V? Named so, or the same name with the word 'm' ('ma', 'pma') turned into 'w' ('wa',
+    'pwa') is another mesh of the outfit (m_base_body / w_base_body, vest_m / vest_w, m / w, x_ma_y / x_wa_y).
+    Not when 's' or 'l' stands there in yet another mesh: then 'm' is a size (dress_s / dress_m / dress_l)."""
     if MALE.search(k):
         return True
     d, _, b = k.rpartition("\\")
-    w = re.sub(r"(^|_)m(?=[_.])", r"\1w", b)
-    return w != b and (d + "\\" + w if d else w) in meshes
+    rx = r"(^|_)(p?)m(a?)(?=[_.])"
+    there = lambda c: (d + "\\" if d else "") + re.sub(rx, r"\1\2%s\3" % c, b) in meshes
+    if not re.search(rx, b) or there("s") or there("l"):
+        return False
+    return there("w")
 
 
 BODY_SUFFIX = re.compile(
@@ -1307,115 +1311,234 @@ def own_refit(m, Q):
 # paths to the same patches (ArchiveXL adds the lists of all .xl files together).
 
 
-def xl_files(paths):
-    """The outfit's .xl files: the ones in the folders of the given files (this tool's own refit .xl files left out)."""
-    dirs = {os.path.dirname(os.path.abspath(p)) for p in paths}
-    return sorted(
-        f
-        for d in dirs
-        for f in glob.glob(os.path.join(glob.escape(d), "*.xl"))
-        if not REFIT_NAME.match(os.path.basename(f))
-    )
+def xl_text(f):
+    """An .xl file's text: UTF-8, or Windows-1252 when it isn't valid UTF-8 (never replacement characters)."""
+    b = open(f, "rb").read()
+    try:
+        return b.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        return b.decode("cp1252", "replace")
 
 
-def _paths(v):
-    """A path or a list of paths from an .xl file -> set of normalized paths."""
-    if isinstance(v, str):
-        v = [v]
-    return (
-        {norm_path(x) for x in v if isinstance(x, str)}
-        if isinstance(v, list)
-        else set()
-    )
+def xl_files(paths, meshes=None):
+    """The outfit's .xl files: the ones in the folders of the given files (this tool's own refit .xl files left out).
+    meshes: the outfit's mesh paths. With them, a folder full of other mods' .xl files (an .archive picked in the
+    game's mod folder) is cut down to the files named like one of the given files or mentioning one of the meshes,
+    so only those are parsed."""
+    out = []
+    for d in sorted({os.path.dirname(os.path.abspath(p)) for p in paths}):
+        stems = {
+            os.path.splitext(os.path.basename(p))[0].lower()
+            for p in paths
+            if os.path.dirname(os.path.abspath(p)) == d
+        }
+        for f in sorted(glob.glob(os.path.join(glob.escape(d), "*.xl"))):
+            name = os.path.basename(f)
+            if REFIT_NAME.match(name):
+                continue
+            stem = re.sub(r"(\.archive)?\.xl$", "", name.lower())
+            if meshes is None or stem in stems:
+                out.append(f)
+                continue
+            try:
+                text = rdar.low(re.sub(r"[\\/]+", r"\\", xl_text(f)))
+            except OSError:
+                continue
+            if any(k in text for k in meshes):
+                out.append(f)
+    return out
 
 
-def _items(v):
-    return v.items() if isinstance(v, dict) else ()
+def _get(n, key):
+    """node[key] as yaml-cpp gives it: the first entry with that key."""
+    import yaml
+
+    if isinstance(n, yaml.MappingNode):
+        for k, v in n.value:
+            if isinstance(k, yaml.ScalarNode) and k.value == key:
+                return v
+    return None
+
+
+def _pairs(n):
+    """(key text, value node) of a mapping, repeated keys included (yaml-cpp keeps them all)."""
+    import yaml
+
+    if not isinstance(n, yaml.MappingNode):
+        return []
+    return [(k.value, v) for k, v in n.value if isinstance(k, yaml.ScalarNode)]
+
+
+def _seq(n, scalar=False):
+    """The texts of a list node; scalar=True: a single text counts as a list of one."""
+    import yaml
+
+    if isinstance(n, yaml.SequenceNode):
+        return [x.value for x in n.value if isinstance(x, yaml.ScalarNode)]
+    return [n.value] if scalar and isinstance(n, yaml.ScalarNode) else []
+
+
+def _plain(n):
+    """A node as plain data, every scalar a string (ArchiveXL reads every value as text)."""
+    import yaml
+
+    if isinstance(n, yaml.SequenceNode):
+        return [_plain(x) for x in n.value]
+    if isinstance(n, yaml.MappingNode):
+        return {str(_plain(k)): _plain(v) for k, v in n.value}
+    return n.value
 
 
 def xl_info(files, log=lambda m: None):
-    """-> {'files': number of .xl files read,
+    """-> {'files': number of .xl files read, 'unreadable': [names of .xl files that could not be read],
+           'noyaml': True when the PyYAML package is missing,
            'patch': [(patch file, {target paths}, props or None, order or None)],
-           'link': {path that is only a link or copy: the file it stands for},
+           'link': {path that is only another name: the file it stands for},
            'fix': {path: fix definition}}
-    Read the way ArchiveXL does (ResourcePatch / ResourceLink / ResourceMeta Config.cpp, ArchiveXL 1.28)."""
-    info = {"files": 0, "patch": [], "link": {}, "fix": {}}
+    Read the way ArchiveXL does (ResourcePatch / ResourceLink / ResourceMeta Config.cpp, ArchiveXL 1.28): every value
+    is text, a key written twice counts twice, `link: {A: B}` makes A another name for B while `link: {A: [B, C]}`
+    makes B and C other names for A, a scope name among targets stands for the scope's members, a 'props' that is
+    not a list is ignored (the patch then changes everything)."""
+    info = {
+        "files": 0,
+        "unreadable": [],
+        "noyaml": False,
+        "patch": [],
+        "link": {},
+        "fix": {},
+    }
     if not files:
         return info
     try:
         import yaml
     except ImportError:
+        info["noyaml"] = True
         log(
-            "  (the outfit's .xl files can't be read here: the PyYAML package is missing)"
+            "  (the outfit's .xl files can't be read: this installation of the tool lacks its PyYAML part)"
         )
         return info
-
-    class Loader(yaml.SafeLoader):
-        pass
-
-    def tagged(loader, suffix, node):
-        # '!exclude' lists are not targets; any other tag: the plain value
-        if suffix == "exclude":
-            return None
-        if isinstance(node, yaml.SequenceNode):
-            return loader.construct_sequence(node, deep=True)
-        if isinstance(node, yaml.MappingNode):
-            return loader.construct_mapping(node, deep=True)
-        return loader.construct_scalar(node)
-
-    Loader.add_multi_constructor("!", tagged)
-    scopes, raw = {}, []
+    scopes, raw, links = {}, [], []
     for f in files:
         try:
-            doc = yaml.load(
-                open(f, encoding="utf-8-sig", errors="replace").read(), Loader
+            res = _get(yaml.compose(xl_text(f), Loader=yaml.BaseLoader), "resource")
+            got = (
+                [],
+                [],
+                [],
+                {},
+            )  # scopes, patches, links, fixes of this file: kept only when all of it was read
+            for k, v in _pairs(_get(res, "scope")):
+                got[0].append(
+                    (norm_path(k), {norm_path(x) for x in _seq(v, True) if x})
+                )
+            for k, v in _pairs(_get(res, "link")):
+                if isinstance(v, yaml.ScalarNode):
+                    got[2].append(
+                        (norm_path(k), norm_path(v.value))
+                    )  # the key is the other name
+                else:
+                    got[2].extend([(norm_path(x), norm_path(k)) for x in _seq(v) if x])
+            for k, v in _pairs(_get(res, "copy")):
+                got[2].extend(
+                    [(norm_path(x), norm_path(k)) for x in _seq(v, True) if x]
+                )
+            for k, v in _pairs(_get(res, "fix")):
+                if isinstance(v, yaml.MappingNode):
+                    got[3][norm_path(k)] = _plain(v)
+            pn = _get(res, "patch")
+            ents = (
+                [(getattr(_get(e, "source"), "value", None), e) for e in pn.value]
+                if isinstance(pn, yaml.SequenceNode)
+                else _pairs(pn)
             )
-        except (OSError, yaml.YAMLError):
-            log("  (could not read %s)" % os.path.basename(f))
+            for src, d in ents:
+                if not isinstance(src, str) or not src:
+                    continue
+                props = order = None
+                tg = [] if d.tag == "!exclude" else _seq(d, True)
+                if isinstance(d, yaml.MappingNode):
+                    props = tuple(_seq(_get(d, "props"))) or None
+                    order = getattr(_get(d, "order"), "value", None)
+                    order = order if isinstance(order, str) else None
+                    tg = [] if d.tag == "!exclude" else _seq(_get(d, "targets"))
+                tg = {norm_path(x) for x in tg if x}
+                if tg:
+                    got[1].append((norm_path(src), tg, props, order))
+        except Exception as e:  # one broken .xl never stops the refit; the log names it
+            info["unreadable"].append(os.path.basename(f))
+            log(
+                "  (could not read %s: %s)"
+                % (
+                    os.path.basename(f),
+                    " ".join(str(e).split())[:160] or type(e).__name__,
+                )
+            )
             continue
         info["files"] += 1
-        res = doc.get("resource") if isinstance(doc, dict) else None
-        if not isinstance(res, dict):
-            continue
-        for k, v in _items(res.get("scope")):
-            scopes.setdefault(norm_path(str(k)), set()).update(_paths(v))
-        for key in ("link", "copy"):
-            for k, v in _items(res.get(key)):
-                for q in _paths(v):
-                    info["link"][q] = norm_path(str(k))
-        for k, v in _items(res.get("fix")):
-            if isinstance(v, dict):
-                info["fix"][norm_path(str(k))] = v
-        pn = res.get("patch")
-        ents = (
-            [(e.get("source"), e) for e in pn if isinstance(e, dict)]
-            if isinstance(pn, list)
-            else list(_items(pn))
-        )
-        for src, d in ents:
-            if not isinstance(src, str) or not src:
-                continue
-            props = order = None
-            if isinstance(d, dict):
-                props, order, d = (
-                    d.get("props") or None,
-                    d.get("order"),
-                    d.get("targets"),
-                )
-            if _paths(d):
-                raw.append((norm_path(src), _paths(d), props, order))
-    for src, tg, props, order in raw:
-        for _ in range(8):  # a target that is a scope stands for the scope's members
+        for k, v in got[0]:
+            scopes.setdefault(k, set()).update(v)
+        raw += got[1]
+        links += got[2]
+        info["fix"].update(got[3])
+
+    def members(tg):  # a path that is a scope stands for the scope's members
+        for _ in range(8):
             hit = tg & set(scopes)
             if not hit:
                 break
             tg = (tg - hit) | {q for h in hit for q in scopes[h] if q != h}
-        info["patch"].append((src, tg - {src}, props, order))
+        return tg
+
+    for src, tg, props, order in raw:
+        info["patch"].append((src, members(tg) - {src}, props, order))
+    for alias, target in links:
+        for q in members({alias}):
+            if q != target:
+                info["link"][q] = target
     return info
 
 
-def xl_patched(info, path):
-    return any(path in tg for _, tg, _, _ in info["patch"])
+def xl_blind(info):
+    """Why a mesh without materials of its own can't be given any: the reason the outfit's patches are not known, in
+    plain words; None when its .xl files were all read."""
+    if info["noyaml"]:
+        return (
+            "it gets its materials from an .xl file, and this installation of the tool can't read .xl files (its "
+            "PyYAML part is missing; get the tool again)"
+        )
+    if info["unreadable"]:
+        return (
+            "it gets its materials from an .xl file, and the outfit's %s could not be read (there is a mistake in "
+            "it; the line above says where)" % ", ".join(info["unreadable"])
+        )
+    if not info["files"]:
+        return (
+            "it gets its materials from the outfit's .xl file, which is not next to the .archive. Add the outfit's "
+            "download or its folder instead of the .archive alone"
+        )
+    return None
+
+
+def game_archives(game):
+    """The game's .archive files, mods first (where another mod's patch file would be), then the game's own."""
+    out = []
+    for pat in (
+        ("archive", "pc", "mod", "**", "*.archive"),
+        ("mods", "*", "archives", "*.archive"),
+        ("archive", "pc", "ep1", "*.archive"),
+        ("archive", "pc", "content", "*.archive"),
+    ):
+        out += sorted(glob.glob(os.path.join(glob.escape(game), *pat), recursive=True))
+    return out
+
+
+def xl_sources(info, path):
+    """The patch files that add appearances to path: every patch that lists it and may change appearances."""
+    return [
+        src
+        for src, tg, props, _ in info["patch"]
+        if path in tg and (not props or "appearances" in props)
+    ]
 
 
 def xl_extra(info, done):
@@ -1428,7 +1551,7 @@ def xl_extra(info, done):
             continue
         for src, tg, props, order in info["patch"]:
             if s in tg and t not in tg:
-                lst = patch.setdefault((src, tuple(props or ()), order), [])
+                lst = patch.setdefault((src, props, order), [])
                 if t not in lst:
                     lst.append(t)
                 added.add(t)
@@ -1460,7 +1583,11 @@ def xl_extra(info, done):
         "# Made by Outfit Refitter. Keep this file next to the refit .archive of the same name.\n"
         "# It gives the refit meshes the materials that the outfit's own .xl file gives the original meshes.\n"
         + yaml.safe_dump(
-            {"resource": res}, default_flow_style=False, sort_keys=False, width=1000
+            {"resource": res},
+            default_flow_style=False,
+            sort_keys=False,
+            width=1000,
+            allow_unicode=True,
         ),
         added,
     )
@@ -1563,7 +1690,7 @@ def buffer_gate(arch, src_of, patched=None):
     r = rdar.Rdar(arch)
     bad = [] if r.crc_ok else ["archive index checksum wrong"]
     for name, head, segs in rdar.archive_meshes(arch):
-        sm = src_of.get(name.lower())
+        sm = src_of.get(rdar.low(name))
         if head is None:
             bad.append(name + ": header can't be decoded")
         elif sm and rdar.bad_buffers(head, segs, sm):
@@ -1574,7 +1701,7 @@ def buffer_gate(arch, src_of, patched=None):
             bad.append(name + ": buffer can't be decoded")
         elif sm and patched is not None:
             why = mesh_gate(
-                name, (head, segs), rdar.loose_mesh(sm), name.lower() in patched
+                name, (head, segs), rdar.loose_mesh(sm), rdar.low(name) in patched
             )
             if why:
                 bad.append(why)
@@ -1664,7 +1791,11 @@ DEPOT_REF = re.compile(r'"\$value":\s*"([^"]+\.(?:ent|app|mesh))"', re.I)
 
 
 def norm_path(p):
-    return p.replace("\\\\", "\\").lstrip("*").replace("/", "\\").lower()
+    """A depot path the way the game and ArchiveXL hash it (RED4ext ResourcePath::HashSanitized): quotes and leading
+    slashes dropped, any run of / or \\ is one \\, A-Z in lower case (other letters stay as they are). A leading '*'
+    (ArchiveXL's mark for a dynamic path) is dropped too."""
+    p = p.strip().strip("\"'").lstrip("*")
+    return rdar.low(re.sub(r"[\\/]+", r"\\", p).lstrip("\\"))
 
 
 def tweak_items(paths):
@@ -1896,8 +2027,11 @@ def refit_mod(
     origin=None,
     replace_own=False,
     copy_moves=False,
+    incomplete=None,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
+    incomplete: a list that gets a line for every part that was left out although it belongs to the refit (its
+    materials come from an .xl file the tool could not get at): the refit then works but is not the whole outfit.
     origin: files whose surroundings hold the outfit's r6\\tweaks .yaml (default arcs), for the garment layers.
     replace_own: also refit {body} parts the mod already has a target-body version of, and replace that version
     (the output then loads first: '!!!').
@@ -1926,7 +2060,7 @@ def refit_mod(
             )
         )
     meshes = {
-        os.path.relpath(p, src).replace("/", "\\").lower(): p
+        norm_path(os.path.relpath(p, src)): p
         for p in glob.glob(os.path.join(src, "**", "*.mesh"), recursive=True)
     }
     if not meshes:
@@ -1961,14 +2095,17 @@ def refit_mod(
             r"\*?[A-Za-z0-9_\\/.\-{}]+\{body\}[A-Za-z0-9_\\/.\-{}]*\.mesh",
             open(f, encoding="utf-8", errors="ignore").read(),
         ):
-            dyn.add(
-                m.group().replace("\\\\", "\\").lstrip("*").replace("/", "\\").lower()
-            )
+            dyn.add(norm_path(m.group()))
     shape_tags = shapes_by_mesh(js)
-    xl = xl_info(xl_files(origin or arcs), log)
-    # the outfit has a file for a path, or its .xl makes the path a link to another of its files (the author's own
-    # choice for that body; a real file there would switch the link off)
-    has = lambda k: k in meshes or k in xl["link"]
+    xl = xl_info(xl_files(origin or arcs, set(meshes)), log)
+    # only a real file counts as the outfit's own version for the target body. A path its .xl merely links to
+    # another body's mesh (..._angel -> ..._ebb) is refit like a missing one: the real file takes the link's place
+    own_version = "the mod already has a %s version%s" % (
+        body_name(tgt),
+        ""
+        if replace_own
+        else " (tick 'Replace the outfit's own version' to refit it anyway)",
+    )
     jobs, covered, skipped = [], set(), []  # jobs: (source rel path, target rel path)
     for pat in sorted(dyn):
         pat = pat.replace("{gender}", "w")  # ArchiveXL: female V -> "w"
@@ -1980,23 +2117,8 @@ def refit_mod(
         covered |= {k for k in meshes if re.fullmatch(fam, k)}
         if is_male(s, meshes):
             skipped.append((s, "male mesh"))
-        elif has(t) and not (replace_own and s in meshes):
-            skipped.append(
-                (
-                    t,
-                    "the mod already has a %s version%s%s"
-                    % (
-                        body_name(tgt),
-                        ""
-                        if t in meshes
-                        else ": its .xl file uses %s for it"
-                        % os.path.basename(xl["link"][t]),
-                        ""
-                        if replace_own
-                        else " (tick 'Replace the outfit's own version' to refit it anyway)",
-                    ),
-                )
-            )
+        elif t in meshes and not (replace_own and s in meshes):
+            skipped.append((t, own_version))
         elif s in meshes:
             jobs.append((s, t))
         else:
@@ -2022,12 +2144,48 @@ def refit_mod(
             "_" + sx
         ):  # family whose {body} path is only stored hashed: add the sibling
             t = k[: -len(sx) - 5] + tx + ".mesh"
-            if not has(t) or replace_own:
+            if t not in meshes or replace_own:
                 jobs.append((k, t))
+            else:
+                skipped.append((t, own_version))
             continue
         if BODY_SUFFIX.search(stem):
             continue
         jobs.append((k, k))  # static: override in place
+    seen_src, archives = {}, []
+
+    def delivers(p):
+        """Can patch file p add appearances to a mesh? True / False; None: the file is neither in the outfit nor in
+        the game (it comes with another mod).
+        ponytail: reads every archive index of the game until the file is found, once per patch file"""
+        if p not in seen_src:
+            head = None
+            try:
+                if p in meshes:
+                    head = rdar.loose_mesh(meshes[p])[0]
+                elif game:
+                    archives[:] = archives or game_archives(game)
+                    head = rdar.find_file(archives, p)[0]
+                seen_src[p] = head and mesh_facts(head)[1]["appearances"] > 0
+            except Exception:
+                seen_src[p] = None
+        return seen_src[p]
+
+    def app_state(*paths):
+        """Do the .xl patches give one of these paths appearances? 'yes'; 'no': their patch files hold none;
+        'unknown': a patch file is not to be found; 'none': the paths are in no patch list."""
+        got = [delivers(p) for k in paths for p in xl_sources(xl, k)]
+        return (
+            "yes"
+            if True in got
+            else "unknown"
+            if None in got
+            else "no"
+            if got
+            else "none"
+        )
+
+    needs = {}  # patch file that is not to be found: the new meshes that depend on it
     for s, t in list(jobs):
         try:
             classes, lists, _ = mesh_facts(rdar.loose_mesh(meshes[s])[0])
@@ -2036,14 +2194,29 @@ def refit_mod(
         why = None
         if "rendRenderMeshBlob" not in classes:
             why = "it holds materials only, no shape (nothing to refit)"
-        elif s != t and not lists["appearances"] and not xl_patched(xl, s):
-            # a copy at a new path would have no appearances at all: the game crashes when the item is put on
-            why = (
-                "it has no materials of its own and the outfit's .xl files give it none"
-                if xl["files"]
-                else "it gets its materials from the outfit's .xl file, which is not next to the .archive. Add the "
-                "outfit's download or its folder instead of the .archive alone"
-            )
+        elif s != t and not lists["appearances"]:
+            # a copy at a new path has no appearances unless an .xl patch adds them: without, the game crashes when
+            # the item is put on
+            st = app_state(s)
+            if st == "none":
+                why = xl_blind(xl)
+                if why and incomplete is not None:
+                    incomplete.append(
+                        "%s was left out: %s" % (os.path.basename(s), why)
+                    )
+                why = (
+                    why
+                    or "it has no materials of its own and the outfit's .xl files give it none"
+                )
+            elif st == "no":
+                why = (
+                    "the file the outfit's .xl takes its materials from (%s) holds none"
+                    % ", ".join(os.path.basename(p) for p in xl_sources(xl, s))
+                )
+            elif st == "unknown":
+                for p in xl_sources(xl, s):
+                    if delivers(p) is None:
+                        needs.setdefault(p, []).append(t)
         if why:
             jobs.remove((s, t))
             skipped.append((s, why))
@@ -2061,6 +2234,22 @@ def refit_mod(
         log(
             "  replacing the outfit's own %s version of: %s"
             % (body_name(tgt), ", ".join(os.path.basename(t) for t in replaced))
+        )
+    linked = sorted(
+        {os.path.basename(xl["link"][t]) for s, t in jobs if s != t and t in xl["link"]}
+    )
+    if linked:
+        log(
+            "  The outfit has no %s shape of its own: its .xl file uses %s for that body. The refit of its %s shape "
+            "takes that place."
+            % (body_name(tgt), ", ".join(linked), body_name(src_body))
+        )
+    for p, ts in needs.items():
+        log(
+            "  Note: %d of these meshes get their materials from %s, which is neither in this outfit nor in your "
+            "game. It comes with another mod that the outfit needs (the original outfit needs it just the same). "
+            "Install that mod too, or the game crashes when the item is put on."
+            % (len(ts), p)
         )
     slots = {}
     if len(jobs) > 1 or ENGINE == 2:
@@ -2311,7 +2500,8 @@ def refit_mod(
     # appearances: a mesh that stays at its own path keeps what the game gives that path; a new path needs its own
     # appearances or a place in an .xl patch list (the outfit's, or the one written beside the refit)
     xl_text, xl_new = xl_extra(xl, done)
-    patched = {t for s, t in done if s == t or xl_patched(xl, t)} | xl_new
+    # (the new path gets the patches of the mesh it was made from; a patch file that holds no appearances gives none)
+    patched = {t for s, t in done if s == t or app_state(s, t) in ("yes", "unknown")}
     bad = buffer_gate(arch, {t: meshes[s] for s, t in done}, patched)
     if bad:  # never hand out an archive with broken buffers
         raise ToolError(
