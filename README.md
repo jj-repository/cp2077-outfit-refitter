@@ -372,6 +372,15 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
 - **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
   which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
   `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.
+- **Adjust room at the chest** (option, off by default; `fit2.chest_room`, `--chest-room`): -2.0 .. +6.0 mm in 0.5 mm
+  steps. Every vertex over the chest zone (within 9 cm of a breast tip, fading out to 14 cm) moves that much further
+  from (or closer to) the skin, all layers and the squashed shape alike; outside the zone nothing moves. Tighter stops
+  at 0.2 mm over every shown chest shape. Unticked or 0.0 is exactly the normal fit.
+- **Move pasties up / down** (option, off by default; `fit2.chest_pieces`, `shift_pieces`, `--pasties-shift`): -30 ..
+  +30 mm. Only for a mesh that as a whole lies over the chest and is under 12 cm per breast side (pasties, nipple
+  covers, tape): the piece slides that far along the skin (the skin point under its centre walks up the surface in
+  1 mm steps, the piece follows as a rigid body and every vertex gets its own height back). Tops and bras are never
+  touched; the log names the moved pieces.
 - **Normals and tangents** turn with the per-vertex rotation of the deformation (`fit2.rotations`).
 - **Fit report** per mesh in the log (`fit2.report`): % inside the shown body, lowest / median clearance, worst edge
   stretch, triangles turned, layer flips, rigid parts.
@@ -527,7 +536,8 @@ safety check, lists the output archive and, if a reference refit is given, print
 vanilla and compares with the original. `--gui-source <folder> --gui-source-outfit <Angel outfit>
 [--gui-source-body eve=<EVE download>]` tests **Outfit made for** in the real window (pre-fill, wrong source,
 same body twice, missing source body, body from a download, **Body file...**, closing mid-refit). `--gui` also opens
-the window for two seconds. `--gui-install <folder> --gui-install-outfit <outfit>=><expected file>;...` runs the
+the window for two seconds and tests the two chest options' controls (tick boxes, value lists, wrong input, saved
+settings). `--gui-install <folder> --gui-install-outfit <outfit>=><expected file>;...` runs the
 Install tests in the real window on a fake game folder it makes in `<folder>` (original missing, original already
 there, Install unticked, Uninstall, closing the window mid-refit); the real game folder is only read.
 `--support <folder> --support-outfit <outfit>` (three times) tests **Report Issues** in the real window on two

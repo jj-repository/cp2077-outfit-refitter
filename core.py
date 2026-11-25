@@ -28,6 +28,34 @@ if (
 VERSION = "1.9.2"
 
 
+def pasties_value(on, text):
+    """'Move pasties up / down' as whole mm: 0 when the box is unticked or the text is no number; else the number
+    rounded and kept within -30 .. +30."""
+    if not on:
+        return 0
+    try:
+        v = float(str(text).replace(",", ".").replace("mm", "").strip())
+    except ValueError:
+        return 0
+    if v != v:  # nan
+        return 0
+    return int(min(30, max(-30, round(v))))
+
+
+def chest_room_value(on, text):
+    """'Adjust room at the chest' as mm: 0.0 when the box is unticked or the text is no number; else the number
+    (decimal comma allowed) rounded to 0.5 and kept within -2 .. +6."""
+    if not on:
+        return 0.0
+    try:
+        v = float(str(text).replace(",", ".").replace("mm", "").strip())
+    except ValueError:
+        return 0.0
+    if v != v:  # nan
+        return 0.0
+    return min(6.0, max(-2.0, round(v * 2) / 2))
+
+
 def documents_dir():
     r"""The real Documents folder, also when OneDrive (or the user) moved it. Falls back to %USERPROFILE%\Documents,
     then to the folder the tool runs from."""
@@ -1476,6 +1504,8 @@ def run_batch(
     replace_own=False,
     copy_moves=False,
     make_zip=False,
+    chest_room=0.0,
+    pasties_shift=0,
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -1484,7 +1514,9 @@ def run_batch(
     cancel: a threading.Event; once set, nothing more is installed and no further outfit is started.
     replace_own: also refit parts the outfit already ships a version for body tag of, replacing that version.
     copy_moves: clothing close to the body gets the body's movement (skin weights), see refit.copy_weights.
-    make_zip: also pack each refit into its own zip (archive/pc/mod/...) for Vortex / Mod Organizer 2."""
+    make_zip: also pack each refit into its own zip (archive/pc/mod/...) for Vortex / Mod Organizer 2.
+    chest_room: 'Adjust room at the chest' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
+    pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod."""
     import refit
 
     cancel = cancel or threading.Event()
@@ -1528,6 +1560,8 @@ def run_batch(
                 else arcs,
                 replace_own,
                 copy_moves,
+                chest_room,
+                pasties_shift,
             )
             missing = bool(res) and original_missing(arcs, game)
             if res and make_zip:

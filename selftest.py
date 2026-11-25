@@ -2276,6 +2276,9 @@ def main(a):
 
             gui.main(close_after_ms=2000)
             log("\nwindow opened and closed OK")
+            # 'Adjust room at the chest' / 'Move pasties up / down': boxes, value lists, wrong input, saved settings
+            if gui.room_test(log):
+                fails.append("gui room / pasties controls")
         except Exception as e:
             log("FAIL: window did not start: %r" % e)
             fails.append("gui")
