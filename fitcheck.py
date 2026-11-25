@@ -106,6 +106,40 @@ def run(src, tgt):
         "triangles stretched unevenly (one edge 1.3x more than another): %.1f %% locked to the skin, %.1f %% after sliding" % (u0, u1),
     )
 
+    # 2c. 'Adjust room at the chest' -2 / +2 / +6 mm on the two skins (3.0 and 3.7 mm): the chest zone changes by
+    #     that much, nothing moves outside it, the layers keep their order, no triangles turn over, nothing inside
+    za = fit2.chest_zone(fit2.height(Qa, tgt)[1], tgt)
+    full, out0 = za > 0.999, za == 0
+    f0 = _flips(A, Qa, Fc)
+    for val in (-2.0, 2.0, 6.0):
+        (Xa, Xb), _ = fit2.fit([A, B], [Fc, Fc], src, tgt, extra=val / mm)
+        hx = fit2.height(Xa, tgt)[0]
+        rise = (hx - fit2.height(Qa, tgt)[0])[full] * mm
+        outside = np.linalg.norm(Xa - Qa, axis=1)[out0].max() * mm if out0.any() else 0.0
+        order2 = int((fit2.height(Xb, tgt)[0] < hx).sum())
+        f1 = _flips(A, Xa, Fc)
+        add(
+            "adjust room at the chest (%+.0f mm)" % val,
+            full.sum() > 20
+            and abs(np.median(rise) - val) < 0.3
+            and outside < 0.01
+            and order2 <= order + 0.002 * len(A)
+            and f1 <= f0 + 0.005 * len(Fc)
+            and (hx < 0).sum() == 0,
+            "chest zone changes by %+.2f mm median (%d vertices; lowest height there %.2f mm), largest move outside the "
+            "zone %.4f mm, lower layer above upper at %d vertices (without: %d), triangles turned %d (without: %d)"
+            % (np.median(rise), full.sum(), hx[full].min() * mm, outside, order2, order, f1, f0),
+        )
+    # ... and tighter never means inside: a second skin at 1 mm with -2 mm stops at the hard minimum
+    (Xs,), _ = fit2.fit([Pc + Nc * 0.001], [Fc], src, tgt, extra=-0.002)
+    hs2 = fit2.height(Xs, tgt)[0] * mm
+    add(
+        "tighter stops at the hard minimum",
+        hs2[full].min() > 0.15 and (hs2 < 0).sum() == 0 and np.median(hs2[full]) < 0.5,
+        "second skin at 1 mm with -2 mm: heights in the chest zone min %.2f / median %.2f mm, inside %d"
+        % (hs2[full].min(), np.median(hs2[full]), (hs2 < 0).sum()),
+    )
+
     # 3. the body as shown: a skin 4 mm INSIDE the body as authored. Shown by the game (the body was crushed under
     #    it) -> it must come out above the target skin; hidden -> it stays inside
     I = Pc - Nc * 0.004

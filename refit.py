@@ -643,7 +643,7 @@ def crush_zone(spec):
     return _CORR[k]
 
 
-def refit_lods(parts, src, tgt, inner=None, shown=None):
+def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
     together (shared seams stay closed). shown: target body shapes to clear (default [tgt]).
@@ -677,6 +677,7 @@ def refit_lods(parts, src, tgt, inner=None, shown=None):
             shown,
             hv,
             sig if all(x is not None for x in sig) else None,
+            extra,
         )
         rigid += info["rigid"]
         for i, Q, m, r, h in zip(ix, Qs, info["lifted"], info["rot"], info["h0"]):
@@ -733,6 +734,7 @@ def refit_glb(
     shown=None,
     red_cap=False,
     stats=None,
+    extra=0.0,
 ):
     """The refit of a WolvenKit glb export. POSITION changes (and with weights=True the skin weights near the body,
     copy_weights); indices and UVs stay identical. Fit 2.0 also turns NORMAL / TANGENT with the surface and can
@@ -741,6 +743,7 @@ def refit_glb(
     The GarmentSupport morph (the squashed shape the game shows while another layer is worn over the garment) is
     refit too: its delta is made again from the refit squashed shape, fit to the target body as it shows crushed.
     shown: target body shapes the rest shape must clear (default: tgt and `also`).
+    extra: 'Extra room at the chest' in m (fit2.chest_room; the squashed shape gets the same lift), fit 2.0 only.
     stats: a dict that gets the fit report (fit2.report) of the highest LOD.
     -> (vertices, pushed out of the skin, lifted over inner layers, [(LOD, new positions)], vertices that got the
     body's weights, primitives whose garment support was refit)."""
@@ -796,7 +799,7 @@ def refit_glb(
                     [p["sig"], np.zeros((len(p["sig"]), k - p["sig"].shape[1]))]
                 )
         shown = shown or ([tgt] + ([also] if also else []))
-        Qs, inside, lifted, rots, rigid, h0s = refit_lods(full, src, tgt, inner, shown)
+        Qs, inside, lifted, rots, rigid, h0s = refit_lods(full, src, tgt, inner, shown, extra)
         # the squashed shape: made for the source body as shown crushed, fit to the target body as shown crushed
         sq = [
             (i, pr["targets"][gsk[id(pr)]].get("POSITION"))
@@ -813,6 +816,7 @@ def refit_glb(
                 tgt,
                 None,
                 [gs_spec(s) for s in shown],
+                extra,
             )[0]
             for (i, ti), g in zip(sq, G):
                 write(d, j, b, ti, g - Qs[i])
@@ -1591,6 +1595,7 @@ def refit_mod(
     origin=None,
     replace_own=False,
     copy_moves=False,
+    chest_room=0,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
     origin: files whose surroundings hold the outfit's r6\\tweaks .yaml (default arcs), for the garment layers.
@@ -1599,6 +1604,8 @@ def refit_mod(
     copy_moves: clothing close to the body gets the body's skin weights (copy_weights), so it moves with the body,
     also with rig / breast physics mods. Meshes written without WolvenKit's import (own reader, rebuilt big
     buffers) keep their own weights; the log says so.
+    chest_room: 'Extra room at the chest' in mm (0, 2 or 4): every part over the chest sits that much further from
+    the skin, for users who still see the chest poke through (fit 2.0 only).
     -> path of the written refit archive, or None if nothing needed a refit.
     Raises ToolError when nothing could be refit or the final safety check fails."""
     sx, tx = xl_name(src_body), xl_name(tgt)
@@ -1862,7 +1869,7 @@ def refit_mod(
             parts = list(zip(own.lods, np.split(pts, cut)))
             if ENGINE == 2:
                 Qs, pushed, lifted = refit_lods(
-                    [dict(lod=lod, P=P) for lod, P in parts], c_src, c_tgt, inner, shown
+                    [dict(lod=lod, P=P) for lod, P in parts], c_src, c_tgt, inner, shown, chest_room / 1000.0
                 )[:3]
             else:
                 Qs, pushed, lifted = refit_parts(parts, c_src, c_tgt, inner, also)
@@ -1896,7 +1903,7 @@ def refit_mod(
         try:
             stats = {}
             nv, pushed, lifted, parts, copied, gs = refit_glb(
-                g, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap, stats
+                g, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap, stats, chest_room / 1000.0
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
             skipped.append(

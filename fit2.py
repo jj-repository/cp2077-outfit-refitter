@@ -520,10 +520,41 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=()):
 # ---------------- one LOD of one mesh ----------------
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
+def chest_zone(Q, tgt, inner=0.09, outer=0.14):
+    """How much of the chest zone each skin point Q of body tgt is in: 1 within `inner` m of a breast tip, falling
+    smoothly to 0 at `outer` m."""
+    tips = R.breast_tips(base(tgt))
+    d = np.linalg.norm(Q[:, None] - tips[None], axis=2).min(1)
+    t = np.clip((outer - d) / (outer - inner), 0, 1)
+    return t * t * (3 - 2 * t)
+
+
+def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=()):
+    """'Adjust room at the chest' (Y in place): every vertex over the chest zone moves `extra` m further from the
+    skin (negative: closer), straight along the direction of its closest skin point, fading out at the zone's
+    border. Every layer over the same skin spot gets the same change, so their order and thickness stay; outside
+    the zone nothing moves. Closer never means inside: over every shown shape a vertex stops at MINOWN (0.2 mm)
+    plus a twentieth of what it had above that (so stacked layers keep their order down there too), and a vertex
+    that was lower than that stays where it is. A rigid part moves as a whole (the mean change of its vertices)."""
+    bt = base(tgt)
+    h, q, n, rim = height(Y, bt)
+    d = extra * chest_zone(q, tgt) * ~rim
+    if extra < 0:
+        for sh in shown or [tgt]:
+            hs = h if sh == bt else height(Y, sh)[0]
+            lo = np.minimum(hs, MINOWN) + 0.05 * np.maximum(hs - MINOWN, 0)
+            d = np.minimum(0, np.maximum(d, lo - hs))
+    D = n * d[:, None]
+    for c in rigid:
+        k = lab == c
+        D[k] = D[k].mean(0)
+    Y += D
+
+
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
-    garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
+    garment must clear (default: tgt), extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none. src_shown: [per primitive: height of each vertex over the source body as
     the game showed it] or None (= over src), sig: [per primitive: skin weight signature rows] or None.
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height))."""
@@ -593,6 +624,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     hit = clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    if extra:
+        chest_room(Y, bt, extra, shown or [tgt], lab, rig)
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
