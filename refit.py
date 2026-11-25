@@ -651,12 +651,16 @@ def crush_zone(spec):
 def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
-    together (shared seams stay closed). shown: target body shapes to clear (default [tgt]).
+    together (shared seams stay closed). shown: target body shapes to clear (default [tgt]). A part may carry
+    'delta': its GarmentSupport morph (squashed minus rest); the squashed shape is then made from the rest result
+    in the same fit (fit2.squashed). Whether the mesh slides along the skin is decided once, for its first LOD.
+    notes: a list that gets 'shifted' (a small chest piece was moved), 'slide: too big' (sliding skipped).
     -> ([new positions], lifted out of the skin, lifted over the inner layers, [rotation per vertex], rigid parts,
-    [original height over the source skin per vertex])."""
+    [original height over the source skin per vertex], [squashed positions or None per part])."""
     import fit2
 
     out, rots, h0s = [None] * len(parts), [None] * len(parts), [None] * len(parts)
+    sqs, slide_ok = [None] * len(parts), None
     pushed = lifted = rigid = 0
     bs = fit2.base(src)
     for lod in sorted({p["lod"] for p in parts}):
@@ -684,16 +688,26 @@ def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, no
             sig if all(x is not None for x in sig) else None,
             extra,
             shift,
+            [p.get("delta") for p in grp],
+            slide_ok,
         )
+        if slide_ok is None and all(p.get("F") is not None for p in grp):
+            slide_ok = info["slid"] is True  # the other LODs of this mesh follow
         if notes is not None and info.get("shifted"):
             notes.append("shifted")
+        if notes is not None and info.get("slid") == "too big" and "slide: too big" not in notes:
+            notes.append("slide: too big")
+        sq = info.get("squashed") or [None] * len(ix)
         rigid += info["rigid"]
-        for i, Q, m, r, h in zip(ix, Qs, info["lifted"], info["rot"], info["h0"]):
+        for i, Q, m, r, h, g in zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq):
             if inner:
+                Q0 = Q.copy()
                 lifted += layer_push(Q, inner.get(lod, inner.get(1)), tgt)
-            out[i], rots[i], h0s[i] = Q, r, h
+                if g is not None:  # the squashed shape is lifted over the inner layers by the same amount
+                    g += Q - Q0
+            out[i], rots[i], h0s[i], sqs[i] = Q, r, h, g
             pushed += int(m.sum())
-    return out, pushed, lifted, rots, rigid, h0s
+    return out, pushed, lifted, rots, rigid, h0s, sqs
 
 
 def refit_parts(parts, src, tgt, inner=None, also=None):
@@ -808,31 +822,26 @@ def refit_glb(
                     [p["sig"], np.zeros((len(p["sig"]), k - p["sig"].shape[1]))]
                 )
         shown = shown or ([tgt] + ([also] if also else []))
-        notes = []
-        Qs, inside, lifted, rots, rigid, h0s = refit_lods(full, src, tgt, inner, shown, extra, shift, notes)
-        if stats is not None and notes:
-            stats["shifted"] = True
-        # the squashed shape: made for the source body as shown crushed, fit to the target body as shown crushed
+        # the squashed (GarmentSupport) shape comes out of the same fit as the rest shape: rest result + the author's
+        # squash delta turned with the surface, kept above the target body as it shows crushed (fit2.squashed)
         sq = [
             (i, pr["targets"][gsk[id(pr)]].get("POSITION"))
             for i, (_, pr) in enumerate(prims)
             if id(pr) in gsk and gsk[id(pr)] < len(pr["targets"])
         ]
         sq = [(i, ti) for i, ti in sq if ti is not None]
-        if sq:
-            # placed like the rest shape (by its height over the body as authored), then cleared against the target
-            # body as it shows crushed; cap 0: its visibility is judged against the crushed source body
-            G = refit_lods(
-                [dict(full[i], P=full[i]["P"] + read(d, j, b, ti), cap=np.zeros(len(full[i]["P"]))) for i, ti in sq],
-                src,
-                tgt,
-                None,
-                [gs_spec(s) for s in shown],
-                extra,
-                shift,
-            )[0]
-            for (i, ti), g in zip(sq, G):
-                write(d, j, b, ti, g - Qs[i])
+        for i, ti in sq:
+            full[i]["delta"] = read(d, j, b, ti)
+        notes = []
+        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes)
+        if stats is not None:
+            if "shifted" in notes:
+                stats["shifted"] = True
+            if "slide: too big" in notes:
+                stats["slide_skipped"] = True
+        for i, ti in sq:
+            if sqs[i] is not None:
+                write(d, j, b, ti, sqs[i] - Qs[i])
                 gs += 1
         zone = crush_zone(fit2.base(tgt)) if red_cap else None
         for (_, ai), (_, pr), Q, Rm in zip(acc, prims, Qs, rots):
@@ -1944,6 +1953,8 @@ def refit_mod(
             import fit2
 
             log("    " + fit2.report_text(stats))
+            if stats.get("slide_skipped"):
+                log("    (too many vertices for the sliding step: placed by the skin spots alone)")
             if stats.get("shifted"):
                 log("    a small chest piece: moved %d mm %s along the skin" % (abs(pasties_shift), "up" if pasties_shift > 0 else "down"))
         shutil.copy(meshes[s], os.path.join(pack, t))

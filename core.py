@@ -35,9 +35,9 @@ def pasties_value(on, text):
         return 0
     try:
         v = float(str(text).replace(",", ".").replace("mm", "").strip())
-    except ValueError:
+    except (ValueError, OverflowError):
         return 0
-    if v != v:  # nan
+    if v != v or v in (float("inf"), float("-inf")):  # nan, inf: no number
         return 0
     return int(min(30, max(-30, round(v))))
 
@@ -49,9 +49,9 @@ def chest_room_value(on, text):
         return 0.0
     try:
         v = float(str(text).replace(",", ".").replace("mm", "").strip())
-    except ValueError:
+    except (ValueError, OverflowError):
         return 0.0
-    if v != v:  # nan
+    if v != v or v in (float("inf"), float("-inf")):  # nan, inf: no number
         return 0.0
     return min(6.0, max(-2.0, round(v * 2) / 2))
 

@@ -28,6 +28,9 @@ MINOWN = 0.0002  # m: the same for a garment that never did (BV's own Angel past
 KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
 PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
 SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, pull to the anatomical place, hold to the height (vs 1 per edge)
+SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
+RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
+SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
 
 
@@ -366,10 +369,11 @@ def slide(X, Y, E, he, weight, tgt):
     may move freely along the skin but stays on the plane of that height over it; a weak pull (SLIDE_ANCHOR) keeps
     every vertex near its anatomical place, so pasties stay on the nipple. Planes and rotations are renewed each
     round; at the end the held vertices go exactly back to their heights.
-    ponytail: one sparse solve of 3 x vertices unknowns per round; skipped above 150,000 welded vertices."""
+    ponytail: one sparse solve of 3 x vertices unknowns per round; skipped above SLIDE_MAX welded vertices.
+    -> False when it was skipped."""
     n = len(X)
-    if not SLIDE_ROUNDS or n > 150000 or not len(E):
-        return
+    if not SLIDE_ROUNDS or n > SLIDE_MAX or not len(E):
+        return False
     i, j = E[:, 0], E[:, 1]
     L3 = sp.kron(laplacian(n, E)[0], sp.identity(3), format="csr")
     d = X[i] - X[j]
@@ -400,6 +404,7 @@ def slide(X, Y, E, he, weight, tgt):
     N, P = planes()
     k = np.abs(N).sum(1) > 0
     Y[k] = P[k]
+    return True
 
 
 def kabsch(A, B, w=None):
@@ -476,10 +481,11 @@ def floors(h0, hvis, minvis=MINVIS):
     return want, vis
 
 
-def clear(Y, A, shown, want, vis, lab=None, rigid=()):
+def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
     """Lift vertices of Y (in place) that are lower than `want` over one of the body shapes `shown`, straight away
     from the skin; the offsets are spread over the mesh neighbours (adjacency A) so no single vertex sticks out or
-    dents in. A rigid part moves as a whole. -> mask of the vertices that were too low."""
+    dents in (spread: rings of neighbours, share passed on per ring). A rigid part moves as a whole.
+    -> mask of the vertices that were too low."""
     hit = np.zeros(len(Y), bool)
     for _ in range(3):
         moved = False
@@ -495,8 +501,8 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=()):
             req = O.copy()
             if A is not None:
                 deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
-                for _ in range(4):
-                    S = 0.6 * (A @ O) / deg
+                for _ in range(spread[0]):
+                    S = spread[1] * (A @ O) / deg
                     keep = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
                     O = np.where(keep[:, None], req, S)
                 O[~vis] = 0
@@ -554,7 +560,8 @@ def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None):
         D = _unit(D) * np.abs(d)[:, None]
     for c in rigid:
         k = lab == c
-        D[k] = D[k].mean(0)
+        # the whole part moves by one vector; tighter: by the vertex that may move least (none ends below its minimum)
+        D[k] = D[k].mean(0) if extra > 0 else D[k][np.abs(d[k]).argmin()]
     Y += D
 
 
@@ -606,13 +613,94 @@ def shift_pieces(Y, tgt, shift, pieces):
         Y[m] = q + n * h[:, None]
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0):
+def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
+    """The squashed (GarmentSupport) shape of a refit mesh, made from its rest shape: X source rest positions, Y refit
+    rest positions, dW the author's squash delta per vertex, ns / nt the skin normal under each vertex on the
+    source / target body. Every vertex gets the author's delta, turned as the skin under it turned (a smooth field,
+    unlike the per-vertex rotation of the garment's own edges: 2,376 instead of 574 triangles turned over between rest
+    and squashed shape on the Shoulder twist top), so the squash is as smooth as the author made
+    it and shares every decision of the rest shape: same welding, sliding, rigid parts). The game shows the squashed
+    shape over the body with its GarmentSupport key applied; where the full delta would take a vertex the game
+    showed below its least height over that body, the delta is shortened (the same share for its neighbours, so no
+    vertex is left behind), and where even the rest shape is too low there, the vertex is lifted like in clear().
+    -> squashed positions."""
+    Xs = X + dW
+    hs0 = height(Xs, bs)[0]
+    hsv = height(Xs, R.gs_spec(bs))[0]
+    relied = ((hsv > -0.0005) & (hs0 < -0.0002)).mean() > 0.002
+    want, vis = floors(hs0, hsv, MINVIS if relied else MINOWN)
+    d = rotate(dW, ns, nt)
+    if A is not None:
+        # where the refit made the garment smaller (edges shorter), the same delta would fold it: every edge of the
+        # squashed shape is the refit rest edge plus the delta's difference along it, scaled by how much that edge
+        # was stretched; one sparse solve, weakly held to rest + delta (twist top: 749 -> 638 turned triangles)
+        E = np.array(sp.triu(A).nonzero()).T
+        i, j = E[:, 0], E[:, 1]
+        e0, e1 = X[j] - X[i], Y[j] - Y[i]
+        k = np.clip(np.linalg.norm(e1, axis=1) / np.maximum(np.linalg.norm(e0, axis=1), 1e-9), 0.3, 3.0)[:, None]
+        g = e1 + k * (d[j] - d[i])
+        rhs = 0.05 * (Y + d)
+        np.add.at(rhs, j, g)
+        np.add.at(rhs, i, -g)
+        lu = spl.splu((laplacian(len(X), E)[0] + 0.05 * sp.identity(len(X))).tocsc())
+        d = np.column_stack([lu.solve(rhs[:, c]) for c in range(3)]) - Y
+        d[np.abs(dW).sum(1) == 0] = 0  # a vertex the author did not squash stays on the rest shape
+    moving = np.abs(dW).sum(1) > 0
+    shapes = [R.gs_spec(sh) for sh in shown]
+    t = np.ones(len(X))
+    ok = lambda tt: np.all([~vis | ~moving | (height(Y + tt[:, None] * d, sh)[0] >= want - 5e-5) for sh in shapes], axis=0)
+    bad = ~ok(t)
+    if bad.any():
+        lo, hi = np.zeros(len(X)), np.ones(len(X))
+        for _ in range(6):
+            mid = np.where(bad, 0.5 * (lo + hi), 1.0)
+            good = ok(mid)
+            lo, hi = np.where(bad & good, mid, lo), np.where(bad & ~good, mid, hi)
+        t = np.where(bad, lo, 1.0)
+        if A is not None:
+            deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)
+            for _ in range(3):
+                t = np.minimum(t, (A @ t) / deg)
+        for c in rigid:
+            t[lab == c] = t[lab == c].min()
+    if Fw is not None and A is not None:
+        # the squash must not fold the garment more than the author's did: where a triangle turns over between rest
+        # and squashed shape that did not in the original, the squash is halved around it (3 times, then dropped there)
+        tn = lambda P0, P1: (
+            np.cross(P0[Fw[:, 1]] - P0[Fw[:, 0]], P0[Fw[:, 2]] - P0[Fw[:, 0]])
+            * np.cross(P1[Fw[:, 1]] - P1[Fw[:, 0]], P1[Fw[:, 2]] - P1[Fw[:, 0]])
+        ).sum(1) < 0
+        was = tn(X, Xs)
+        for r in range(10):
+            new = tn(Y, Y + t[:, None] * d) & ~was
+            if not new.any():
+                break
+            m = np.zeros(len(X))
+            m[Fw[new].ravel()] = 1
+            m = np.maximum(m, (A @ m > 0).astype(float))
+            t = t * (1 - (0.5 if r < 3 else 1.0) * m)
+        for c in rigid:
+            t[lab == c] = t[lab == c].min()
+    Ys = Y + t[:, None] * d
+    # also where nothing was squashed: the crushed body can be up to 1 cm higher than the one the rest shape fits
+    # (Angel's lower breast), so the lift is spread wider than for the rest shape
+    clear(Ys, A, shapes, want, vis, lab, rigid, SQ_SPREAD)
+    return Ys
+
+
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
-    garment must clear (default: tgt), extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none. shift: 'Move pasties up / down' in m (shift_pieces; only when the mesh is a small chest piece, chest_pieces), 0 = none. src_shown: [per primitive: height of each vertex over the source body as
+    garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
     the game showed it] or None (= over src), sig: [per primitive: skin weight signature rows] or None.
+    extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none. shift: 'Move pasties up /
+    down' in m (shift_pieces; only when the mesh is a small chest piece, chest_pieces), 0 = none.
+    deltas: [per primitive: the GarmentSupport morph (squashed shape minus rest shape) or None]: the squashed shape
+    is made from the rest result with the same decisions (squashed, below). slide_ok: None = decide here whether the
+    mesh slides (slide + fold guard); True / False = as decided for another LOD of the same mesh.
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
-    'rigid' (number of rigid parts), 'bound' (vertices placed by their own height))."""
+    'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
+    'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
     cut = np.cumsum([len(P) for P in Ps])[:-1]
     X0 = np.vstack(Ps)
     F = None
@@ -663,20 +751,43 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # mesh keeps its anatomical placement. ponytail: all or nothing per mesh; a per-part decision if needed
         Fw = inv[F]
         turned = lambda Z: (np.cross(X[Fw[:, 1]] - X[Fw[:, 0]], X[Fw[:, 2]] - X[Fw[:, 0]]) * np.cross(Z[Fw[:, 1]] - Z[Fw[:, 0]], Z[Fw[:, 2]] - Z[Fw[:, 0]])).sum(1) < 0
-        before, Ypre = turned(Y), Y.copy()
-        slide(X, Y, E, he, weight, bt)
-        slid = int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
-        if not slid:
-            Y[:] = Ypre
+        slid = False
+        if slide_ok is not False:
+            before, Ypre = turned(Y), Y.copy()
+            if not slide(X, Y, E, he, weight, bt):
+                slid = "too big" if len(X) > SLIDE_MAX else False
+            else:  # the guard decides once per mesh (its first LOD); the other LODs follow that decision
+                slid = slide_ok is True or int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
+            if slid is not True:
+                Y[:] = Ypre
         unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
         )
+        # a part with the same skin weights everywhere moves as one stiff piece in game. It is refit rigidly when
+        # it is small (a button, a buckle) or when its soft fit is rigid anyway (a knife, a bag: nothing pulls it
+        # out of shape). A bra hanging on one bone is neither: it must take the shape of the new chest.
+        Ysoft, keep = Y.copy(), []
         for c in rig:
             k = lab == c
             Rm, t = kabsch(X[k], Y[k])
-            Y[k] = X[k] @ Rm.T + t
+            Yr = X[k] @ Rm.T + t
+            if np.linalg.norm(np.ptp(X[k], axis=0)) < RIGID_SIZE or np.sqrt(((Yr - Y[k]) ** 2).sum(1).mean()) < RIGID_RMS:
+                Y[k] = Yr
+                keep.append(c)
+        rig = keep
     hit = clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    # ... and never at the price of clipping: a rigid part that still has visible vertices inside a shown shape
+    # gets the soft fit after all
+    back = []
+    for c in rig:
+        k = np.nonzero((lab == c) & vis)[0]
+        if len(k) and any((height(Y[k], sh)[0] < -0.0001).any() for sh in shown or [tgt]):
+            Y[lab == c] = Ysoft[lab == c]
+            back.append(c)
+    if back:
+        rig = [c for c in rig if c not in back]
+        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if extra:
@@ -684,9 +795,16 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     pieces = chest_pieces(Y, bt) if shift else []
     if pieces:
         shift_pieces(Y, bt, shift, pieces)
+        # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
+        # patch) must be cleared at its new place too
+        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
+    sq = None
+    if deltas is not None and any(d is not None for d in deltas):
+        dW = np.vstack([np.zeros_like(P) if d is None else d for P, d in zip(Ps, deltas)])[first]
+        sq = np.split(squashed(X, Y, dW, b["n"], nt, bs, shown or [tgt], A, lab, rig, inv[F] if len(E) else None)[inv], cut)
     info = dict(
         lifted=np.split(hit[inv], cut),
         rot=np.split(rot[inv], cut),
@@ -694,6 +812,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         bound=int((weight[inv] > 0.5).sum()),
         slid=bool(len(E)) and slid,
         shifted=bool(pieces),
+        squashed=sq,
         weight=weight[inv],
         h0=np.split(h0[inv], cut),
     )
