@@ -109,7 +109,8 @@ need a hand-made refit. Always look at the result in game.
 
 The results are saved in `Documents\Outfit Refitter` (or the folder you picked). Click **Open output folder** to see them.
 They are named after the body they fit, like `AngelRefit_<outfit>.archive`, `!!!EveRefit_<outfit>.archive` or
-`!!!VanillaRefit_<outfit>.archive`.
+`!!!VanillaRefit_<outfit>.archive`. Some refits come with an `.xl` file of the same name: keep the two together
+(the `.xl` gives the new meshes the outfit's materials; without it the game crashes when the item is put on).
 
 If you did not let the tool install them: copy the files into `<game folder>\archive\pc\mod`.
 The original outfit must be in your game as well. If it is missing, the log says so.
@@ -436,7 +437,15 @@ Output (`<Body>` = the target: `Angel`, `Eve`, `Vanilla`):
   archive is named `!!!<Body>Refit_<outfit>.archive`, so it loads before the outfit.
 - Static meshes (no `{body}` support in the mod) are replaced in place: `!!!<Body>Refit_<outfit>.archive`. For
   vanilla this is how an Angel-only or EVE-only outfit fits the normal body.
-  No `.xl` file is needed for either.
+- ArchiveXL resource patches: many outfits keep the appearances and materials of all body versions in one small
+  mesh that the outfit's `.xl` patches into a list of mesh paths (`resource: patch:`). ArchiveXL matches that list
+  by exact path, so a refit at a new path gets nothing and a mesh without appearances crashes the game when worn.
+  The tool reads the outfit's `.xl` files (next to the `.archive`) and writes `<refit>.xl` that adds each new path
+  to the patches (and `fix`) of the mesh it was made from. A new mesh without appearances whose patch is not known
+  (the `.xl` was not next to a lone `.archive`) is skipped. A path the `.xl` links to another mesh (`resource: link:`)
+  counts as the outfit's own version for that body. The final check compares appearances, material lists and the
+  material buffer of every refit mesh with its source and refuses an archive with an unpatched mesh without
+  appearances.
 
 ### Body shapes, WolvenKit and the Oodle DLL
 
