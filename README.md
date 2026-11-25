@@ -365,10 +365,12 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
   never gets a negative height on the target (floor 0.5-1 mm, `fit2.floors`); hidden parts stay hidden. The
   squashed (garment-support) shape is cleared against the target body with its key applied.
 - **Chest** (`chest_role`, bodies.json `cap_red`): a garment worn next to the skin on the chest (outfit slot
-  Under / Inner, or without a slot a median height under 12 mm) is fit to the normal chest alone and its cap is
-  painted red over the part of the body the body's GarmentSupport key moves (WolvenKit's import writes the paint:
-  checked by re-export). Outer layers and items of other slots clear both chest shapes and keep their paint.
-  Whether the game then keeps the normal chest is the open in-game question.
+  Under / Inner, or without a slot a median height under 12 mm) is fit to the normal chest alone. Outer layers
+  and items of other slots clear both chest shapes. Tested in game (2026-11, Angel and EVE): under a chest item
+  the game shows the normal chest; the same top with its cap painted red, with the author's black cap and without
+  any garment support looked the same, so the author's garment-support paint is left as it is (`refit.PAINT_CAP =
+  False`; with True the cap is painted red over the part of the body its GarmentSupport key moves, which
+  WolvenKit's import writes: checked by re-export).
 - **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
   which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
   `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.

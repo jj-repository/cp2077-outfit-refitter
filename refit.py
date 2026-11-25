@@ -625,6 +625,11 @@ def copy_weights(d, j, b, pr, Q, tgt, near=0.015, far=0.04):
 
 
 ENGINE = 2  # 2: fit 2.0 (fit2.py); 1: the 1.9 engine (move), kept for comparison
+# Paint the garment-support cap red over the chest of inner chest garments (bodies.json 'cap_red')? Off: tested in
+# game on Angel (2026-11), the same top with the cap red, with the author's black cap and without garment support
+# looked the same (the game shows the normal chest under a chest item either way), so the author's garment-support
+# data stays as it is.
+PAINT_CAP = False
 
 
 def gs_spec(spec):
@@ -1857,9 +1862,9 @@ def refit_mod(
             role = chest_role(slots.get(s), pts, c_src)
             nip = lambda c: with_nipples(c, tgt)
             if also and role == "inner":
-                # an innermost chest garment: its cap is painted red over the chest, so the body keeps its normal
-                # shape under it and the garment fits that shape alone, as tight as its author made it
-                shown, red_cap = [nip(c_tgt)], bool(bodies()["bodies"][tgt].get("cap_red"))
+                # an innermost chest garment: the game shows the normal chest under a chest item (tested in game on
+                # Angel and EVE), so the garment fits that shape alone, as tight as its author made it
+                shown, red_cap = [nip(c_tgt)], PAINT_CAP and bool(bodies()["bodies"][tgt].get("cap_red"))
             else:
                 shown = [nip(c_tgt)] + ([nip(also)] if also else [])
             if also and role not in said:
@@ -1868,8 +1873,8 @@ def refit_mod(
                     "  %s: %s"
                     % (
                         os.path.basename(t),
-                        "worn next to the skin on the chest: fit to %s's normal chest, the body keeps that shape "
-                        "under it" % body_name(tgt)
+                        "worn next to the skin on the chest: fit to %s's normal chest (the game shows that shape "
+                        "under a chest item)" % body_name(tgt)
                         if role == "inner"
                         else "fit to both of %s's chest shapes (under clothes and bare)" % body_name(tgt),
                     )
