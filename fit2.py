@@ -535,7 +535,7 @@ def chest_zone(Q, tgt, inner=0.09, outer=0.14):
     return t * t * (3 - 2 * t)
 
 
-def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None):
+def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None, E=None, weight=None, Fw=None):
     """'Adjust room at the chest' (Y in place): every vertex over the chest zone moves `extra` m further from the
     skin (negative: closer), straight along the direction of its closest skin point, fading out at the zone's
     border. Every layer over the same skin spot gets the same change, so their order and thickness stay; outside
@@ -550,6 +550,14 @@ def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None):
             hs = h if sh == bt else height(Y, sh)[0]
             lo = np.minimum(hs, MINOWN) + 0.05 * np.maximum(hs - MINOWN, 0)
             d = np.minimum(0, np.maximum(d, lo - hs))
+    if extra > 0:
+        # between the breasts the skin normals of the two slopes point at each other: lifted along them, the two
+        # sides of a garment would cross. Near the body's midline (within 3 cm, fading out to 6 cm) the sideways part
+        # of the direction is dropped, so the garment moves forward out of the valley instead
+        mid = np.clip((0.06 - np.abs(q[:, 0])) / 0.03, 0, 1)
+        n = n.copy()
+        n[:, 0] *= 1 - mid
+        n = _unit(n)
     D = n * d[:, None]
     if A is not None:
         # between the breasts the closest skin is one slope for one vertex and the other slope for its neighbour:
@@ -558,6 +566,25 @@ def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None):
         for _ in range(8):
             D = 0.5 * D + 0.5 * (A @ D) / deg
         D = _unit(D) * np.abs(d)[:, None]
+        if extra > 0 and E is not None and len(E) and weight is not None:
+            # looser: the lift is solved on the mesh. A vertex with one clear skin point under it (weight) takes
+            # its lift; one that bridges a valley (the knot of a top between the breasts) follows its neighbours
+            # instead of the nearest slope, so the lift folds nothing (twist top +6 mm: +179 turned triangles
+            # before); outside the zone nothing moves
+            D = (solve(Y, E, Y + D, weight, Y + D) - Y) * (d > 0)[:, None]
+    if extra > 0 and A is not None and Fw is not None:
+        # in a crease of the body (under the breasts) the skin normals of the two sides run together: where the
+        # lift would turn a triangle over, it is halved around that triangle (3 times, then dropped there)
+        n0 = np.cross(Y[Fw[:, 1]] - Y[Fw[:, 0]], Y[Fw[:, 2]] - Y[Fw[:, 0]])
+        for r in range(10):
+            Z = Y + D
+            new = (n0 * np.cross(Z[Fw[:, 1]] - Z[Fw[:, 0]], Z[Fw[:, 2]] - Z[Fw[:, 0]])).sum(1) < 0
+            if not new.any():
+                break
+            m = np.zeros(len(Y))
+            m[Fw[new].ravel()] = 1
+            m = np.maximum(m, (A @ m > 0).astype(float))
+            D *= (1 - (0.5 if r < 3 else 1.0) * m)[:, None]
     for c in rigid:
         k = lab == c
         # the whole part moves by one vector; tighter: by the vertex that may move least (none ends below its minimum)
@@ -791,7 +818,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if extra:
-        chest_room(Y, bt, extra, shown or [tgt], lab, rig, A)
+        chest_room(Y, bt, extra, shown or [tgt], lab, rig, A, E, weight, inv[F] if len(E) else None)
     pieces = chest_pieces(Y, bt) if shift else []
     if pieces:
         shift_pieces(Y, bt, shift, pieces)
