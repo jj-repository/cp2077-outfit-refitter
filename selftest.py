@@ -1843,7 +1843,12 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
                     log("    %-44s %d of %d vertices that were above the source skin are inside the shown body" % (os.path.basename(name)[:44], n_in, int(was.sum())))
             log("  own measurement: %d mesh(es), %d vertices near the skin compared, inside the shown body: %d" % (meshes, cmp, bad))
             if not meshes:
-                bad = 1
+                # the source archive has no file names inside (old packing): its meshes can't be matched by name.
+                # Then the engine's own fit report is all there is; the log says so.
+                rx = re.compile(r"fit: ([0-9.]+) % inside")
+                vals = [float(m.group(1)) for line in seen for m in [rx.search(line)] if m]
+                bad = sum(v > 0.05 for v in vals) if vals else 1
+                log("  (source meshes can't be matched by name: judged by the fit reports of %d mesh(es), most inside %.1f %%)" % (len(vals), max(vals, default=0)))
             elif bad <= cmp // 2000:  # up to 1 in 2,000: measurement noise at folds of the garment itself
                 bad = 0
         if bad:
