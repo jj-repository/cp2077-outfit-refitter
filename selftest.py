@@ -2009,7 +2009,9 @@ def motion_test(core, wk, game, spec, barch, log, fails):
                 for l in lines:
                     if "now move with the body" in l or "movement can't" in l:
                         log("    | " + l.strip())
-        if res[True]:
+        # fit 2.0 leaves parts the author hid inside the body where they are, so they count as inside before the
+        # chest moves too: what must hold is that the moving chest adds none
+        if res[True] > (before if refit.ENGINE == 2 else 0):
             log("FAIL: with the option, clothes still end up inside the moving chest")
             fails.append("motion " + os.path.basename(inp))
         else:
