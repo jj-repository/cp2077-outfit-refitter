@@ -2246,7 +2246,7 @@ def refit_mod(
         )
     for p, ts in needs.items():
         log(
-            "  Note: %d of these meshes get their materials from %s, which is neither in this outfit nor in your "
+            "  Note: %d mesh(es) of this refit take their materials from %s, which is neither in this outfit nor in your "
             "game. It comes with another mod that the outfit needs (the original outfit needs it just the same). "
             "Install that mod too, or the game crashes when the item is put on."
             % (len(ts), p)
