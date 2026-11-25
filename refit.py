@@ -1505,7 +1505,8 @@ def mesh_facts(head):
         if "localMaterialBuffer" in mesh:
             lm = m.struct(mesh["localMaterialBuffer"][1])[0]
             if "rawData" in lm:
-                mat = (struct.unpack_from("<I", d, lm["rawData"][1])[0] & 0xFFFF) - 1
+                i = struct.unpack_from("<I", d, lm["rawData"][1])[0] & 0xFFFF
+                mat = i - 1 if i else None  # buffer numbers start at 1; 0 = no buffer
     return classes, lists, mat
 
 
@@ -1983,9 +1984,13 @@ def refit_mod(
             skipped.append(
                 (
                     t,
-                    "the mod already has a %s version%s"
+                    "the mod already has a %s version%s%s"
                     % (
                         body_name(tgt),
+                        ""
+                        if t in meshes
+                        else ": its .xl file uses %s for it"
+                        % os.path.basename(xl["link"][t]),
                         ""
                         if replace_own
                         else " (tick 'Replace the outfit's own version' to refit it anyway)",
