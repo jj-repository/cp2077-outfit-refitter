@@ -352,6 +352,12 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
   clear closest skin point, the height really kept on the target, no edge torn or reversed); the rest of the garment
   follows on its own connectivity (Laplacian of the displacement, coincident vertices welded per LOD, short edges
   stiffer). Triangles that turn over where a part is squeezed are ironed out (`unfold`).
+- **Sliding** (`fit2.slide`): skin is not cloth. The skin of a bigger breast is stretched very unevenly against a
+  smaller one's, and a garment locked to the same skin spots inherits that (Night Butterfly Dress: fishnet triangles
+  x0.47 .. x2.35 in area, the author's own Angel version x1.05 .. x1.36). An as-rigid-as-possible solve lets every
+  vertex slide along the skin on the plane of its own height, with a weak pull to its anatomical place (pasties stay
+  on the nipple): x0.73 .. x1.81, unevenly stretched triangles 45 % -> 16 % (author's: 5 %), and the hand-made
+  versions get closer (16 garments: 6.75 -> 6.08 mm).
 - **Rigid parts** (`fit2.rigid_parts`): a connected part whose vertices all have the same skin weights moves by one
   best-fit rigid transform.
 - **The body as the game shows it**: heights are measured over the source body as authored, visibility over the body

@@ -88,6 +88,24 @@ def run(src, tgt):
         % tuple(np.percentile(hs, [1, 50, 99])),
     )
 
+    # 2b. sliding solve: the garment evens out its own stretch along the skin (a pattern keeps its look)
+    def uneven(Q):
+        e = lambda X: np.stack([np.linalg.norm(X[Fc[:, a]] - X[Fc[:, b]], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))], 1)
+        r = e(Q) / np.maximum(e(A), 1e-9)
+        return 100 * (r.max(1) / np.maximum(r.min(1), 1e-9) > 1.3).mean()
+
+    rounds, fit2.SLIDE_ROUNDS = fit2.SLIDE_ROUNDS, 0
+    try:
+        (Qn,), _ = fit2.fit([A], [Fc], src, tgt)
+    finally:
+        fit2.SLIDE_ROUNDS = rounds
+    u0, u1 = uneven(Qn), uneven(Qa)
+    add(
+        "garment slides to even out its stretch",
+        u1 < 0.8 * u0 + 0.5,
+        "triangles stretched unevenly (one edge 1.3x more than another): %.1f %% locked to the skin, %.1f %% after sliding" % (u0, u1),
+    )
+
     # 3. the body as shown: a skin 4 mm INSIDE the body as authored. Shown by the game (the body was crushed under
     #    it) -> it must come out above the target skin; hidden -> it stays inside
     I = Pc - Nc * 0.004

@@ -27,6 +27,7 @@ MINVIS = 0.001  # m: the least clearance of a visible vertex of a garment that r
 MINOWN = 0.0002  # m: the same for a garment that never did (BV's own Angel pasties sit 0.3 mm over the skin)
 KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
 PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
+SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, pull to the anatomical place, hold to the height (vs 1 per edge)
 HARD = 30.0  # weight of a fully reliable pointwise constraint
 
 
@@ -356,6 +357,51 @@ def unfold(X, Y, F, A, weight, rounds=12):
     return first
 
 
+def slide(X, Y, E, he, weight, tgt):
+    """Let the garment slide along the skin to even out its own stretch (Y in place). Skin is not cloth: the skin of
+    a bigger breast is stretched very unevenly against the smaller one's, and a garment locked to the same skin
+    spots inherits that (a fishnet pattern pulled to 0.5x here and 2.4x there, where its author's own refit has
+    1.05x .. 1.36x). As-rigid-as-possible solve on the welded mesh: every edge wants its original length and its
+    direction turned with the surface (rotations from the edge fans); a vertex held by its height (weight > 0.5)
+    may move freely along the skin but stays on the plane of that height over it; a weak pull (SLIDE_ANCHOR) keeps
+    every vertex near its anatomical place, so pasties stay on the nipple. Planes and rotations are renewed each
+    round; at the end the held vertices go exactly back to their heights.
+    ponytail: one sparse solve of 3 x vertices unknowns per round; skipped above 150,000 welded vertices."""
+    n = len(X)
+    if not SLIDE_ROUNDS or n > 150000 or not len(E):
+        return
+    i, j = E[:, 0], E[:, 1]
+    L3 = sp.kron(laplacian(n, E)[0], sp.identity(3), format="csr")
+    d = X[i] - X[j]
+    Y0 = Y.copy()
+    held = np.nonzero(weight > 0.5)[0]
+    rows = (3 * np.arange(n)[:, None, None] + np.arange(3)[None, :, None] + np.zeros((1, 1, 3), np.int64)).ravel()
+    cols = (3 * np.arange(n)[:, None, None] + np.arange(3)[None, None, :] + np.zeros((1, 3, 1), np.int64)).ravel()
+    eye = SLIDE_ANCHOR * sp.identity(3 * n, format="csr")
+
+    def planes():
+        N, P = np.zeros((n, 3)), np.zeros((n, 3))
+        if len(held):
+            h, q, nrm, rim = height(Y[held], tgt)
+            k = held[~rim]
+            N[k], P[k] = nrm[~rim], q[~rim] + nrm[~rim] * he[k, None]
+        return N, P
+
+    for _ in range(SLIDE_ROUNDS):
+        N, P = planes()
+        C = sp.coo_matrix(((SLIDE_PLANE * N[:, :, None] * N[:, None, :]).ravel(), (rows, cols)), shape=(3 * n, 3 * n))
+        Rm = rotations(X, Y, E)
+        rd = np.einsum("nij,nj->ni", 0.5 * (Rm[i] + Rm[j]), d)
+        b = np.zeros((n, 3))
+        np.add.at(b, i, rd)
+        np.add.at(b, j, -rd)
+        b += SLIDE_PLANE * N * (N * P).sum(1, keepdims=True) + SLIDE_ANCHOR * Y0
+        Y[:] = spl.spsolve((L3 + C + eye).tocsc(), b.ravel()).reshape(n, 3)
+    N, P = planes()
+    k = np.abs(N).sum(1) > 0
+    Y[k] = P[k]
+
+
 def kabsch(A, B, w=None):
     """Best rigid transform (rotation R, translation t) taking points A onto B: B ~ A @ R.T + t."""
     w = np.ones(len(A)) if w is None else w
@@ -526,6 +572,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None):
     A = None
     if len(E):
         A = laplacian(len(X), E)[1]
+        slide(X, Y, E, he, weight, bt)
         unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
