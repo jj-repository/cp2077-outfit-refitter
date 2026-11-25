@@ -1637,6 +1637,20 @@ def mesh_facts(head):
     return classes, lists, mat
 
 
+def mat_files(buf):
+    """The material files inside a local material buffer -> [object classes of each, or its size when it can't be
+    read]. ponytail: split at the 'CR2W' mark (a material's own bytes holding that word would split it wrongly;
+    then the refit is refused, not passed)."""
+    at = [m.start() for m in re.finditer(b"CR2W", buf)] + [len(buf)]
+    out = []
+    for i, j in zip(at, at[1:]):
+        try:
+            out.append(sorted(mesh_facts(buf[i:j])[0].items()))
+        except Exception:
+            out.append(j - i)
+    return out
+
+
 def mesh_gate(name, new, src, patched):
     """A refit mesh against the mesh it was made from -> what is wrong with it, or None.
     new, src: (CR2W objects part, [(stored buffer, size)]) as rdar.archive_meshes / rdar.loose_mesh give them.
@@ -1670,11 +1684,16 @@ def mesh_gate(name, new, src, patched):
     if (m0 is None) != (m1 is None):
         return "%s: material buffer %s" % (name, "added" if m0 is None else "lost")
     if m0 is not None:
+        # WolvenKit writes the material files inside the buffer anew (other checksums, unused names dropped), so the
+        # bytes may differ: what must stay is how many material files there are and what objects each one holds
         try:
-            same = rdar.seg_raw(*new[1][m1]) == rdar.seg_raw(*src[1][m0])
+            a, b = (
+                mat_files(rdar.seg_raw(*new[1][m1])),
+                mat_files(rdar.seg_raw(*src[1][m0])),
+            )
         except Exception:
-            same = False
-        if not same:
+            a, b = 1, 0
+        if a != b:
             return "%s: materials differ from the original" % name
     if not l1["appearances"] and not patched:
         return (
