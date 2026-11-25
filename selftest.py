@@ -35,7 +35,7 @@ with refits you trust (e.g. ones made by hand).
     real window on two fake games made in DIR (with / without ArchiveXL etc.), incl. a restart (previous session).
 Exit code 0 = everything passed."""
 
-import glob, os, re, shutil, sys, tempfile, traceback, zipfile
+import glob, os, re, shutil, struct, sys, tempfile, traceback, zipfile
 
 
 def opt_all(a, k):
@@ -339,6 +339,30 @@ def check_install_rules(core):
             "Already gone" in m for m in msgs
         ), msgs
         assert core.installed() == []
+        # a refit with an .xl (materials for new mesh paths): both are installed, a newer refit without one takes the
+        # old .xl out and stays itself, and removing one of the pair removes the other
+        a = made("EveRefit_P.archive")
+        made("EveRefit_P.xl")
+        assert [os.path.basename(f) for f in core.refit_files(a)] == [
+            "EveRefit_P.xl",
+            "EveRefit_P.archive",
+        ]
+        core.install(core.refit_files(a), game, msgs.append, "P")
+        assert sorted(e["file"] for e in core.installed()) == [
+            "EveRefit_P.archive",
+            "EveRefit_P.xl",
+        ], core.installed()
+        os.remove(os.path.join(out, "EveRefit_P.xl"))
+        core.install(core.refit_files(a), game, msgs.append, "P")
+        assert [e["file"] for e in core.installed()] == ["EveRefit_P.archive"], msgs
+        made("EveRefit_P.xl")
+        core.install(core.refit_files(a), game, msgs.append, "P")
+        core.uninstall(
+            [e for e in core.installed() if e["file"].endswith(".xl")], msgs.append
+        )
+        assert core.installed() == [] and not os.path.exists(
+            os.path.join(md, "EveRefit_P.archive")
+        ), msgs
         # the game folder moved (another Steam library): uninstall finds the file in the new place
         core.install([made("Move.archive")], game, msgs.append, "M")
         moved = game + " moved"
@@ -541,6 +565,148 @@ def check_recover_names(rdar, refit):
         assert not os.path.exists(os.path.join(t, "evil.mesh"))
     finally:
         shutil.rmtree(t, ignore_errors=True)
+
+
+def tiny_mesh(appearances, shape=True):
+    """The objects part of a made-up .mesh: a CMesh with that many appearances, with or without a render blob."""
+    names = [
+        "",
+        "CMesh",
+        "rendRenderMeshBlob",
+        "meshMeshAppearance",
+        "appearances",
+        "array:handle",
+    ]
+    strings, offs = b"", []
+    for n in names:
+        offs.append(len(strings))
+        strings += n.encode() + b"\0"
+    body = b"\0"
+    if appearances:
+        body += struct.pack("<HHII", 4, 5, 8 + 4 * appearances, appearances)
+        body += b"".join(struct.pack("<I", i + 2) for i in range(appearances))
+    body += b"\0\0"
+    classes = [1] + [2] * shape + [3] * appearances
+    s_at = 160
+    n_at = s_at + len(strings)
+    e_at = n_at + 8 * len(names)
+    d_at = e_at + 24 * len(classes)
+    tabs = [(0, 0, 0)] * 10
+    tabs[0], tabs[1], tabs[4] = (
+        (s_at, len(strings), 0),
+        (n_at, len(names), 0),
+        (e_at, len(classes), 0),
+    )
+    head = (
+        b"CR2W" + bytes(36) + b"".join(struct.pack("<III", *t) for t in tabs) + strings
+    )
+    head += b"".join(struct.pack("<II", o, 0) for o in offs)
+    head += b"".join(
+        struct.pack(
+            "<HHIIIII", c, 0, 0, len(body), d_at if c == 1 else d_at + len(body), 0, 0
+        )
+        for c in classes
+    )
+    return head + body + b"\0\0\0"
+
+
+def check_xl_patch(refit):
+    r"""Outfits whose meshes get their appearances from an ArchiveXL patch (resource: patch: in the .xl): a refit at a
+    new path must be added to the same patch, or it has no appearances and the game crashes when the item is put on
+    (1.9 - 1.9.2: Zenitex Stealthsuit main\eve.mesh). The final check must refuse such a mesh."""
+    t = tempfile.mkdtemp(prefix="bodyrefit_xl_")
+    try:
+        arc = os.path.join(t, "a.archive")
+        with open(os.path.join(t, "a.xl"), "w") as f:
+            f.write(
+                "resource:\n"
+                "  scope:\n"
+                "    my\\all: [my\\legs_base_body.mesh]\n"
+                "  patch:\n"
+                "    my\\mat\\suit.mesh:\n"
+                "      - my\\Main\\base_body.mesh\n"
+                "      - my/main/ebb.mesh\n"
+                "    my\\mat\\legs.mesh: {props: [appearances], targets: [my\\all]}\n"
+                "    my\\mat\\not.mesh: !exclude [my\\main\\base_body.mesh]\n"
+                "  link:\n"
+                "    my\\main\\ebb.mesh:\n"
+                "      - my\\main\\angel.mesh\n"
+                "  fix:\n"
+                "    my\\main\\base_body.mesh: {names: {a: b}}\n"
+            )
+        with open(
+            os.path.join(t, "!!!EveRefit_a.xl"), "w"
+        ) as f:  # an earlier refit's own file: not the outfit's
+            f.write(
+                "resource:\n  patch:\n    my\\mat\\suit.mesh: [my\\main\\eve.mesh]\n"
+            )
+        info = refit.xl_info(refit.xl_files([arc]))
+        base, eve = r"my\main\base_body.mesh", r"my\main\eve.mesh"
+        assert info["files"] == 1 and len(info["patch"]) == 2, info
+        assert refit.xl_patched(info, base) and not refit.xl_patched(info, eve), info
+        assert refit.xl_patched(info, r"my\legs_base_body.mesh"), (
+            "scope members are targets"
+        )
+        assert info["link"] == {r"my\main\angel.mesh": r"my\main\ebb.mesh"}, info[
+            "link"
+        ]
+        text, new = refit.xl_extra(
+            info,
+            [
+                (base, eve),
+                (r"my\legs_base_body.mesh", r"my\legs_eve.mesh"),
+                (r"my\x.mesh", r"my\x.mesh"),
+            ],
+        )
+        again = os.path.join(t, "out")
+        os.makedirs(again)
+        with open(os.path.join(again, "b.xl"), "w") as f:
+            f.write(text)
+        back = refit.xl_info(refit.xl_files([os.path.join(again, "b.archive")]))
+        assert new == {eve, r"my\legs_eve.mesh"}, new
+        assert sorted((s, sorted(tg), p) for s, tg, p, _ in back["patch"]) == [
+            (r"my\mat\legs.mesh", [r"my\legs_eve.mesh"], ["appearances"]),
+            (r"my\mat\suit.mesh", [eve], None),
+        ], back["patch"]
+        assert back["fix"] == {eve: {"names": {"a": "b"}}}, back["fix"]
+        assert refit.xl_extra(info, [(base, base)]) == (None, set()), (
+            "a mesh that keeps its path needs nothing"
+        )
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+    bare, full, mats = (
+        (tiny_mesh(0), []),
+        (tiny_mesh(2), []),
+        tiny_mesh(22, shape=False),
+    )
+    assert refit.mesh_facts(full[0])[1]["appearances"] == 2
+    assert "rendRenderMeshBlob" not in refit.mesh_facts(mats)[0], (
+        "a materials-only mesh has no shape"
+    )
+    why = refit.mesh_gate("eve.mesh", bare, bare, False)  # what 1.9.2 handed out
+    assert why and "no appearances" in why, why
+    assert refit.mesh_gate("eve.mesh", bare, bare, True) is None, (
+        "in an .xl patch list: fine"
+    )
+    assert refit.mesh_gate("x.mesh", full, full, False) is None, "own appearances: fine"
+    why = refit.mesh_gate("x.mesh", bare, full, True)
+    assert why and "appearances 0 (original 2)" in why, why
+    meshes = {
+        r"a\m_base_body.mesh",
+        r"a\w_base_body.mesh",
+        r"a\vest_m.mesh",
+        r"a\vest_w.mesh",
+        r"a\m.mesh",
+    }
+    assert refit.is_male(r"a\m_base_body.mesh", meshes) and refit.is_male(
+        r"a\vest_m.mesh", meshes
+    )
+    assert not refit.is_male(r"a\w_base_body.mesh", meshes) and not refit.is_male(
+        r"a\m.mesh", meshes
+    )
+    assert refit.is_male(r"b\m_gymfiend.mesh", set()) and not refit.is_male(
+        r"b\arm_base_body.mesh", set()
+    )
 
 
 def check_own_reader(wk, game, outfit, work, log):
@@ -810,7 +976,14 @@ def gui_install_tests(core, gui, a, log, fails):
         s0 = snap(game)
         # 3. Install unticked, original missing: nothing goes into the game, warning in the log and the summary
         st = gui.drive(
-            inp, "angel", out, log, game=game, install=False, body_file=body, make_zip=True
+            inp,
+            "angel",
+            out,
+            log,
+            game=game,
+            install=False,
+            body_file=body,
+            make_zip=True,
         )
         warn = core.MISSING_TEXT % name
         check("unticked: refit finished", st["ok"])
@@ -1731,7 +1904,10 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
             refit.mesh_shape = lambda tags, rel, xl: shape
         seen = []
         arch = run_case("vanilla", tag, inp, os.path.join(work, "out"), seen)
-        if no_top and not any("it to both of" in m or "worn next to the skin on the chest" in m for m in seen):
+        if no_top and not any(
+            "it to both of" in m or "worn next to the skin on the chest" in m
+            for m in seen
+        ):
             log("FAIL: the log doesn't say both chest shapes are used")
             fails.append("chest both log")
         if (
@@ -1821,11 +1997,17 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
             # fit 2.0 keeps the author's heights (no 4 mm floor, no radial nipple room) and leaves hidden parts
             # hidden, so the 1.9 counts above are for information; what must hold is the fit report of every mesh:
             # no vertex that was above the source skin is inside the body the game shows
-            log("  (1.9 rule, for information: %d below its floors / inside the body mesh)" % bad)
+            log(
+                "  (1.9 rule, for information: %d below its floors / inside the body mesh)"
+                % bad
+            )
             rx = re.compile(r"fit: ([0-9.]+) % inside")
             vals = [float(m.group(1)) for line in seen for m in [rx.search(line)] if m]
             bad = sum(v > 0.05 for v in vals)
-            log("  fit reports: %d mesh(es), most inside %.1f %%" % (len(vals), max(vals, default=0)))
+            log(
+                "  fit reports: %d mesh(es), most inside %.1f %%"
+                % (len(vals), max(vals, default=0))
+            )
             if not vals:
                 bad = 1
         if bad:
@@ -2080,6 +2262,12 @@ def main(a):
         log("FAIL names for archives without a name list: %s" % e)
         fails.append("recover names")
     try:
+        check_xl_patch(__import__("refit"))
+        log("ArchiveXL patches for new mesh paths, appearance check, male meshes OK")
+    except AssertionError as e:
+        log("FAIL ArchiveXL patches / appearance check: %s" % (e,))
+        fails.append("xl patch")
+    try:
         check_original_plan(core)
         log("original-outfit install plan OK")
     except AssertionError as e:
@@ -2104,7 +2292,10 @@ def main(a):
     wk = core.ensure_wolvenkit(log, lambda f: None, opt(a, "--wolvenkit"))
     log("WolvenKit OK: %s" % wk)
     # 'WolvenKit...' with the folder above WolvenKit's own (1.9.2): found below it, not refused
-    if core.ensure_wolvenkit(log, lambda f: None, os.path.dirname(os.path.dirname(wk))) != wk:
+    if (
+        core.ensure_wolvenkit(log, lambda f: None, os.path.dirname(os.path.dirname(wk)))
+        != wk
+    ):
         log("FAIL: WolvenKit not found below the picked folder")
         fails.append("wolvenkit parent folder")
     for o in opt_all(a, "--own-reader"):
@@ -2152,7 +2343,10 @@ def main(a):
         import fitcheck
 
         for name, ok, txt in fitcheck.run(cages["vanilla"], cages[t]):
-            log("%s fit vanilla -> %s, %s: %s" % ("OK  " if ok else "FAIL", t, name, txt))
+            log(
+                "%s fit vanilla -> %s, %s: %s"
+                % ("OK  " if ok else "FAIL", t, name, txt)
+            )
             if not ok:
                 fails.append("fit %s: %s" % (t, name))
 
