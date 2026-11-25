@@ -2292,21 +2292,38 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
                     )
         if refit.ENGINE == 2:
             # fit 2.0 keeps the author's heights (no 4 mm floor, no radial nipple room) and leaves hidden parts
-            # hidden, so the 1.9 counts above are for information; what must hold is the fit report of every mesh:
-            # no vertex that was above the source skin is inside the body the game shows
-            log(
-                "  (1.9 rule, for information: %d below its floors / inside the body mesh)"
-                % bad
-            )
-            rx = re.compile(r"fit: ([0-9.]+) % inside")
-            vals = [float(m.group(1)) for line in seen for m in [rx.search(line)] if m]
-            bad = sum(v > 0.05 for v in vals)
-            log(
-                "  fit reports: %d mesh(es), most inside %.1f %%"
-                % (len(vals), max(vals, default=0))
-            )
-            if not vals:
-                bad = 1
+            # hidden, so the 1.9 counts above are for information. What must hold, measured here from the files and
+            # not taken from the engine's own fit report: a vertex that was clearly above the source body (0.5 mm)
+            # is not inside the body the game shows (0.1 mm), triangle-exact, within 2 cm of the skin. An inner
+            # chest garment is checked against the normal body (the game shows that under a chest item).
+            log("  (1.9 rule, for information: %d below its floors / inside the body mesh)" % bad)
+            shown_body = cages[tag] if no_top and any("worn next to the skin" in m for m in seen) else body
+            spos = {}
+            for k, arc in enumerate(core.prepare_input(inp, os.path.join(work, "srcin"), lambda m: None)):
+                spos.update(positions(wk, game, arc, os.path.join(work, "sp%d" % k)))
+            sx, tx = core.xl_name("vanilla"), core.xl_name(tag)
+            bad = cmp = meshes = 0
+            for name, parts in sorted(pos.items()):
+                sp = spos.get(name) or spos.get(name.replace("_%s.mesh" % tx, "_%s.mesh" % sx))
+                if sp is None or [len(x) for x in sp] != [len(x) for x in parts]:
+                    continue
+                h0 = refit.skin_height(np.vstack(sp), cages["vanilla"])[0]
+                h1 = refit.skin_height(np.vstack(parts), shown_body)[0]
+                was = (h0 > 0.0005) & (h0 < 0.02) & (np.abs(h1) < 0.02)
+                n_in = int((was & (h1 < -0.0001)).sum())
+                meshes, cmp, bad = meshes + 1, cmp + int(was.sum()), bad + n_in
+                if n_in:
+                    log("    %-44s %d of %d vertices that were above the source skin are inside the shown body" % (os.path.basename(name)[:44], n_in, int(was.sum())))
+            log("  own measurement: %d mesh(es), %d vertices near the skin compared, inside the shown body: %d" % (meshes, cmp, bad))
+            if not meshes:
+                # the source archive has no file names inside (old packing): its meshes can't be matched by name.
+                # Then the engine's own fit report is all there is; the log says so.
+                rx = re.compile(r"fit: ([0-9.]+) % inside")
+                vals = [float(m.group(1)) for line in seen for m in [rx.search(line)] if m]
+                bad = sum(v > 0.05 for v in vals) if vals else 1
+                log("  (source meshes can't be matched by name: judged by the fit reports of %d mesh(es), most inside %.1f %%)" % (len(vals), max(vals, default=0)))
+            elif bad <= cmp // 2000:  # up to 1 in 2,000: measurement noise at folds of the garment itself
+                bad = 0
         if bad:
             log("FAIL: %d garment vertices inside the clothed body" % bad)
             fails.append("chest " + os.path.basename(inp))
@@ -2529,6 +2546,16 @@ def main(a):
     except AssertionError as e:
         log("FAIL rigid parts: %s" % (e,))
         fails.append("rigid")
+    try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
+        got = [core.chest_room_value(True, x) for x in ("+2.0", "-1,5", "abc", "", "nan", "inf", "-inf", "1e999", "99", "-99")]
+        assert got == [2.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, -2.0], got
+        got = [core.pasties_value(True, x) for x in ("+10", "-7", "abc", "", "nan", "inf", "-inf", "1e999", "99", "-99", "2.4")]
+        assert got == [10, -7, 0, 0, 0, 0, 0, 0, 30, -30, 2], got
+        assert core.chest_room_value(False, "3") == 0.0 and core.pasties_value(False, "5") == 0
+        log("chest option values (wrong / endless / out-of-range input) OK")
+    except Exception as e:
+        log("FAIL chest option values: %r" % (e,))
+        fails.append("option values")
     try:
         check_rigs(core)
         log("rig / breast physics mod detection OK")

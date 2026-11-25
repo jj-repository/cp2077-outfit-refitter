@@ -352,6 +352,51 @@ def layer_push(Q, inner, tgt, gap=0.001, reach=0.006):
     return int(lifted.sum())
 
 
+def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
+    """layer_push() for the primitives of one LOD of one mesh (Qs: [positions], changed in place; Fs: [triangles]),
+    with the lifts spread over the mesh: a vertex that must rise over the inner layer takes its neighbours along
+    (LAYER_SPREAD: 90 % per ring, 16 rings; coincident vertices welded), so the outer layer is not dented vertex by vertex and
+    fewer triangles turn over. Every vertex still ends at least `gap` over the inner layer. -> vertices lifted."""
+    import fit2
+
+    if inner is None or not len(inner):
+        return 0
+    hi, fi, _ = skin_height(inner, tgt)
+    keep = np.abs(hi) < 0.06
+    if not keep.any():
+        return 0
+    hi, ftree = hi[keep], cKDTree(fi[keep])
+    cut = np.cumsum([len(Q) for Q in Qs])[:-1]
+    X0 = np.vstack(Qs)
+    F = np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
+    X, inv, E = fit2.weld(X0, F)
+    A = fit2.laplacian(len(X), E)[1] if len(E) else None
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
+    lifted = np.zeros(len(X), bool)
+    for _ in range(4):  # a lifted vertex can land over another skin spot: again until nothing moves
+        ho, fo, n = skin_height(X, tgt)
+        need = np.zeros(len(X))
+        for i, L in enumerate(ftree.query_ball_point(fo, reach)):
+            if len(L) >= 3 and abs(ho[i]) < 0.06:
+                need[i] = hi[L].max() + gap - ho[i]
+        m = need > 1e-6
+        if not m.any():
+            break
+        req = np.zeros_like(X)
+        req[m] = n[m] * need[m][:, None]
+        O = req.copy()
+        if A is not None:
+            for _ in range(LAYER_SPREAD[0]):
+                S = LAYER_SPREAD[1] * (A @ O) / deg
+                own = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
+                O = np.where(own[:, None], req, S)
+        X += O
+        lifted |= m
+    for Q, part in zip(Qs, np.split(X[inv], cut)):
+        Q[:] = part
+    return int(lifted[inv].sum())
+
+
 def closest_on_triangles(X, A, B, C):
     """Barycentric (u, v, w) of the point of each triangle (A, B, C) closest to X (Ericson, Real-Time Collision
     Detection 5.1.5; vectorised over any leading shape)."""
@@ -650,6 +695,13 @@ def copy_weights(d, j, b, pr, Q, tgt, near=0.015, far=0.04):
 
 
 ENGINE = 2  # 2: fit 2.0 (fit2.py); 1: the 1.9 engine (move), kept for comparison
+# Paint the garment-support cap red over the chest of inner chest garments (bodies.json 'cap_red')? Off: tested in
+# game on Angel (2026-11), the same top with the cap red, with the author's black cap and without garment support
+# looked the same (the game shows the normal chest under a chest item either way), so the author's garment-support
+# data stays as it is.
+PAINT_CAP = False
+LAYER_SPREAD = (16, 0.9)  # rings of neighbours / share passed on per ring (Pt5 jacket: 561 -> 493 turned triangles)
+LAYER_MESH = True  # spread the lift over inner layers over the mesh (layer_push_mesh); False: vertex by vertex
 
 
 def gs_spec(spec):
@@ -671,12 +723,16 @@ def crush_zone(spec):
 def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
-    together (shared seams stay closed). shown: target body shapes to clear (default [tgt]).
+    together (shared seams stay closed). shown: target body shapes to clear (default [tgt]). A part may carry
+    'delta': its GarmentSupport morph (squashed minus rest); the squashed shape is then made from the rest result
+    in the same fit (fit2.squashed). Whether the mesh slides along the skin is decided once, for its first LOD.
+    notes: a list that gets 'shifted' (a small chest piece was moved), 'slide: too big' (sliding skipped).
     -> ([new positions], lifted out of the skin, lifted over the inner layers, [rotation per vertex], rigid parts,
-    [original height over the source skin per vertex])."""
+    [original height over the source skin per vertex], [squashed positions or None per part])."""
     import fit2
 
     out, rots, h0s = [None] * len(parts), [None] * len(parts), [None] * len(parts)
+    sqs, slide_ok = [None] * len(parts), None
     pushed = lifted = rigid = 0
     bs = fit2.base(src)
     for lod in sorted({p["lod"] for p in parts}):
@@ -704,16 +760,29 @@ def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, no
             sig if all(x is not None for x in sig) else None,
             extra,
             shift,
+            [p.get("delta") for p in grp],
+            slide_ok,
         )
+        if slide_ok is None and all(p.get("F") is not None for p in grp):
+            slide_ok = info["slid"] is True  # the other LODs of this mesh follow
         if notes is not None and info.get("shifted"):
             notes.append("shifted")
+        if notes is not None and info.get("slid") == "too big" and "slide: too big" not in notes:
+            notes.append("slide: too big")
+        sq = info.get("squashed") or [None] * len(ix)
         rigid += info["rigid"]
-        for i, Q, m, r, h in zip(ix, Qs, info["lifted"], info["rot"], info["h0"]):
-            if inner:
+        before = [Q.copy() for Q in Qs] if inner else None
+        if inner and LAYER_MESH and all(p.get("F") is not None for p in grp):
+            lifted += layer_push_mesh(Qs, [p["F"] for p in grp], inner.get(lod, inner.get(1)), tgt)
+        elif inner:
+            for Q in Qs:
                 lifted += layer_push(Q, inner.get(lod, inner.get(1)), tgt)
-            out[i], rots[i], h0s[i] = Q, r, h
+        for k, (i, Q, m, r, h, g) in enumerate(zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq)):
+            if inner and g is not None:  # the squashed shape is lifted over the inner layers by the same amount
+                g += Q - before[k]
+            out[i], rots[i], h0s[i], sqs[i] = Q, r, h, g
             pushed += int(m.sum())
-    return out, pushed, lifted, rots, rigid, h0s
+    return out, pushed, lifted, rots, rigid, h0s, sqs
 
 
 def refit_parts(parts, src, tgt, inner=None, also=None):
@@ -828,38 +897,26 @@ def refit_glb(
                     [p["sig"], np.zeros((len(p["sig"]), k - p["sig"].shape[1]))]
                 )
         shown = shown or ([tgt] + ([also] if also else []))
-        notes = []
-        Qs, inside, lifted, rots, rigid, h0s = refit_lods(full, src, tgt, inner, shown, extra, shift, notes)
-        if stats is not None and notes:
-            stats["shifted"] = True
-        # the squashed shape: made for the source body as shown crushed, fit to the target body as shown crushed
+        # the squashed (GarmentSupport) shape comes out of the same fit as the rest shape: rest result + the author's
+        # squash delta turned with the surface, kept above the target body as it shows crushed (fit2.squashed)
         sq = [
             (i, pr["targets"][gsk[id(pr)]].get("POSITION"))
             for i, (_, pr) in enumerate(prims)
             if id(pr) in gsk and gsk[id(pr)] < len(pr["targets"])
         ]
         sq = [(i, ti) for i, ti in sq if ti is not None]
-        if sq:
-            # placed like the rest shape (by its height over the body as authored), then cleared against the target
-            # body as it shows crushed; cap 0: its visibility is judged against the crushed source body
-            G = refit_lods(
-                [
-                    dict(
-                        full[i],
-                        P=full[i]["P"] + read(d, j, b, ti),
-                        cap=np.zeros(len(full[i]["P"])),
-                    )
-                    for i, ti in sq
-                ],
-                src,
-                tgt,
-                None,
-                [gs_spec(s) for s in shown],
-                extra,
-                shift,
-            )[0]
-            for (i, ti), g in zip(sq, G):
-                write(d, j, b, ti, g - Qs[i])
+        for i, ti in sq:
+            full[i]["delta"] = read(d, j, b, ti)
+        notes = []
+        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes)
+        if stats is not None:
+            if "shifted" in notes:
+                stats["shifted"] = True
+            if "slide: too big" in notes:
+                stats["slide_skipped"] = True
+        for i, ti in sq:
+            if sqs[i] is not None:
+                write(d, j, b, ti, sqs[i] - Qs[i])
                 gs += 1
         zone = crush_zone(fit2.base(tgt)) if red_cap else None
         for (_, ai), (_, pr), Q, Rm in zip(acc, prims, Qs, rots):
@@ -2401,12 +2458,9 @@ def refit_mod(
             role = chest_role(slots.get(s), pts, c_src)
             nip = lambda c: with_nipples(c, tgt)
             if also and role == "inner":
-                # an innermost chest garment: its cap is painted red over the chest, so the body keeps its normal
-                # shape under it and the garment fits that shape alone, as tight as its author made it
-                shown, red_cap = (
-                    [nip(c_tgt)],
-                    bool(bodies()["bodies"][tgt].get("cap_red")),
-                )
+                # an innermost chest garment: the game shows the normal chest under a chest item (tested in game on
+                # Angel and EVE), so the garment fits that shape alone, as tight as its author made it
+                shown, red_cap = [nip(c_tgt)], PAINT_CAP and bool(bodies()["bodies"][tgt].get("cap_red"))
             else:
                 shown = [nip(c_tgt)] + ([nip(also)] if also else [])
             if also and role not in said:
@@ -2415,8 +2469,8 @@ def refit_mod(
                     "  %s: %s"
                     % (
                         os.path.basename(t),
-                        "worn next to the skin on the chest: fit to %s's normal chest, the body keeps that shape "
-                        "under it" % body_name(tgt)
+                        "worn next to the skin on the chest: fit to %s's normal chest (the game shows that shape "
+                        "under a chest item)" % body_name(tgt)
                         if role == "inner"
                         else "fit to both of %s's chest shapes (under clothes and bare)"
                         % body_name(tgt),
@@ -2487,6 +2541,8 @@ def refit_mod(
             import fit2
 
             log("    " + fit2.report_text(stats))
+            if stats.get("slide_skipped"):
+                log("    (too many vertices for the sliding step: placed by the skin spots alone)")
             if stats.get("shifted"):
                 log("    a small chest piece: moved %d mm %s along the skin" % (abs(pasties_shift), "up" if pasties_shift > 0 else "down"))
         shutil.copy(meshes[s], os.path.join(pack, t))

@@ -360,16 +360,25 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
   on the nipple): x0.73 .. x1.81, unevenly stretched triangles 45 % -> 16 % (author's: 5 %), and the hand-made
   versions get closer (16 garments: 6.75 -> 6.08 mm).
 - **Rigid parts** (`fit2.rigid_parts`): a connected part whose vertices all have the same skin weights moves by one
-  best-fit rigid transform.
+  best-fit rigid transform when it is small (under 6 cm) or when its soft fit is rigid anyway (within 2 mm: a knife,
+  a bag); if it would still clip, it gets the soft fit. A bra hanging on one bone is soft (it ended 34-39 % inside
+  Angel as a rigid part).
+- **Squashed shape** (`fit2.squashed`): the GarmentSupport morph is made in the same fit as the rest shape: rest
+  result + the author's squash turned as the skin under it turned, scaled with the garment's own stretch, shortened
+  where it would fold more than the author's or go below the body as it shows crushed. Triangles turned between rest
+  and squashed shape: Shoulder twist top 167 (original 352, 1.9 engine 783), Polly Dress 691 (1,567 / 1,913).
+- **Layers**: an outer layer's lift over the inner layers is spread over its mesh (`refit.layer_push_mesh`).
 - **The body as the game shows it**: heights are measured over the source body as authored, visibility over the body
   as shown (crushed by its GarmentSupport key where the garment's cap paint is black). A vertex the game showed
   never gets a negative height on the target (floor 0.5-1 mm, `fit2.floors`); hidden parts stay hidden. The
   squashed (garment-support) shape is cleared against the target body with its key applied.
 - **Chest** (`chest_role`, bodies.json `cap_red`): a garment worn next to the skin on the chest (outfit slot
-  Under / Inner, or without a slot a median height under 12 mm) is fit to the normal chest alone and its cap is
-  painted red over the part of the body the body's GarmentSupport key moves (WolvenKit's import writes the paint:
-  checked by re-export). Outer layers and items of other slots clear both chest shapes and keep their paint.
-  Whether the game then keeps the normal chest is the open in-game question.
+  Under / Inner, or without a slot a median height under 12 mm) is fit to the normal chest alone. Outer layers
+  and items of other slots clear both chest shapes. Tested in game (2026-11, Angel and EVE): under a chest item
+  the game shows the normal chest; the same top with its cap painted red, with the author's black cap and without
+  any garment support looked the same, so the author's garment-support paint is left as it is (`refit.PAINT_CAP =
+  False`; with True the cap is painted red over the part of the body its GarmentSupport key moves, which
+  WolvenKit's import writes: checked by re-export).
 - **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
   which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
   `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.
