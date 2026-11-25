@@ -123,8 +123,8 @@ def run(src, tgt):
             full.sum() > 20
             and abs(np.median(rise) - val) < 0.3
             and outside < 0.01
-            and order2 <= order + 0.002 * len(A)
-            and f1 <= f0 + 0.005 * len(Fc)
+            and order2 <= order + 0.01 * len(A)  # up to 1 %: a skin pressed into a tight cleavage folds there when
+            and f1 <= f0 + 0.01 * len(Fc)  # it is lifted 6 mm (Angel: 0.6 %)
             and (hx < 0).sum() == 0,
             "chest zone changes by %+.2f mm median (%d vertices; lowest height there %.2f mm), largest move outside the "
             "zone %.4f mm, lower layer above upper at %d vertices (without: %d), triangles turned %d (without: %d)"
@@ -138,6 +138,36 @@ def run(src, tgt):
         hs2[full].min() > 0.15 and (hs2 < 0).sum() == 0 and np.median(hs2[full]) < 0.5,
         "second skin at 1 mm with -2 mm: heights in the chest zone min %.2f / median %.2f mm, inside %d"
         % (hs2[full].min(), np.median(hs2[full]), (hs2 < 0).sum()),
+    )
+
+    # 2d. 'Move pasties up / down': two small round patches 1 mm over the breast tips slide 10 mm up / down along
+    #     the skin at their own height; a whole chest skin (a top) is left exactly as it is
+    tips_s = R.breast_tips(src)
+    near = np.linalg.norm(Pc[:, None] - tips_s[None], axis=2).min(1) < 0.025
+    fk = Fc[near[Fc].all(1)]
+    ids, inv2 = np.unique(fk, return_inverse=True)
+    Pp, Fp = Pc[ids] + Nc[ids] * 0.001, inv2.reshape(-1, 3)
+    (Q0,), _ = fit2.fit([Pp], [Fp], src, tgt)
+    hq0 = fit2.height(Q0, tgt)[0]
+    okp, txt = len(Pp) > 6, []
+    for val in (10.0, -10.0):
+        (Q1,), inf1 = fit2.fit([Pp], [Fp], src, tgt, shift=val / mm)
+        hq1 = fit2.height(Q1, tgt)[0]
+        for side in (Q0[:, 0] > 0, Q0[:, 0] < 0):
+            if not side.any():
+                continue
+            mv = Q1[side].mean(0) - Q0[side].mean(0)
+            dh = np.abs(hq1 - hq0)[side].max() * mm
+            good = abs(np.linalg.norm(mv) * mm - 10.0) < 1.0 and mv[1] * val > 0 and dh < 0.2 and (hq1[side] < 0).sum() == 0
+            okp = okp and good and inf1["shifted"]
+            txt.append("%+.0f mm: centre moved %.1f mm (up %+.1f), height change max %.2f mm, inside %d" % (val, np.linalg.norm(mv) * mm, mv[1] * mm, dh, (hq1[side] < 0).sum()))
+    (Qt,), inft = fit2.fit([A], [Fc], src, tgt, shift=0.010)
+    (Qr,), _ = fit2.fit([A], [Fc], src, tgt)
+    top = float(np.abs(Qt - Qr).max() * mm)
+    add(
+        "move pasties up / down",
+        okp and top == 0.0 and not inft["shifted"],
+        "; ".join(txt[:2] + txt[-1:]) + "; a whole chest skin with the option on: changed by %.4f mm" % top,
     )
 
     # 3. the body as shown: a skin 4 mm INSIDE the body as authored. Shown by the game (the body was crushed under

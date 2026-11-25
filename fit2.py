@@ -529,11 +529,11 @@ def chest_zone(Q, tgt, inner=0.09, outer=0.14):
     return t * t * (3 - 2 * t)
 
 
-def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=()):
+def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None):
     """'Adjust room at the chest' (Y in place): every vertex over the chest zone moves `extra` m further from the
     skin (negative: closer), straight along the direction of its closest skin point, fading out at the zone's
     border. Every layer over the same skin spot gets the same change, so their order and thickness stay; outside
-    the zone nothing moves. Closer never means inside: over every shown shape a vertex stops at MINOWN (0.2 mm)
+    the zone nothing moves (the direction is evened out over the mesh, see below). Closer never means inside: over every shown shape a vertex stops at MINOWN (0.2 mm)
     plus a twentieth of what it had above that (so stacked layers keep their order down there too), and a vertex
     that was lower than that stays where it is. A rigid part moves as a whole (the mean change of its vertices)."""
     bt = base(tgt)
@@ -545,16 +545,71 @@ def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=()):
             lo = np.minimum(hs, MINOWN) + 0.05 * np.maximum(hs - MINOWN, 0)
             d = np.minimum(0, np.maximum(d, lo - hs))
     D = n * d[:, None]
+    if A is not None:
+        # between the breasts the closest skin is one slope for one vertex and the other slope for its neighbour:
+        # the direction is evened out over the mesh neighbours (the amount per vertex stays)
+        deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
+        for _ in range(8):
+            D = 0.5 * D + 0.5 * (A @ D) / deg
+        D = _unit(D) * np.abs(d)[:, None]
     for c in rigid:
         k = lab == c
         D[k] = D[k].mean(0)
     Y += D
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0):
+def chest_pieces(Y, tgt, reach=0.10, size=0.12):
+    """The small chest pieces of a mesh (pasties, nipple covers, tape): -> [vertex mask per breast side], or [] when
+    the mesh is anything else. The WHOLE mesh must lie over the chest (the closest skin point of every vertex
+    within `reach` m of a breast tip) and be small on each side (box diagonal under `size` m): a top or bra never
+    qualifies, however small its separate parts are."""
+    bt = base(tgt)
+    tips = R.breast_tips(bt)
+    q = height(Y, bt)[1]
+    d = np.linalg.norm(q[:, None] - tips[None], axis=2)
+    if not len(Y) or d.min(1).max() > reach:
+        return []
+    side = d.argmin(1)
+    out = []
+    for k in range(len(tips)):
+        m = side == k
+        if m.any():
+            if np.linalg.norm(np.ptp(Y[m], axis=0)) > size:
+                return []
+            out.append(m)
+    return out
+
+
+def shift_pieces(Y, tgt, shift, pieces):
+    """'Move pasties up / down' (Y in place): each small chest piece slides `shift` m up (negative: down) ALONG the
+    skin. The skin point under its centre walks up the surface in 1 mm steps (along the surface direction that
+    points up, back onto the skin after each step); the piece follows as a rigid body (moved to the new point,
+    turned with the skin's normal); then every vertex gets back its own height over the skin, so the piece is as
+    far from the skin as before and its layers keep their order. Both sides move the same amount."""
+    bt = base(tgt)
+    up = np.array([0.0, 1.0, 0.0])
+    steps = int(round(abs(shift) / 0.001))
+    for m in pieces:
+        h = height(Y[m], bt)[0]
+        b0 = bind(Y[m].mean(0)[None], bt)
+        p, n0 = b0["q"][0], b0["n"][0]
+        nrm = n0
+        for _ in range(steps):
+            t = up - (up @ nrm) * nrm
+            ln = np.linalg.norm(t)
+            if ln < 1e-6:
+                break
+            b = bind((p + np.sign(shift) * 0.001 * t / ln)[None], bt)
+            p, nrm = b["q"][0], b["n"][0]
+        Z = rotate(Y[m] - b0["q"][0], np.tile(n0, (int(m.sum()), 1)), np.tile(nrm, (int(m.sum()), 1))) + p
+        _, q, n, _ = height(Z, bt)
+        Y[m] = q + n * h[:, None]
+
+
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
-    garment must clear (default: tgt), extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none. src_shown: [per primitive: height of each vertex over the source body as
+    garment must clear (default: tgt), extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none. shift: 'Move pasties up / down' in m (shift_pieces; only when the mesh is a small chest piece, chest_pieces), 0 = none. src_shown: [per primitive: height of each vertex over the source body as
     the game showed it] or None (= over src), sig: [per primitive: skin weight signature rows] or None.
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height))."""
@@ -625,7 +680,10 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0):
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if extra:
-        chest_room(Y, bt, extra, shown or [tgt], lab, rig)
+        chest_room(Y, bt, extra, shown or [tgt], lab, rig, A)
+    pieces = chest_pieces(Y, bt) if shift else []
+    if pieces:
+        shift_pieces(Y, bt, shift, pieces)
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
@@ -635,6 +693,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0):
         rigid=len(rig),
         bound=int((weight[inv] > 0.5).sum()),
         slid=bool(len(E)) and slid,
+        shifted=bool(pieces),
         weight=weight[inv],
         h0=np.split(h0[inv], cut),
     )
