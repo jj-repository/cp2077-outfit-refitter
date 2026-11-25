@@ -1240,12 +1240,12 @@ def gui_install_tests(core, gui, a, log, fails):
         return sorted(set(snap(game)) - set(before))
 
     def refit_rel(lines):
-        x = [
-            m.split(": ", 1)[1]
+        """The refit's files the log says were installed: its .archive, and its .xl when it has one (a pair)."""
+        return sorted(
+            os.path.join("archive", "pc", "mod", m.split(": ", 1)[1]).lower()
             for m in lines
             if m.startswith("Installed into the game: ")
-        ]
-        return os.path.join("archive", "pc", "mod", x[0]).lower() if x else None
+        )
 
     last = None
     for spec in opt_all(a, "--gui-install-outfit"):
@@ -1274,11 +1274,15 @@ def gui_install_tests(core, gui, a, log, fails):
         if zl:
             with zipfile.ZipFile(os.path.join(out, zl[0])) as z:
                 zn = z.namelist()
+        made = (
+            core.refit_files(os.path.join(out, zl[0][:-4] + ".archive")) if zl else []
+        )
         check(
-            "zip: has the refit at archive/pc/mod/",
-            len(zn) == 1
-            and zn[0] == "archive/pc/mod/" + zl[0][:-4] + ".archive"
-            and os.path.isfile(os.path.join(out, zl[0][:-4] + ".archive")),
+            "zip: has the refit (with its .xl when it has one) at archive/pc/mod/",
+            bool(zl)
+            and sorted(zn)
+            == sorted("archive/pc/mod/" + os.path.basename(f) for f in made)
+            and os.path.isfile(made[-1]),
             "%s %s" % (zl, zn),
         )
         check("unticked: game folder unchanged", snap(game) == s0, new_files(s0))
@@ -1291,16 +1295,24 @@ def gui_install_tests(core, gui, a, log, fails):
         st = gui.drive(inp, "angel", out, log, game=game, install=True, body_file=body)
         check("ticked: refit finished", st["ok"])
         rr = refit_rel(st["log"])
+        # the refit in the game is the refit as it was made: the .archive, and its .xl when it has one
+        check(
+            "ticked: the refit went in whole (its .xl too when it has one)",
+            [os.path.basename(r) for r in rr]
+            == sorted(os.path.basename(f).lower() for f in made),
+            "%s vs %s" % (rr, made),
+        )
         check(
             "ticked: game got exactly the refit + the original",
-            new_files(s0) == sorted(want + [rr]),
-            "%s vs %s" % (new_files(s0), want + [rr]),
+            new_files(s0) == sorted(want + rr),
+            "%s vs %s" % (new_files(s0), want + rr),
         )
         lst = core.installed()
         kinds = sorted((e["rel"].lower(), e["kind"]) for e in lst)
         check(
             "ticked: install list = refit + originals",
-            kinds == sorted([(rr, "refit")] + [(w, "original") for w in want]),
+            kinds
+            == sorted([(r, "refit") for r in rr] + [(w, "original") for w in want]),
             kinds,
         )
         check(
@@ -1334,7 +1346,11 @@ def gui_install_tests(core, gui, a, log, fails):
         st = gui.drive(inp, "angel", out, log, game=game, install=True, body_file=body)
         check("present: refit finished", st["ok"])
         rr = refit_rel(st["log"])
-        check("present: only the refit was added", new_files(s1) == [rr], new_files(s1))
+        check(
+            "present: only the refit was added",
+            bool(rr) and new_files(s1) == rr,
+            new_files(s1),
+        )
         check(
             "present: existing original untouched",
             open(prep, "rb").read() == b"installed by a mod manager",
