@@ -359,7 +359,14 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
   on the nipple): x0.73 .. x1.81, unevenly stretched triangles 45 % -> 16 % (author's: 5 %), and the hand-made
   versions get closer (16 garments: 6.75 -> 6.08 mm).
 - **Rigid parts** (`fit2.rigid_parts`): a connected part whose vertices all have the same skin weights moves by one
-  best-fit rigid transform.
+  best-fit rigid transform when it is small (under 6 cm) or when its soft fit is rigid anyway (within 2 mm: a knife,
+  a bag); if it would still clip, it gets the soft fit. A bra hanging on one bone is soft (it ended 34-39 % inside
+  Angel as a rigid part).
+- **Squashed shape** (`fit2.squashed`): the GarmentSupport morph is made in the same fit as the rest shape: rest
+  result + the author's squash turned as the skin under it turned, scaled with the garment's own stretch, shortened
+  where it would fold more than the author's or go below the body as it shows crushed. Triangles turned between rest
+  and squashed shape: Shoulder twist top 167 (original 352, 1.9 engine 783), Polly Dress 691 (1,567 / 1,913).
+- **Layers**: an outer layer's lift over the inner layers is spread over its mesh (`refit.layer_push_mesh`).
 - **The body as the game shows it**: heights are measured over the source body as authored, visibility over the body
   as shown (crushed by its GarmentSupport key where the garment's cap paint is black). A vertex the game showed
   never gets a negative height on the target (floor 0.5-1 mm, `fit2.floors`); hidden parts stay hidden. The
