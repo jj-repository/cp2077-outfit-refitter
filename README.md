@@ -339,7 +339,7 @@ Fit details (1.8):
   vertices up to 25 mm inside the vanilla body in the original). Below 35 cm, vertices that were inside the source
   body stay where the field puts them (a refit moves the feet 1-4 mm); before, 4,990 of them were pushed out.
 
-Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
+Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
 `ENGINE = 1`):
 - **Body to body by UV** (`fit2.corr`): the bodies share their skin textures, so the same UV in the same body part is
   the same spot of the body. Every source body point goes to the target point with the same UV (located in the
@@ -396,6 +396,14 @@ Fit details (2.0, prototype on branch `fit2`, not released; `fit2.py`, `refit.EN
   stretch, triangles turned, layer flips, rigid parts.
 - First-person arm pieces (`_fpp` meshes more than 15 mm off the body shape) are copied unchanged.
 - Self-test: `fitcheck.py` (one check per fix on garments made from the body shapes) runs after each body shape.
+
+Details (2.0):
+- **New fit** (fit 2.0, see 'Fit details (2.0)' above) with a fit report per mesh in the log.
+- **Two options**, both off by default: 'Adjust room at the chest' (-2.0 .. +6.0 mm) and 'Move pasties up / down'
+  (-30 .. +30 mm).
+- **The refit's `.xl` file**: new mesh paths get the outfit's ArchiveXL patches, a final check refuses a mesh that
+  would crash the game, `.xl` / `.archive` pairs are installed, zipped and uninstalled together, an incomplete
+  refit is reported as such (see 'Output' below). PyYAML is a new dependency (bundled in the Windows version).
 
 Details (1.9.2):
 - **Zip per refit** (`make_zip`, GUI box, CLI `--zip`): `run_batch` writes `<refit>.zip` next to the refit with the
@@ -528,8 +536,8 @@ python outfit_refitter.py --refit "Some Outfit-ANGEL.archive" --from angel --bod
 build_exe.bat
 ```
 
-This creates a local `.venv`, installs numpy, scipy and PyInstaller, and runs
-`PyInstaller --onedir --windowed --name OutfitRefitter --add-data "bodies.json;." --add-data "README.md;." --add-data "LICENSE;." outfit_refitter.py`.
+This creates a local `.venv`, installs numpy, scipy, PyYAML and PyInstaller, and runs
+`PyInstaller --onedir --windowed --name OutfitRefitter --version-file version_info.txt --add-data "bodies.json;." --add-data "README.md;." --add-data "LICENSE;." outfit_refitter.py`.
 The result is `dist\OutfitRefitter\` (zip that folder for release).
 
 ### Self-test
