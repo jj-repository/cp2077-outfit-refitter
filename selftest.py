@@ -3184,6 +3184,15 @@ def main(a):
             log("FAIL body %s: %s" % (t, e))
             fails.append(t)
             continue
+        if core.bodies()["bodies"][t].get("parts"):  # arms from another mod (Solo Arms), never the game's
+            same = [
+                os.path.basename(c)
+                for c, v in zip(cages[t].split(";"), cages["vanilla"].split(";"))
+                if os.path.basename(c).startswith("a0_") and open(c, "rb").read() == open(v, "rb").read()
+            ]
+            log("%s body %s: arms from its arms mod, not the game's%s" % ("FAIL" if same else "OK  ", t, (": " + ", ".join(same)) if same else ""))
+            if same:
+                fails.append("parts %s" % t)
         # fit 2.0: one measurable check per fix, on garments made from the body shapes themselves
         import fitcheck
 

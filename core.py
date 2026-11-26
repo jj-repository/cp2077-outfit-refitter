@@ -578,6 +578,26 @@ def find_body_archive(game, tag):
     return max(hits, key=os.path.getsize) if hits else None
 
 
+def is_part(path, tag):
+    """True for an .archive named like one of body tag's 'parts' (bodies.json: another mod that adds the body's arms,
+    e.g. Solo Arms) that holds one of the body meshes the body archive may lack (the arms)."""
+    pats = bodies()["bodies"][tag].get("parts", [])
+    if not any(fnmatch.fnmatch(os.path.basename(path).lower(), q.lower()) for q in pats):
+        return False
+    try:
+        return bool({rdar.fnv(m) for m in bodies()["meshes"][1:]} & set(rdar.Rdar(path).hashes()))
+    except Exception:  # a broken archive is not a part
+        return False
+
+
+def find_parts(game, tag):
+    """The installed archives of body tag's 'parts' (sorted; [] for a body without parts)."""
+    md = mod_dir(game)
+    if not bodies()["bodies"][tag].get("parts") or not os.path.isdir(md):
+        return []
+    return [os.path.join(md, f) for f in sorted(os.listdir(md)) if is_part(os.path.join(md, f), tag)]
+
+
 def check_body_archive(path):
     cfg = bodies()
     hs = rdar.Rdar(path).hashes()
@@ -726,12 +746,19 @@ def ensure_cages(key, sources, game, wk, log):
             "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values())) + ")$"
         )
         ub = os.path.join(tmp, "x")
-        for s in sources:
+        parts = list(sources[1:])  # installed archives of the body's 'parts' (body_source)
+        for s in sources[:1]:
             if not bodies()["bodies"][key].get("game"):
                 s = body_archive_in(s, os.path.join(tmp, "dl"), key)
                 check_body_archive(s)
+                beside = sorted(glob.glob(os.path.join(os.path.dirname(s), "*.archive")))
+                parts = [a for a in beside if a != s and is_part(a, key)] + [a for a in parts if a not in beside]
             run([wk, "unbundle", s, "-o", ub, "-r", rx], game)
         missing = [m for m in meshes if not os.path.isfile(os.path.join(ub, m))]
+        for s in parts:  # the body's arms from another mod (Solo Arms): only what the body archive lacks
+            if missing:
+                run([wk, "unbundle", s, "-o", ub, "-r", "^(" + "|".join(re.escape(m) for m in missing) + ")$"], game)
+                missing = [m for m in meshes if not os.path.isfile(os.path.join(ub, m))]
         if missing and not bodies()["bodies"][key].get("game"):
             # a body mod that keeps some of the game's meshes (Lush: the arms): V shows the game's own there
             for s in vanilla_sources(game):
@@ -1478,9 +1505,9 @@ def body_source(game, tag, body_files=None):
         return vanilla_sources(game)
     p = (body_files or {}).get(tag)
     if p and os.path.exists(p):
-        return [p]
+        return [p] + find_parts(game, tag)
     p = find_body_archive(game, tag)
-    return [p] if p else None
+    return [p] + find_parts(game, tag) if p else None
 
 
 def setup(
