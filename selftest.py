@@ -552,6 +552,22 @@ def check_rigid(refit):
     assert refit.rigid(*one) and refit.rigid(*two) and not refit.rigid(*cloth)
 
 
+def check_families(refit):
+    """ArchiveXL paths with a second token (..._{body}_{feet}.mesh, Boudoir Pt24): one new target-body mesh per value
+    the outfit ships for the source body, nothing replaced in place (no '!!!'), the _flat member not dropped, the other
+    bodies' members left alone. A static outfit's _flat mesh is reported, not dropped silently."""
+    d = "veegee\\mesh\\"
+    feet = ("flat", "lifted", "high_heels")
+    meshes = {d + "suit_%s_%s.mesh" % (b, f): "" for b in ("base_body", "ebb", "rb") for f in feet}
+    for tx in ("angel", "eve"):
+        jobs, _ = refit.plan_jobs(meshes, {d + "suit_{body}_{feet}.mesh"}, "base_body", tx)
+        want = [(d + "suit_base_body_%s.mesh" % f, d + "suit_%s_%s.mesh" % (tx, f)) for f in feet]
+        assert sorted(jobs) == sorted(want), jobs
+    jobs, skipped = refit.plan_jobs({"x\\top.mesh": "", "x\\top_flat.mesh": ""}, set(), "base_body", "angel")
+    assert jobs == [("x\\top.mesh", "x\\top.mesh")], jobs
+    assert [k for k, _ in skipped] == ["x\\top_flat.mesh"], skipped
+
+
 def check_recover_names(rdar, refit):
     """Archives without a name list: <hash>.bin files get their names back from paths mentioned in other files,
     and a name pointing outside the folder is never used."""
@@ -2982,6 +2998,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL rigid parts: %s" % (e,))
         fails.append("rigid")
+    try:
+        check_families(__import__("refit"))
+        log("ArchiveXL paths with more tokens ({body}_{feet}) OK")
+    except AssertionError as e:
+        log("FAIL ArchiveXL paths with more tokens: %s" % (e,))
+        fails.append("families")
     try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
         got = [core.chest_room_value(True, x) for x in ("+2.0", "-1,5", "abc", "", "nan", "inf", "-inf", "1e999", "99", "-99")]
         assert got == [2.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, -2.0], got

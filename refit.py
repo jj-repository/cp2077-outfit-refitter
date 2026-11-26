@@ -2100,6 +2100,81 @@ def mesh_shape(tags, rel, body_xl):
     return None
 
 
+def family_pairs(pat, meshes, sx, tx):
+    """ArchiveXL dynamic path pat ({body} and maybe other tokens such as {feet}) -> (regex of the whole family,
+    [(source path, target path)]). {body} is the source body sx in the source path and tx in the target; every other
+    token takes each value the outfit ships a source-body mesh for (..._{body}_{feet}: _base_body_flat ->
+    _angel_flat, _base_body_lifted -> _angel_lifted, ...). Only {body}: one pair, the source may be missing."""
+    esc = re.escape(pat)
+    fam = re.sub(r"\\\{\w+\\\}", "[a-z0-9_]+", esc)
+    if not re.search(r"\{(?!body\})", pat):
+        return fam, [(pat.replace("{body}", sx), pat.replace("{body}", tx))]
+    # ponytail: a token used twice in one path (duplicate group name) raises re.error; the caller skips that family
+    src = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[a-z0-9_]+)", esc.replace(re.escape("{body}"), re.escape(sx)))
+    pairs = []
+    for k in sorted(meshes):
+        m = re.fullmatch(src, k)
+        if m:
+            pairs.append((k, re.sub(r"\{(\w+)\}", lambda g: tx if g.group(1) == "body" else m.group(g.group(1)), pat)))
+    return fam, pairs
+
+
+def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod already has a version for that body"):
+    """Which meshes to refit: meshes {rel path: file}, dyn: the outfit's ArchiveXL {body} paths, sx / tx: the {body}
+    names of the source and target body. -> (jobs [(source rel path, target rel path)], skipped [(path, why)])."""
+    jobs, covered, skipped = [], set(), []
+    for pat in sorted(dyn):
+        pat = pat.replace("{gender}", "w")  # ArchiveXL: female V -> "w"
+        try:
+            fam, pairs = family_pairs(pat, meshes, sx, tx)
+        except re.error:
+            skipped.append((pat, "uses an ArchiveXL token twice"))
+            continue
+        covered |= {k for k in meshes if re.fullmatch(fam, k)}
+        if not pairs:
+            skipped.append((pat, "no %s mesh to start from" % sx))
+        for s, t in pairs:
+            if is_male(s, meshes):
+                skipped.append((s, "male mesh"))
+            elif t in meshes and not (replace_own and s in meshes):
+                skipped.append((t, own_version))
+            elif s in meshes:
+                jobs.append((s, t))
+            else:
+                skipped.append((pat, "no %s mesh to start from" % sx))
+    body_files = {m.lower() for m in bodies()["meshes"]} | {
+        m.lower()
+        for b in bodies()["bodies"].values()
+        for m in b.get("shapes", {}).values()
+    }
+    for k in meshes:
+        stem = os.path.splitext(os.path.basename(k))[0]
+        if k in covered or HELPER.search(k):
+            continue
+        if (
+            k in body_files
+        ):  # bundled with the outfit: refit, it would replace the user's own body
+            skipped.append((k, "a body file, not clothing (left out of the refit)"))
+            continue
+        if is_male(k, meshes):
+            skipped.append((k, "male mesh"))
+            continue
+        if stem.endswith(
+            "_" + sx
+        ):  # family whose {body} path is only stored hashed: add the sibling
+            t = k[: -len(sx) - 5] + tx + ".mesh"
+            if t not in meshes or replace_own:
+                jobs.append((k, t))
+            else:
+                skipped.append((t, own_version))
+            continue
+        if BODY_SUFFIX.search(stem):
+            skipped.append((k, "its name ends in a body or chest-size word (%s), left as it is" % BODY_SUFFIX.search(stem).group(1)))
+            continue
+        jobs.append((k, k))  # static: override in place
+    return jobs, skipped
+
+
 def refit_mod(
     arcs,
     name,
@@ -2200,52 +2275,7 @@ def refit_mod(
         if replace_own
         else " (tick 'Replace the outfit's own version' to refit it anyway)",
     )
-    jobs, covered, skipped = [], set(), []  # jobs: (source rel path, target rel path)
-    for pat in sorted(dyn):
-        pat = pat.replace("{gender}", "w")  # ArchiveXL: female V -> "w"
-        if re.search(r"\{(?!body\})", pat):
-            skipped.append((pat, "uses other ArchiveXL tokens"))
-            continue
-        s, t = pat.replace("{body}", sx), pat.replace("{body}", tx)
-        fam = re.escape(pat).replace(r"\{body\}", r"[a-z0-9_]+")
-        covered |= {k for k in meshes if re.fullmatch(fam, k)}
-        if is_male(s, meshes):
-            skipped.append((s, "male mesh"))
-        elif t in meshes and not (replace_own and s in meshes):
-            skipped.append((t, own_version))
-        elif s in meshes:
-            jobs.append((s, t))
-        else:
-            skipped.append((pat, "no %s mesh to start from" % sx))
-    body_files = {m.lower() for m in bodies()["meshes"]} | {
-        m.lower()
-        for b in bodies()["bodies"].values()
-        for m in b.get("shapes", {}).values()
-    }
-    for k in meshes:
-        stem = os.path.splitext(os.path.basename(k))[0]
-        if k in covered or HELPER.search(k):
-            continue
-        if (
-            k in body_files
-        ):  # bundled with the outfit: refit, it would replace the user's own body
-            skipped.append((k, "a body file, not clothing (left out of the refit)"))
-            continue
-        if is_male(k, meshes):
-            skipped.append((k, "male mesh"))
-            continue
-        if stem.endswith(
-            "_" + sx
-        ):  # family whose {body} path is only stored hashed: add the sibling
-            t = k[: -len(sx) - 5] + tx + ".mesh"
-            if t not in meshes or replace_own:
-                jobs.append((k, t))
-            else:
-                skipped.append((t, own_version))
-            continue
-        if BODY_SUFFIX.search(stem):
-            continue
-        jobs.append((k, k))  # static: override in place
+    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own, own_version)
     seen_src, archives = {}, []
 
     def delivers(p):
