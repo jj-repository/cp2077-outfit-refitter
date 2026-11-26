@@ -581,7 +581,7 @@ def find_body_archive(game, tag):
 def check_body_archive(path):
     cfg = bodies()
     hs = rdar.Rdar(path).hashes()
-    if not all(rdar.fnv(m) in hs for m in cfg["meshes"]):
+    if rdar.fnv(cfg["meshes"][0]) not in hs:  # the full body; arms it keeps come from the game (ensure_cages)
         raise ToolError(
             "%s does not contain the body meshes this tool needs. Pick the body mod's main .archive."
             % os.path.basename(path)
@@ -621,7 +621,7 @@ def body_archive_in(path, dest, tag):
     if not os.path.isdir(path) and path.lower().endswith(".archive"):
         return path
     root = unpack(path, dest, "*.archive")
-    want = {rdar.fnv(m) for m in bodies()["meshes"]}
+    want = {rdar.fnv(bodies()["meshes"][0])}
     found = []
     for a in sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True)):
         try:
@@ -731,6 +731,11 @@ def ensure_cages(key, sources, game, wk, log):
                 s = body_archive_in(s, os.path.join(tmp, "dl"), key)
                 check_body_archive(s)
             run([wk, "unbundle", s, "-o", ub, "-r", rx], game)
+        missing = [m for m in meshes if not os.path.isfile(os.path.join(ub, m))]
+        if missing and not bodies()["bodies"][key].get("game"):
+            # a body mod that keeps some of the game's meshes (Lush: the arms): V shows the game's own there
+            for s in vanilla_sources(game):
+                run([wk, "unbundle", s, "-o", ub, "-r", "^(" + "|".join(re.escape(m) for m in missing) + ")$"], game)
         os.makedirs(d)
         for m in meshes:
             mp = os.path.join(ub, m)
