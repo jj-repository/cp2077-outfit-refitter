@@ -147,6 +147,7 @@ Click 'Report Issues' and send the file it makes to the mod author: open a new i
 
 # log lines that are errors in the support report
 ERROR_LINES = (
+    "Warning",
     "Unexpected error",
     "Could not refit",
     "Stopped",
@@ -932,6 +933,8 @@ class App:
             for r in res:
                 if r[2].startswith(("incomplete: ", "nothing could be refit: ")):
                     put("%s is not complete: %s" % (core.shown_name(r[0]), r[2].split(": ", 1)[1]))
+                if r[2].startswith("warning: "):
+                    put("Warning, %s: %s" % (core.shown_name(r[0]), r[2].split(": ", 1)[1]))
             for r in res:
                 if r[3]:
                     put(core.MISSING_TEXT % core.shown_name(r[0]))

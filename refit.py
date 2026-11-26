@@ -62,8 +62,16 @@ def is_male(k, meshes):
     return there("w")
 
 
+# the end of a mesh name that means "made for this body / chest size": every body's key and {body} name, plus
+# bodies.json 'body_words' (other body mods' ArchiveXL names, chest sizes). Such a mesh is never refit as clothing.
 BODY_SUFFIX = re.compile(
-    r"_(base_body|eve|ebb|ebbp|ebbrb|ebbprb|rb|evb|lush|flat|small|solo\w*|angel|vanilla)$",
+    r"_(%s)$"
+    % "|".join(
+        sorted(
+            {w for k, b in bodies()["bodies"].items() for w in (k, b.get("xl", k))}
+            | set(bodies()["body_words"])
+        )
+    ),
     re.I,
 )
 
@@ -820,6 +828,19 @@ def save_glb(out, d, j):
     open(out, "wb").write(struct.pack("<III", 0x46546C67, 2, 12 + len(body)) + body)
 
 
+def skin_rows(sigs, ns):
+    """Skin weight rows of the primitives of one mesh, one width for all (primitives can have 4 or 8 influences).
+    An unskinned primitive (None) gets NaN rows: it is never part of a rigid piece, and the other primitives' rigid
+    pieces are still found. All unskinned: None for all (no rigid detection)."""
+    k = max((s.shape[1] for s in sigs if s is not None), default=0)
+    if not k:
+        return [None] * len(sigs)
+    return [
+        np.full((n, k), np.nan) if s is None else np.hstack([s, np.zeros((len(s), k - s.shape[1]))])
+        for s, n in zip(sigs, ns)
+    ]
+
+
 def refit_glb(
     gar,
     out,
@@ -887,15 +908,8 @@ def refit_glb(
                     sig=np.hstack([sk[0], sk[1]]) if sk else None,
                 )
             )
-        if any(p["sig"] is None for p in full):
-            for p in full:
-                p["sig"] = None
-        else:  # one width for all (primitives can have 4 or 8 influences)
-            k = max(p["sig"].shape[1] for p in full)
-            for p in full:
-                p["sig"] = np.hstack(
-                    [p["sig"], np.zeros((len(p["sig"]), k - p["sig"].shape[1]))]
-                )
+        for p, s in zip(full, skin_rows([p["sig"] for p in full], [len(p["P"]) for p in full])):
+            p["sig"] = s
         shown = shown or ([tgt] + ([also] if also else []))
         # the squashed (GarmentSupport) shape comes out of the same fit as the rest shape: rest result + the author's
         # squash delta turned with the surface, kept above the target body as it shows crushed (fit2.squashed)
@@ -2119,6 +2133,19 @@ def family_pairs(pat, meshes, sx, tx):
     return fam, pairs
 
 
+def unread_warning(unread, jobs, skipped):
+    """The warning for .ent / .app files WolvenKit can't read: ArchiveXL {body} families in them are not known, so
+    their meshes were planned as fixed files (refit in place, or left as they are by their names)."""
+    fixed = sorted({os.path.basename(s) for s, t in jobs if s == t})
+    left = sorted({os.path.basename(k) for k, w in skipped if w.startswith("its name ends in")})
+    name = lambda xs: ", ".join(xs[:10]) + (" and %d more" % (len(xs) - 10) if len(xs) > 10 else "")
+    return "could not read %s (WolvenKit can't read this file); if it switches meshes by body, that was missed: %s%s" % (
+        ", ".join(unread),
+        "these meshes were refit as fixed files: %s" % name(fixed) if fixed else "no mesh was refit as a fixed file",
+        "; left as they are by their names: %s" % name(left) if left else "",
+    )
+
+
 def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod already has a version for that body"):
     """Which meshes to refit: meshes {rel path: file}, dyn: the outfit's ArchiveXL {body} paths, sx / tx: the {body}
     names of the source and target body. -> (jobs [(source rel path, target rel path)], skipped [(path, why)])."""
@@ -2142,6 +2169,9 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
                 jobs.append((s, t))
             else:
                 skipped.append((pat, "no %s mesh to start from" % sx))
+    named = {s for s, _ in jobs} | {k for k, _ in skipped}
+    for k in sorted(covered - named):
+        skipped.append((k, "the outfit's own file for another body (or state) of an ArchiveXL family, left as it is"))
     body_files = {m.lower() for m in bodies()["meshes"]} | {
         m.lower()
         for b in bodies()["bodies"].values()
@@ -2149,7 +2179,10 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
     }
     for k in meshes:
         stem = os.path.splitext(os.path.basename(k))[0]
-        if k in covered or HELPER.search(k):
+        if k in covered:
+            continue
+        if HELPER.search(k):
+            skipped.append((k, "a material / shadow / prop helper file, not clothing"))
             continue
         if (
             k in body_files
@@ -2193,6 +2226,7 @@ def refit_mod(
     chest_room=0,
     pasties_shift=0,
     incomplete=None,
+    warnings=None,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
     incomplete: a list that gets a line for every part that was left out although it belongs to the refit (its
@@ -2242,7 +2276,7 @@ def refit_mod(
         log("No clothing meshes in this mod.")
         return None
     # ArchiveXL dynamic families: paths are hashed in the binary files, WolvenKit resolves them when serializing
-    dyn = set()
+    dyn, unread = set(), []
     js = os.path.join(work, "json")
     os.makedirs(js, exist_ok=True)
     for f in glob.glob(os.path.join(src, "**", "*.ent"), recursive=True) + glob.glob(
@@ -2255,10 +2289,7 @@ def refit_mod(
         try:
             run([wk, "convert", "serialize", f, "-o", od], game)
         except RuntimeError:
-            log(
-                "  (could not read %s, an old file format; its meshes are treated as fixed)"
-                % os.path.basename(f)
-            )
+            unread.append(os.path.basename(f))
     for f in glob.glob(os.path.join(js, "**", "*.json"), recursive=True):
         for m in re.finditer(
             r"\*?[A-Za-z0-9_\\/.\-{}]+\{body\}[A-Za-z0-9_\\/.\-{}]*\.mesh",
@@ -2276,6 +2307,11 @@ def refit_mod(
         else " (tick 'Replace the outfit's own version' to refit it anyway)",
     )
     jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own, own_version)
+    if unread:
+        w = unread_warning(unread, jobs, skipped)
+        log("Warning: " + w)
+        if warnings is not None:
+            warnings.append(w)
     seen_src, archives = {}, []
 
     def delivers(p):

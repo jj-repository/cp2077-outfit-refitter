@@ -568,6 +568,48 @@ def check_families(refit):
     assert [k for k, _ in skipped] == ["x\\top_flat.mesh"], skipped
 
 
+def check_body_words(refit):
+    """Meshes named for another body mod (_ult, _vhd, _elegy, _vtk, _ebbn: input audit 2.1, e.g. Snapshirt pwa_ult,
+    Cheri After Dark angel_bra_vhd) are never refit in place as clothing, and every mesh plan_jobs leaves out gets a
+    reason (other bodies' family members, helper files)."""
+    m = ["s\\pwa.mesh", "s\\pwa_ult.mesh", "s\\bra_vhd.mesh", "s\\x_elegy.mesh", "s\\x_vtk.mesh", "s\\x_ebbn.mesh"]
+    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), set(), "base_body", "angel")
+    assert jobs == [("s\\pwa.mesh", "s\\pwa.mesh")], jobs
+    assert sorted(k for k, _ in skipped) == sorted(m[1:]), skipped
+    m = ["f\\top_base_body.mesh", "f\\top_ebb.mesh", "f\\x_shadow.mesh"]
+    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), {"f\\top_{body}.mesh"}, "base_body", "angel")
+    assert jobs == [("f\\top_base_body.mesh", "f\\top_angel.mesh")], jobs
+    assert sorted(k for k, _ in skipped) == ["f\\top_ebb.mesh", "f\\x_shadow.mesh"], skipped
+
+
+def check_unread_warning(core, refit):
+    """An .ent / .app WolvenKit can't read (22 archives in the input audit): its {body} families are unknown, so the
+    result is a warning that names the file and the meshes refit as fixed files, not a silent 'ok'."""
+    jobs = [("a\\top.mesh", "a\\top.mesh"), ("a\\b_base_body.mesh", "a\\b_angel.mesh")]
+    skipped = [("a\\top_ebb.mesh", "its name ends in a body or chest-size word (ebb), left as it is")]
+    w = refit.unread_warning(["cathelm.ent"], jobs, skipped)
+    assert "cathelm.ent" in w and "top.mesh" in w and "top_ebb.mesh" in w and "b_angel" not in w, w
+    import inspect
+
+    src = inspect.getsource(core.run_batch)
+    assert "warns" in src and '"warning: "' in src, "run_batch does not pass refit_mod's warnings into the result"
+
+
+def check_rigid_per_primitive(refit):
+    """One unskinned primitive no longer switches rigid-part detection off for the whole mesh: the skinned
+    primitives keep their weight rows (a buckle on one bone is still found rigid), the unskinned one gets none."""
+    import numpy as np
+    import fit2
+
+    one_bone = np.tile([5, 0, 0, 0, 1.0, 0, 0, 0], (4, 1))
+    rows = refit.skin_rows([one_bone, None], [4, 3])
+    assert rows[0] is not None and rows[0].shape == (4, 8) and np.isnan(rows[1]).all(), rows
+    E = np.array([[0, 1], [1, 2], [2, 3], [4, 5], [5, 6]])
+    _, rigid = fit2.rigid_parts(7, E, np.vstack(rows))
+    assert len(rigid) == 1, rigid
+    assert refit.skin_rows([None, None], [2, 2]) == [None, None]
+
+
 def check_recover_names(rdar, refit):
     """Archives without a name list: <hash>.bin files get their names back from paths mentioned in other files,
     and a name pointing outside the folder is never used."""
@@ -3004,6 +3046,24 @@ def main(a):
     except AssertionError as e:
         log("FAIL ArchiveXL paths with more tokens: %s" % (e,))
         fails.append("families")
+    try:
+        check_body_words(__import__("refit"))
+        log("meshes named for other body mods (_ult, _vhd, ...) and no silent skips OK")
+    except AssertionError as e:
+        log("FAIL meshes named for other body mods / silent skips: %s" % (e,))
+        fails.append("body words")
+    try:
+        check_unread_warning(core, __import__("refit"))
+        log("unreadable .ent / .app: warning in the result OK")
+    except AssertionError as e:
+        log("FAIL unreadable .ent / .app warning: %s" % (e,))
+        fails.append("unread warning")
+    try:
+        check_rigid_per_primitive(__import__("refit"))
+        log("rigid parts found per primitive (one unskinned primitive) OK")
+    except AssertionError as e:
+        log("FAIL rigid parts per primitive: %s" % (e,))
+        fails.append("rigid per primitive")
     try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
         got = [core.chest_room_value(True, x) for x in ("+2.0", "-1,5", "abc", "", "nan", "inf", "-inf", "1e999", "99", "-99")]
         assert got == [2.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, -2.0], got
