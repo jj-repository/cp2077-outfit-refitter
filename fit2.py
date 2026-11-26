@@ -33,6 +33,7 @@ RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or i
 RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of their height over the skin (95 %)
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
+TEAR_BODY = 1.2  # a carried edge up to this times the body field's edge (+ 1 mm) is no tear, however stretched
 
 
 def base(spec):
@@ -765,7 +766,9 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         i, j = E[:, 0], E[:, 1]
         e0, e1, ep = X[j] - X[i], target[j] - target[i], prior[j] - prior[i]
         l0, l1 = np.linalg.norm(e0, axis=1), np.linalg.norm(e1, axis=1)
-        bad = (weight[i] > 0) & (weight[j] > 0) & ((l1 > 2.5 * l0 + 0.001) | ((e1 * ep).sum(1) < 0) | ((e1 * e0).sum(1) < 0))
+        # (an edge stretched like the body under it is no tear: a big chest grows its skin 3x and more)
+        torn = (l1 > 2.5 * l0 + 0.001) & (l1 > TEAR_BODY * np.linalg.norm(ep, axis=1) + 0.001)
+        bad = (weight[i] > 0) & (weight[j] > 0) & (torn | ((e1 * ep).sum(1) < 0) | ((e1 * e0).sum(1) < 0))
         off = np.zeros(len(X), bool)
         off[i[bad]] = off[j[bad]] = True
         off[i[off[j]]] = True
