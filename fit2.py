@@ -162,6 +162,8 @@ def corr(src, tgt):
             Dnn = Dnn[nb].mean(1)
         # a lone wrong hit (toes: stacked UV charts): far off what its neighbours do -> treated as no match
         ok &= np.linalg.norm(Tuv - Ps - np.median((Tuv - Ps)[nb], axis=1), axis=1) < 0.02
+        if "nearest" in (R.match_mode(src), R.match_mode(tgt)):  # UVs laid out differently: projection everywhere
+            ok[:] = False
         w = skeleton_vote(src, tgt, f, bu, Ps)
         if not ok.all():
             w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))

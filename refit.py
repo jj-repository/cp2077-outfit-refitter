@@ -307,6 +307,12 @@ def body_key(tgt):
     return os.path.basename(os.path.dirname(tgt.split(";")[0].split("|")[0]))
 
 
+def match_mode(spec):
+    """How the body whose shape spec is is matched to other bodies (bodies.json 'match'): 'uv' (the same UV, default)
+    or 'nearest' (nearest-point projection: its UVs are laid out differently from the game's)."""
+    return bodies()["bodies"].get(body_key(spec), {}).get("match", "uv")
+
+
 FEET_Y = 0.35  # m above the ground: up to here, a different feet state (flat / raised) is normal
 _TIPS = {}
 

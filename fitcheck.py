@@ -49,9 +49,10 @@ def run(src, tgt):
     hi = (
         P[:, 1] > 0.35
     )  # above the lower legs (vanilla's feet have their own UV layout: nearest-3D there)
+    near = "nearest" in (R.match_mode(src), R.match_mode(tgt))  # bodies.json 'match': projection, no UV used
     add(
-        "body correspondence by UV",
-        c["ok"][hi].mean() > 0.95 and (gap > 2).mean() < 0.01 and fl < 0.01 * len(F),
+        "body correspondence by " + ("nearest point (no UV used)" if near else "UV"),
+        (c["ok"].mean() == 0 if near else c["ok"][hi].mean() > 0.95) and (gap > 2).mean() < 0.01 and fl < 0.01 * len(F),
         "UV match %.1f %% above the lower legs, seam pairs mapped > 2 mm apart %d of %d, triangles turned %d of %d"
         % (100 * c["ok"][hi].mean(), (gap > 2).sum(), len(gap), fl, len(F)),
     )
