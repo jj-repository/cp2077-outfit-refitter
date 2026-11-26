@@ -32,10 +32,34 @@ def _flips(P, Q, F):
     return int(((n0 * n1).sum(1) < 0).sum())
 
 
+AREA_CAP = 1.16  # chest skin area body / vanilla up to which the limits stay as they are (Angel 1.157, the largest
+# of the supported bodies; EVE 1.150, EBBP 1.145, Solo 2.0 0.993). Measured from the body shapes alone, not through the
+# correspondence under test, so a broken correspondence can't widen its own limits.
+
+
+def chest_area(spec):
+    """Area (m2) of the chest front of body shape spec (triangles with centres within 18 cm of the middle, 1.15 - 1.5 m
+    up, front side)."""
+    P, _, F, _ = R.surface(fit2.base(spec))
+    c = P[F].mean(1)
+    m = (c[:, 1] > 1.15) & (c[:, 1] < 1.5) & (c[:, 2] < 0) & (np.abs(c[:, 0]) < 0.18)
+    return float(0.5 * np.linalg.norm(np.cross(P[F[m, 1]] - P[F[m, 0]], P[F[m, 2]] - P[F[m, 0]]), axis=1).sum())
+
+
+def body_room(src, tgt):
+    """Factor >= 1 for limits a bigger chest must exceed: how far the target's chest skin area grows past AREA_CAP
+    times the source's. Exactly 1 for every body up to the cap, so their limits never change."""
+    return max(1.0, chest_area(tgt) / chest_area(src) / AREA_CAP)
+
+
 def run(src, tgt):
     out = []
     add = lambda name, ok, txt: out.append((name, bool(ok), txt))
     mm = 1000.0
+    room = body_room(src, tgt)
+    if room > 1.0:
+        add("limits for a bigger chest", True, "the chest skin area grows %.2fx past the supported bodies: bone-weight and "
+            "band-stretch limits x%.2f" % (room, room))
 
     # 1. correspondence by UV: the mapped source body has no tears, no folds, and (almost) every vertex a match
     c = fit2.corr(src, tgt)
@@ -330,7 +354,7 @@ def run(src, tgt):
         mis = np.abs((bn[..., None] * Wtgt[fv]).sum(1) - Wsrc[chest]).sum(1).mean()
         add(
             "correspondence keeps the bone weights (chest)",
-            mis < 0.08,
+            mis < 0.08 * room,
             "mean difference of the bone weights between a chest vertex and the point it is sent to: %.3f (0 = same, 2 = "
             "nothing in common)" % mis,
         )
@@ -373,7 +397,7 @@ def run(src, tgt):
     fb, sb = _flips(Bd, Qbd, Fb), _stretch(Bd, Qbd, Fb)
     add(
         "band across the cleavage does not fold",
-        fb == 0 and sb < 2.5,
+        fb == 0 and sb < 2.5 * room,
         "triangles turned %d of %d, worst edge stretch %.2fx, lowest height %.2f mm"
         % (fb, len(Fb), sb, fit2.height(Qbd, tgt)[0].min() * mm),
     )
