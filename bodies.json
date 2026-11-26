@@ -43,6 +43,72 @@
       "nipple_room": 3,
       "underbreast_room": 4,
       "uncovered": "hyst_boobs_nipple"
+    },
+    "ebbprb": {
+      "name": "Hyst EBBP + RB (push-up breasts, big butt)",
+      "archives": ["*Hyst_Refit_ForcedBigBoobaPUSHUP_Booty*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/9083",
+      "hints": ["ebbprb", "ebbp rb", "ebbp_rb"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "ebbp": {
+      "name": "Hyst EBBP (push-up big breasts)",
+      "archives": ["*Hyst_Refit_ForcedBigBoobaPUSHUP.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/9083",
+      "hints": ["ebbp", "ebb push"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "ebbrb": {
+      "name": "Hyst EBB + RB (big breasts, big butt)",
+      "archives": ["*Hyst_Refit_ForcedBigBreastsBooty*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4654",
+      "hints": ["ebbrb", "ebb rb", "ebb_rb"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "ebb": {
+      "name": "Hyst EBB (enhanced big breasts)",
+      "archives": ["*Hyst_Refit_ForcedBigBooba.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4654",
+      "hints": ["ebb"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "rb": {
+      "name": "Hyst RB (more realistic butt)",
+      "archives": ["*Hyst_Refit_ForcedBigBooty.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4420",
+      "hints": ["rb"]
     }
   }
 }
