@@ -448,12 +448,44 @@ def run(src, tgt):
     Qs = infs["squashed"][0]
     f_o, f_n = _flips(A, A + dA, Fc), _flips(Qr, Qs, Fc)
     kept = np.median(np.linalg.norm(Qs - Qr, axis=1)) / np.median(np.linalg.norm(dA, axis=1))
-    ins = int((fit2.height(Qs, crushed)[0] < -0.0001).sum())
+    # the body as the game shows it under a garment with an outer layer over it, defined here on its own (not taken
+    # from the engine): the key where it is a shrink; else the normal body and the normal body + a share of the key
+    sq_shapes = [R.crushed_spec(tgt)]
+    if sq_shapes[0] == tgt:
+        sq_shapes.append(";".join(q if R.spec_opts(q)[2] else q + "|gs=%g" % R.SQUASH_KEY_SHARE for q in tgt.split(";")))
+    ins = int(sum((fit2.height(Qs, sh)[0] < -0.0001).sum() for sh in sq_shapes))
     add(
         "squashed shape made with the rest shape",
         f_n <= f_o + 0.002 * len(Fc) and ins == 0 and kept > 0.4,
-        "triangles turned between rest and squashed %d (author's: %d), squashed shape inside the crushed body %d, "
+        "triangles turned between rest and squashed %d (author's: %d), squashed shape inside the shown body %d, "
         "median squash %.0f %% of the author's" % (f_n, f_o, ins, 100 * kept),
+    )
+
+    # 14c. the squashed shape clears EVERY body shape the game may show under an outer layer (Angel: the normal chest
+    #      and the normal chest + SQUASH_KEY_SHARE of its key). Fit to the normal chest alone, skin showed through the
+    #      top under the breast in game (TYO-06 with garment-support data, 2026-11).
+    low = [fit2.height(Qs, sh)[0].min() * mm for sh in sq_shapes]
+    add(
+        "squashed shape clears every shown body",
+        min(low) > 0.15,
+        "%d shown shape(s), lowest height of the squashed shape over them %s mm"
+        % (len(sq_shapes), " / ".join("%.2f" % x for x in low)),
+    )
+
+    # 14d. ... and is not lifted over a chest that is not shown: over the normal body it rises above the rest shape
+    #      only as far as one of the shown shapes needs (2.0 fit it to Angel's full key = the bare chest, up to 1 cm
+    #      higher at the lower-outer breast: the top came through a jacket in game).
+    hr, hs = fit2.height(Qr, tgt)[0], fit2.height(Qs, tgt)[0]
+    need = np.max([np.maximum(0.003 - fit2.height(Qr, sh)[0], 0) for sh in sq_shapes], axis=0)
+    # the engine spreads a lift over the neighbours (SQ_SPREAD): a vertex may rise as far as one within 15 mm needs
+    nb = cKDTree(Qr).query_ball_point(Qr, 0.015)
+    need = np.array([need[i].max() for i in nb])
+    over = (hs - hr) - need
+    add(
+        "squashed shape not lifted over a chest that is not shown",
+        over.max() < 0.001,  # 1 mm: the squash solve itself (2.0's full-key fit: 6 mm)
+        "largest rise over the normal body beyond what a shown shape needs %.2f mm (%d vertices > 1 mm)"
+        % (over.max() * mm, int((over > 0.001).sum())),
     )
 
     # 15. a soft garment hanging on ONE bone (the same skin weights everywhere) is not a rigid part: it takes the
