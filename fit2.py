@@ -30,6 +30,7 @@ PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices
 SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, pull to the anatomical place, hold to the height (vs 1 per edge)
 SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
+RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of their height over the skin (95 %)
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
 
@@ -799,7 +800,13 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             k = lab == c
             Rm, t = kabsch(X[k], Y[k])
             Yr = X[k] @ Rm.T + t
-            if np.linalg.norm(np.ptp(X[k], axis=0)) < RIGID_SIZE or np.sqrt(((Yr - Y[k]) ** 2).sum(1).mean()) < RIGID_RMS:
+            dev = np.linalg.norm(Yr - Y[k], axis=1)
+            # 'rigid anyway' also needs the part to keep its height: a skin-tight piece 3 mm over the body may not
+            # move 3 mm (RB: a whole top on one bone, soft fit 1.6 mm RMS from rigid, heights off by up to 3 mm)
+            if np.linalg.norm(np.ptp(X[k], axis=0)) < RIGID_SIZE or (
+                np.sqrt((dev**2).mean()) < RIGID_RMS
+                and np.percentile(dev / np.maximum(np.abs(he[k]), RIGID_RMS), 95) < RIGID_HEIGHT_SHARE
+            ):
                 Y[k] = Yr
                 keep.append(c)
         rig = keep
