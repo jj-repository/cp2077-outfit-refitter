@@ -32,6 +32,7 @@ SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memo
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
+CONTACT = 0.002  # m: vertices of two separate pieces of a mesh this close touch (a buckle on a strap)
 ATTACH, ATTACH_FADE = 0.004, 0.05  # m: a vertex this close to a hard part of the outfit stays on it; the hold fades over about this length
 
 
@@ -455,6 +456,55 @@ def attach(X, Y, E, Pa, Da):
     return int(m.sum())
 
 
+def follow(X, Y, E, F=None, r=CONTACT):
+    """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a bigger piece
+    follows it: its touching vertices keep their original offset to the piece under them, the correction fading
+    over the small piece (it moves almost as a whole). Fit apart, the strap followed the breasts and the buckle the
+    smooth body field (Zenitex backpack on EVE: buckle and strap ends 16 mm apart, a gap opening in game).
+    One way: the bigger piece keeps its fit exactly (of two small pieces the one with fewer vertices follows).
+    F (welded triangles): a follower whose triangles the bending would turn over moves as one stiff piece instead
+    (best rigid fit to its targets). Y in place. -> number of vertices that followed.
+    One call is one pass: a piece on a piece follows where that one was; fit() repeats it."""
+    n = len(X)
+    lab = connected_components(sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n)), directed=False)[1]
+    P = cKDTree(X).query_pairs(r, output_type="ndarray")
+    if not len(P):
+        return 0
+    P = P[lab[P[:, 0]] != lab[P[:, 1]]]
+    lo, hi = np.full((lab.max() + 1, 3), np.inf), np.full((lab.max() + 1, 3), -np.inf)
+    np.minimum.at(lo, lab, X)
+    np.maximum.at(hi, lab, X)
+    small, cnt = np.linalg.norm(hi - lo, axis=1) < RIGID_SIZE, np.bincount(lab)
+    a, b = lab[P[:, 0]], lab[P[:, 1]]
+    # the follower: the small one; of two small ones the one with fewer vertices
+    swap = (small[b] & ~small[a]) | ((small[a] == small[b]) & ((cnt[a] > cnt[b]) | ((cnt[a] == cnt[b]) & (a > b))))
+    u, v = np.where(swap, P[:, 1], P[:, 0]), np.where(swap, P[:, 0], P[:, 1])
+    u, v = u[small[lab[u]]], v[small[lab[u]]]
+    if not len(u):
+        return 0
+    corr, k = np.zeros_like(Y), np.zeros(n)
+    np.add.at(corr, u, Y[v] + (X[u] - X[v]) - Y[u])
+    np.add.at(k, u, 1.0)
+    m = k > 0
+    corr[m] /= k[m, None]
+    c = np.where(m, HARD, 0.0)
+    le = np.median(np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1))
+    lu = spl.splu((laplacian(n, E)[0] + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
+    Y0 = Y.copy()
+    Y += np.column_stack([lu.solve(c * corr[:, i]) for i in range(3)])
+    if F is not None:
+        nrm = lambda Z: np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])
+        bad = (nrm(Y0) * nrm(Y)).sum(1) < 0
+        for p in np.unique(lab[F[bad, 0]]):
+            k, q = lab == p, m & (lab == p)
+            if q.sum() >= 3:
+                Rm, t = kabsch(Y0[q], Y0[q] + corr[q])
+                Y[k] = Y0[k] @ Rm.T + t
+            else:
+                Y[k] = Y0[k] + corr[q].mean(0) if q.any() else Y0[k]
+    return int(m.sum())
+
+
 def rotations(X, Y, E):
     """Per vertex the rotation of the deformation X -> Y, from its edge fan (3x3 matrices; identity where a vertex
     has fewer than two edges)."""
@@ -846,6 +896,11 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
         # patch) must be cleared at its new place too
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    followed = 0
+    for _ in range(4 if len(E) else 0):  # pieces on pieces (a buckle in two halves, a clip on it) settle in a few rounds
+        followed = follow(X, Y, E, inv[F])
+    if followed:
+        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     held = 0
     if anchor is not None and len(E):
         held = attach(X, Y, E, *anchor)
@@ -869,6 +924,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         weight=weight[inv],
         h0=np.split(h0[inv], cut),
         attached=held,
+        followed=followed,
     )
     return np.split(Y[inv], cut), info
 

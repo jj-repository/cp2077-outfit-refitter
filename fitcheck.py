@@ -496,6 +496,27 @@ def run(src, tgt):
         "inside %d" % (infh.get("attached", 0), int(end.sum()), miss, free, drift, insh),
     )
 
+    # 18. a buckle on a strap between the breasts: a separate piece 1.5 mm over the strap. Solved apart, the strap
+    #     followed the breasts and the buckle the smooth body field (Zenitex backpack on EVE: buckle and strap ends
+    #     16 mm apart, in game a gap opening on both sides); touching pieces now move as one (fit2.touching)
+    from scipy.spatial import cKDTree
+
+    mid = R.breast_tips(src).mean(0)
+    fsel = np.linalg.norm(Pc[Fc].mean(1) - mid, axis=1) < 0.022  # a buckle about 4 cm across
+    ids, kinv = np.unique(Fc[fsel], return_inverse=True)
+    K = Pc[ids] + Nc[ids] * 0.0045
+    (Qs, Qk), _ = fit2.fit([A, K], [Fc, kinv.reshape(-1, 3)], src, tgt)
+    near = cKDTree(K).query_ball_point(A[ids], 0.002)
+    ia = np.repeat(ids, [len(q) for q in near])
+    ik = np.concatenate([np.array(q, int) for q in near])
+    tear = np.linalg.norm((Qs[ia] - Qk[ik]) - (A[ia] - K[ik]), axis=1).max() * mm
+    insk = int((fit2.height(Qk, tgt)[0] < 0).sum())
+    add(
+        "a buckle stays on its strap",
+        tear < 2.0 and insk == 0,
+        "buckle and strap moved apart by up to %.2f mm (%d buckle vertices), buckle inside %d" % (tear, len(ids), insk),
+    )
+
     # 8. fit report
     r = fit2.report([A, B], [Qa, Qb], [Fc, Fc], info["h0"], [tgt])
     add(
