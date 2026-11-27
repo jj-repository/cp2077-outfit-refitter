@@ -92,6 +92,8 @@ An outfit only fits the body it was made for. This tool reshapes an outfit from 
 Steps, in order
 1. Game folder: check that the top line shows your Cyberpunk 2077 folder. If not, click 'Change...' next to it and pick the folder that contains 'bin' and 'archive'.
 
+   V: 'Female V' or 'Male V', the V you play. The two body lists below then show only that V's bodies (male V: 'Vanilla male (normal body)' and Gymfiend). An outfit is refit between bodies of the same V: for a male V only the outfit's male meshes are refit, its female ones are left out (and the other way round).
+
 2. Outfit made for: the body the outfit was made for. Most outfits are made for the normal body: leave it on 'Vanilla (normal body)'. When you add an outfit whose name says 'Angel', 'EVE' or 'Vanilla', the tool sets this for you; check it and change it if it's wrong.
    If the outfit is made for Angel or EVE and that body mod is NOT in your game (for example you use EVE and the outfit is for Angel), click 'Body file...' next to it and pick that body mod's download (zip / 7z / rar) or its .archive. The tool only reads the body shape from it, once. It installs nothing.
 
@@ -217,18 +219,26 @@ class App:
             row=0, column=1, sticky="ew", padx=4
         )
         self.button(f, "Change...", self.pick_game).grid(row=0, column=2)
-        names = [core.body_name(t) for t in self.tags]
+        # one V at a time: female V bodies, or male V bodies (bodies.json "sex": "m"); an outfit only goes between
+        # bodies of the same V
+        self.sex = tk.StringVar(value="Male V" if self.s.get("sex") == "m" else "Female V")
+        names = [core.body_name(t) for t in self.sex_tags()]
         body = self.s.get("body", "angel")
-        self.src = tk.StringVar(value=core.body_name("vanilla"))
+        self.src = tk.StringVar(value=core.body_name(self.sex_tags()[0]))
         self.body = tk.StringVar(
-            value=core.body_name(body if body in self.tags else "angel")
+            value=core.body_name(body if body in self.sex_tags() else self.sex_tags()[1])
         )
+        ttk.Label(f, text="V:").grid(row=1, column=0, sticky="w", pady=(6, 0))
+        sx = ttk.Combobox(f, textvariable=self.sex, values=("Female V", "Male V"), state="readonly", width=22)
+        sx.grid(row=1, column=1, sticky="w", padx=4, pady=(6, 0))
+        sx.bind("<<ComboboxSelected>>", lambda e: self.switch_sex())
+        self.body_boxes = []
         self.src_info, self.body_info = (
             ttk.Label(f, text="", foreground="#555") for _ in range(2)
         )
         for row, label, var, info, role in (
-            (1, "Outfit made for:", self.src, self.src_info, "src"),
-            (3, "Your body mod:", self.body, self.body_info, "body"),
+            (2, "Outfit made for:", self.src, self.src_info, "src"),
+            (4, "Your body mod:", self.body, self.body_info, "body"),
         ):
             ttk.Label(f, text=label).grid(row=row, column=0, sticky="w", pady=(6, 0))
             cb = ttk.Combobox(
@@ -236,18 +246,19 @@ class App:
             )
             cb.grid(row=row, column=1, sticky="w", padx=4, pady=(6, 0))
             cb.bind("<<ComboboxSelected>>", lambda e: self.show_body())
+            self.body_boxes.append(cb)
             self.button(f, "Body file...", lambda r=role: self.pick_body(r)).grid(
                 row=row, column=2, pady=(6, 0)
             )
             info.grid(row=row + 1, column=1, columnspan=2, sticky="w", padx=4)
         ttk.Label(f, text="Output folder:").grid(
-            row=5, column=0, sticky="w", pady=(6, 0)
+            row=6, column=0, sticky="w", pady=(6, 0)
         )
         self.out = tk.StringVar(value=self.s.get("out") or core.DEFAULT_OUT)
         ttk.Entry(f, textvariable=self.out, state="readonly").grid(
-            row=5, column=1, sticky="ew", padx=4, pady=(6, 0)
+            row=6, column=1, sticky="ew", padx=4, pady=(6, 0)
         )
-        self.button(f, "Change...", self.pick_out).grid(row=5, column=2, pady=(6, 0))
+        self.button(f, "Change...", self.pick_out).grid(row=6, column=2, pady=(6, 0))
         f.columnconfigure(1, weight=1)
         self.guesses = {}  # outfit in the list -> body tag its name says it is made for
 
@@ -400,6 +411,7 @@ class App:
             )
             for name, var in (
                 ("game folder", self.game),
+                ("V", self.sex),
                 ("outfit made for", self.src),
                 ("body", self.body),
                 ("output folder", self.out),
@@ -487,6 +499,7 @@ class App:
         self.s.update(
             game=self.game.get(),
             body=self.tag(),
+            sex="m" if self.sex.get() == "Male V" else "w",
             install=self.inst.get(),
             replace_own=self.own.get(),
             move_with_body=self.moves.get(),
@@ -507,6 +520,21 @@ class App:
 
     def body_file(self):
         return self.body_files().get(self.tag())
+
+    def sex_tags(self):
+        """The body tags of the V picked under 'V:', the game's own (vanilla) body first."""
+        male = self.sex.get() == "Male V"
+        ts = [t for t in self.tags if core.male_body(t) == male]
+        return sorted(ts, key=lambda t: not core.bodies()["bodies"][t].get("game"))
+
+    def switch_sex(self):
+        """'V:' changed: both lists show that V's bodies; outfit made for its vanilla body, your body its first mod."""
+        ts = self.sex_tags()
+        for cb in self.body_boxes:
+            cb["values"] = [core.body_name(t) for t in ts]
+        self.src.set(core.body_name(ts[0]))
+        self.body.set(core.body_name(ts[1]))
+        self.show_body()
 
     def show_body(self):
         g = self.game.get()
@@ -549,6 +577,12 @@ class App:
             self.log(
                 "%s looks made for %s, which this tool can't refit from yet. Use the outfit's vanilla version if "
                 "it has one." % (core.shown_name(f), word)
+            )
+            return
+        if t not in self.sex_tags():
+            self.log(
+                "%s looks made for %s, a body of the other V: switch 'V:' if that is right."
+                % (core.shown_name(f), core.body_name(t))
             )
             return
         self.guesses[f] = t
@@ -1082,6 +1116,9 @@ def drive(
     if pasties_shift is not None:
         app.pasties_on.set(True)
         app.pasties.set(str(pasties_shift))
+    if core.male_body(tag):  # a male V body: switch 'V:' as a user would
+        app.sex.set("Male V")
+        app.switch_sex()
     app.body.set(core.body_name(tag))
     app.show_body()
     t0 = time.time()
