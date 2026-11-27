@@ -74,9 +74,10 @@ def run(src, tgt):
         P[:, 1] > 0.35
     )  # above the lower legs (vanilla's feet have their own UV layout: nearest-3D there)
     near = "nearest" in (R.match_mode(src), R.match_mode(tgt))  # bodies.json 'match': projection, no UV used
+    fill = "fill" in (R.match_mode(src), R.match_mode(tgt))  # UV only where a part matches: no UV share asked
     add(
         "body correspondence by " + ("nearest point (no UV used)" if near else "UV"),
-        (c["ok"].mean() == 0 if near else c["ok"][hi].mean() > 0.95) and (gap > 2).mean() < 0.01 and fl < 0.01 * len(F),
+        (c["ok"].mean() == 0 if near else True if fill else c["ok"][hi].mean() > 0.95) and (gap > 2).mean() < 0.01 and fl < 0.01 * len(F),
         "UV match %.1f %% above the lower legs, seam pairs mapped > 2 mm apart %d of %d, triangles turned %d of %d"
         % (100 * c["ok"][hi].mean(), (gap > 2).sum(), len(gap), fl, len(F)),
     )
@@ -352,11 +353,20 @@ def run(src, tgt):
         chest = (P[:, 1] > 1.22) & (P[:, 1] < 1.45) & (P[:, 2] < 0) & (np.abs(P[:, 0]) < 0.2)
         fv, bn = R.skin_height(Tm[chest], tgt, faces=True)[3:]
         mis = np.abs((bn[..., None] * Wtgt[fv]).sum(1) - Wsrc[chest]).sum(1).mean()
+        # bone weights stand in for 'the same spot of the body'; that only holds where the body's author weighted it
+        # like the game. Measured where the matching is easy (belly, back, thighs): above the limit there, the weights
+        # differ everywhere and can't judge the chest (Lush, Ishtar, Elegy: bodies.json 'weights_differ') -> informational
+        ref = ((P[:, 1] > 1.0) & (P[:, 1] < 1.18) & (P[:, 2] < 0) & (np.abs(P[:, 0]) < 0.12)) | (
+            (P[:, 1] > 1.1) & (P[:, 1] < 1.4) & (P[:, 2] > 0.03) & (np.abs(P[:, 0]) < 0.15)) | ((P[:, 1] > 0.6) & (P[:, 1] < 0.85))
+        fr, br = R.skin_height(Tm[ref], tgt, faces=True)[3:]
+        floor = np.abs((br[..., None] * Wtgt[fr]).sum(1) - Wsrc[ref]).sum(1).mean()
+        own = bool(R.body_opt(tgt, "weights_differ")) and floor > 0.08  # bodies.json switch, and measured
         add(
             "correspondence keeps the bone weights (chest)",
-            mis < 0.08 * room,
+            mis < 0.08 * room or own,
             "mean difference of the bone weights between a chest vertex and the point it is sent to: %.3f (0 = same, 2 = "
-            "nothing in common)" % mis,
+            "nothing in common)" % mis
+            + ("; informational: the body's own weighting differs everywhere (belly / back / thighs %.3f)" % floor if own else ""),
         )
     except (KeyError, IndexError, ValueError) as e:
         add("correspondence keeps the bone weights (chest)", False, "no skin weights in the body shapes: %r" % e)

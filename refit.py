@@ -308,9 +308,15 @@ def body_key(tgt):
 
 
 def match_mode(spec):
-    """How the body whose shape spec is is matched to other bodies (bodies.json 'match'): 'uv' (the same UV, default)
-    or 'nearest' (nearest-point projection: its UVs are laid out differently from the game's)."""
+    """How the body whose shape spec is is matched to other bodies (bodies.json 'match'): 'uv' (the same UV, default),
+    'nearest' (nearest-point projection: its UVs are laid out differently from the game's) or 'fill' (UV where a body
+    part's UVs match, the rest filled smoothly from there and put onto the skin: Elegy's torso)."""
     return bodies()["bodies"].get(body_key(spec), {}).get("match", "uv")
+
+
+def body_opt(spec, name):
+    """A per-body engine switch of the body whose shape spec is (bodies.json; absent = off)."""
+    return bodies()["bodies"].get(body_key(spec), {}).get(name)
 
 
 FEET_Y = 0.35  # m above the ground: up to here, a different feet state (flat / raised) is normal

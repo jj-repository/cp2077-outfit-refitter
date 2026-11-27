@@ -165,6 +165,39 @@ def corr(src, tgt):
         ok &= np.linalg.norm(Tuv - Ps - np.median((Tuv - Ps)[nb], axis=1), axis=1) < 0.02
         if "nearest" in (R.match_mode(src), R.match_mode(tgt)):  # UVs laid out differently: projection everywhere
             ok[:] = False
+        if "fill" in (R.match_mode(src), R.match_mode(tgt)) and ok.any() and not ok.all():
+            # parts whose UVs mostly miss have another layout (their few hits are chance); there the UV displacement of
+            # the matched parts is spread smoothly over the body (harmonic fill on the welded surface) and then moved
+            # along the body's own normal onto the target's skin (so it grows with a bigger chest)
+            for pp in np.unique(part):
+                if ok[part == pp].mean() < 0.5:
+                    ok[part == pp] = False
+            Fb = R.surface(src)[2]
+            _, wi = np.unique(np.round(Ps / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+            wi = wi.ravel()
+            Wf = wi[Fb]
+            Ew = np.unique(np.sort(np.vstack([Wf[:, [0, 1]], Wf[:, [1, 2]], Wf[:, [2, 0]]]), 1), axis=0)
+            Ew = Ew[Ew[:, 0] != Ew[:, 1]]
+            nw = wi.max() + 1
+            known, Dk = np.zeros(nw, bool), np.zeros((nw, 3))
+            known[wi[ok]] = True
+            Dk[wi[ok]] = (Tuv - Ps)[ok]
+            L = laplacian(nw, Ew)[0].tocsr()
+            u, k = np.nonzero(~known)[0], np.nonzero(known)[0]
+            Luu, Luk = L[u][:, u].tocsc(), L[u][:, k]
+            Dh = Dk.copy()
+            Dh[u] = np.column_stack([spl.spsolve(Luu, -Luk @ Dk[k, c]) for c in range(3)])
+            Nw = np.zeros((nw, 3))
+            np.add.at(Nw, wi, R.surface(src)[1])  # one normal per welded point: both sides of a seam alike
+            Ns = _unit(Nw[wi])
+            Tp = Ps + Dh[wi]
+            for _ in range(8):
+                Tp = Tp - Ns * np.clip(R.skin_height(Tp, tgt)[0], -0.03, 0.03)[:, None]
+            Tp = R.skin_height(Tp, tgt)[1]
+            Tw, cnt = np.zeros((nw, 3)), np.zeros(nw)
+            np.add.at(Tw, wi, Tp)
+            np.add.at(cnt, wi, 1)
+            Dnn = np.where(ok[:, None], Dnn, (Tw / cnt[:, None])[wi] - Ps)
         w = skeleton_vote(src, tgt, f, bu, Ps)
         if not ok.all():
             w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))
@@ -767,7 +800,13 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         e0, e1, ep = X[j] - X[i], target[j] - target[i], prior[j] - prior[i]
         l0, l1 = np.linalg.norm(e0, axis=1), np.linalg.norm(e1, axis=1)
         # (an edge stretched like the body under it is no tear: a big chest grows its skin 3x and more)
-        torn = (l1 > 2.5 * l0 + 0.001) & (l1 > TEAR_BODY * np.linalg.norm(ep, axis=1) + 0.001)
+        ref = np.linalg.norm(ep, axis=1)
+        if R.body_opt(bt, "tear_skin"):
+            # bodies.json 'tear_skin' (Ishtar): an outer layer over a strongly curved breast stretches more than the
+            # smooth body field; near the skin the skin points the carry put the ends over count too
+            tight = (np.abs(he[i]) < NEAR) & (np.abs(he[j]) < NEAR)
+            ref = np.where(tight, np.maximum(ref, np.linalg.norm(pt[j] - pt[i], axis=1)), ref)
+        torn = (l1 > 2.5 * l0 + 0.001) & (l1 > TEAR_BODY * ref + 0.001)
         bad = (weight[i] > 0) & (weight[j] > 0) & (torn | ((e1 * ep).sum(1) < 0) | ((e1 * e0).sum(1) < 0))
         off = np.zeros(len(X), bool)
         off[i[bad]] = off[j[bad]] = True

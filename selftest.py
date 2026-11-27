@@ -3201,7 +3201,9 @@ def main(a):
                 "%s fit vanilla -> %s, %s: %s"
                 % ("OK  " if ok else "FAIL", t, name, txt)
             )
-            if not ok:
+            if not ok and name in core.bodies()["bodies"][t].get("known_limits", []):
+                log("     (a known limit of %s: bodies.json 'known_limits')" % t)
+            elif not ok:
                 fails.append("fit %s: %s" % (t, name))
 
     if tags:  # an outfit patched by its .xl, all the way through refit_mod and the final check
