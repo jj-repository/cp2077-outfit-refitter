@@ -2152,6 +2152,37 @@ def attach_soft(runs, log):
         )
 
 
+def shown_versions(arcs, game):
+    """Meshes of the outfit's archives that an installed archive overrides in game (archive/pc/mod, loading earlier
+    by name, not a refit of this tool, not the same file): {that archive: [mesh paths]}. A Garment Support add-on
+    ('0_...') ships the outfit's meshes again with the GarmentSupport shape; a refit made from the main file's meshes
+    lost it and clipped under other clothes ('the refit breaks garment support').
+    ponytail: reads the index of every mod archive that sorts before the outfit's"""
+    if not game:
+        return {}
+    own, names = {}, {os.path.basename(a).lower() for a in arcs}
+    for a in arcs:
+        for n in rdar.Rdar(a).names:
+            if n.lower().endswith(".mesh"):
+                own.setdefault(rdar.fnv(n), (n, os.path.basename(a)))
+    out = {}
+    for g in sorted(glob.glob(os.path.join(glob.escape(os.path.join(game, "archive", "pc", "mod")), "*.archive"))):
+        b = os.path.basename(g)
+        if b.lower() in names or REFIT_NAME.match(b) or not own or b >= max(x[1] for x in own.values()):
+            continue
+        try:
+            hs = {f[0] for f in rdar.Rdar(g).files}
+        except Exception:
+            continue
+        for h in hs & set(own):
+            n, mine = own.pop(h)
+            if b < mine:
+                out.setdefault(g, []).append(n)
+            else:
+                own[h] = (n, mine)
+    return out
+
+
 def refit_mod(
     arcs,
     name,
@@ -2193,8 +2224,16 @@ def refit_mod(
     for d in (src, glbd, raw, pack, out):
         os.makedirs(d, exist_ok=True)
     nameless = [os.path.basename(a) for a in arcs if not rdar.Rdar(a).names]
-    for a in arcs:
+    # the game loads the archives by name and the first one wins (a '0_' Garment Support add-on beats the main file):
+    # unpacked in reverse order, the version the game shows is written last. ponytail: plain name order
+    for a in sorted(arcs, key=os.path.basename, reverse=True):
         run([wk, "unbundle", a, "-o", src], game)
+    for a, paths in shown_versions(arcs, game).items():
+        run([wk, "unbundle", a, "-o", src, "-r", "^(" + "|".join(re.escape(x) for x in paths) + ")$"], game)
+        log(
+            "  %s: the game shows the version in %s (it loads first, e.g. a Garment Support add-on); the refit starts "
+            "from that one" % (", ".join(os.path.basename(x) for x in paths), os.path.basename(a))
+        )
     if nameless:
         found, left = recover_names(src, arcs)
         log(
