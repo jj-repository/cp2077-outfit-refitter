@@ -153,6 +153,15 @@
       "weights_differ": true,
       "extra_meshes": ["base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full_seamfix.mesh"],
       "known_limits": ["height kept, stacked layers in order", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "negative height never onto a visible surface; hidden parts stay hidden", "gathered cloth in two layers", "every vertex above every shown shape", "squashed shape made with the rest shape", "a soft garment on one bone is not rigid", "moved pasties clear every shown shape", "fit report"]
+    },
+    "lush": {
+      "name": "-KS- Lion's LUSH / SoLush",
+      "archives": ["*Lush_Body*.archive", "*Lion_LUSH*.archive", "*SoLush*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4901",
+      "hints": ["lush", "solush"],
+      "match": "nearest",
+      "weights_differ": true,
+      "known_limits": ["height kept, stacked layers in order", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "fit report"]
     }
   }
 }
