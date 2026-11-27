@@ -927,7 +927,8 @@ class App:
             )
             if ok and not inst:
                 put(
-                    "To use them, copy the .archive files (and the .xl files next to them) into <game>\\archive\\pc\\mod (or tick 'Install')."
+                    "To use them, copy the .archive files AND the .xl file of the same name (when there is one) into "
+                    "<game>\\archive\\pc\\mod (or tick 'Install'). Without its .xl a refit crashes the game."
                 )
             for r in res:
                 if r[2].startswith(("incomplete: ", "nothing could be refit: ")):

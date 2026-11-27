@@ -32,6 +32,7 @@ SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memo
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
+ATTACH, ATTACH_FADE = 0.004, 0.05  # m: a vertex this close to a hard part of the outfit stays on it; the hold fades over about this length
 
 
 def base(spec):
@@ -435,6 +436,25 @@ def rigid_parts(n, E, sig):
     return lab, [int(c) for c in np.nonzero(same & (cnt >= 4))[0]]
 
 
+def attach(X, Y, E, Pa, Da):
+    """Keep a soft mesh (a strap) on a hard part of the same outfit it touches (the backpack's buckle): every vertex
+    within ATTACH of the hard part's original points Pa gets that part's move Da, the correction fading out over
+    the mesh (ATTACH_FADE), so the strap bends to the buckle instead of leaving it in the air. Y in place.
+    The two are refit one by one: the strap follows the skin, the hard part keeps its own shape and hardly moves.
+    -> number of vertices held."""
+    d, k = cKDTree(Pa).query(X)
+    m = d < ATTACH
+    if not m.any():
+        return 0
+    le = np.median(np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1))
+    c = np.where(m, HARD, 0.0)
+    rhs = np.zeros_like(Y)
+    rhs[m] = HARD * (X[m] + Da[k[m]] - Y[m])
+    lu = spl.splu((laplacian(len(X), E)[0] + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
+    Y += np.column_stack([lu.solve(rhs[:, i]) for i in range(3)])
+    return int(m.sum())
+
+
 def rotations(X, Y, E):
     """Per vertex the rotation of the deformation X -> Y, from its edge fan (3x3 matrices; identity where a vertex
     has fewer than two edges)."""
@@ -715,7 +735,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
     return Ys
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None):
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
@@ -725,6 +745,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     deltas: [per primitive: the GarmentSupport morph (squashed shape minus rest shape) or None]: the squashed shape
     is made from the rest result with the same decisions (squashed, below). slide_ok: None = decide here whether the
     mesh slides (slide + fold guard); True / False = as decided for another LOD of the same mesh.
+    anchor: (points, their moves) of a hard part of the same outfit (attach): vertices touching it move with it.
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
@@ -825,6 +846,11 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
         # patch) must be cleared at its new place too
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    held = 0
+    if anchor is not None and len(E):
+        held = attach(X, Y, E, *anchor)
+        if held:
+            hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
@@ -842,6 +868,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         squashed=sq,
         weight=weight[inv],
         h0=np.split(h0[inv], cut),
+        attached=held,
     )
     return np.split(Y[inv], cut), info
 

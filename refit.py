@@ -720,13 +720,14 @@ def crush_zone(spec):
     return _CORR[k]
 
 
-def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None):
+def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None, anchor=None):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
     together (shared seams stay closed). shown: target body shapes to clear (default [tgt]). A part may carry
     'delta': its GarmentSupport morph (squashed minus rest); the squashed shape is then made from the rest result
     in the same fit (fit2.squashed). Whether the mesh slides along the skin is decided once, for its first LOD.
     notes: a list that gets 'shifted' (a small chest piece was moved), 'slide: too big' (sliding skipped).
+    anchor: (points, moves) of a hard part of the outfit this mesh must stay on (fit2.attach).
     -> ([new positions], lifted out of the skin, lifted over the inner layers, [rotation per vertex], rigid parts,
     [original height over the source skin per vertex], [squashed positions or None per part])."""
     import fit2
@@ -762,7 +763,10 @@ def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, no
             shift,
             [p.get("delta") for p in grp],
             slide_ok,
+            anchor,
         )
+        if notes is not None and info.get("attached") and lod == min(p["lod"] for p in parts):
+            notes.append(("attached", info["attached"]))
         if slide_ok is None and all(p.get("F") is not None for p in grp):
             slide_ok = info["slid"] is True  # the other LODs of this mesh follow
         if notes is not None and info.get("shifted"):
@@ -833,6 +837,7 @@ def refit_glb(
     stats=None,
     extra=0.0,
     shift=0.0,
+    anchor=None,
 ):
     """The refit of a WolvenKit glb export. POSITION changes (and with weights=True the skin weights near the body,
     copy_weights); indices and UVs stay identical. Fit 2.0 also turns NORMAL / TANGENT with the surface and can
@@ -842,7 +847,9 @@ def refit_glb(
     refit too: its delta is made again from the refit squashed shape, fit to the target body as it shows crushed.
     shown: target body shapes the rest shape must clear (default: tgt and `also`).
     extra: 'Adjust room at the chest' in m (fit2.chest_room; the squashed shape gets the same lift), fit 2.0 only.
-    stats: a dict that gets the fit report (fit2.report) of the highest LOD.
+    stats: a dict that gets the fit report (fit2.report) of the highest LOD, 'hard' (share of its vertices in parts
+    that move as one stiff piece) and 'attached' (vertices held to a hard part, see anchor).
+    anchor: (points, moves) of a hard part of the same outfit the mesh touches (fit2.attach).
     -> (vertices, pushed out of the skin, lifted over inner layers, [(LOD, new positions)], vertices that got the
     body's weights, primitives whose garment support was refit)."""
     d, j, b = load(gar)
@@ -908,7 +915,17 @@ def refit_glb(
         for i, ti in sq:
             full[i]["delta"] = read(d, j, b, ti)
         notes = []
-        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes)
+        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes, anchor)
+        if stats is not None:
+            stats["attached"] = sum(n for x, n in (y for y in notes if isinstance(y, tuple)) if x == "attached")
+            top = [p for p in full if p["lod"] == min(q["lod"] for q in full)]
+            if all(p["F"] is not None and p["sig"] is not None for p in top):
+                o = np.cumsum([0] + [len(p["P"]) for p in top])
+                X, inv, E = fit2.weld(np.vstack([p["P"] for p in top]), np.vstack([p["F"] + o[i] for i, p in enumerate(top)]))
+                first = np.zeros(len(X), np.int64)
+                first[inv[::-1]] = np.arange(len(inv))[::-1]
+                lab, rig = fit2.rigid_parts(len(X), E, np.vstack([p["sig"] for p in top])[first])
+                stats["hard"] = float(np.isin(lab, rig).mean())
         if stats is not None:
             if "shifted" in notes:
                 stats["shifted"] = True
@@ -2100,6 +2117,41 @@ def mesh_shape(tags, rel, body_xl):
     return None
 
 
+def attach_soft(runs, log):
+    """Fit 2.0: a soft mesh (straps) fastened to a hard part of the same outfit (a backpack: every piece on one
+    bone, stats 'hard') is fit again so it stays on it, and keeps its own skin weights even with 'Make clothes move
+    with the body' (with the chest's weights the straps, and the pack hanging on them, bounce with breast physics): the two are refit one by one, the strap follows the skin, the
+    hard part keeps its own shape and hardly moves, and the strap's end would leave the buckle in the air.
+    runs: {mesh path: (refit_glb arguments up to red_cap, (extra, shift), stats of the first fit)}.
+    ponytail: the soft mesh is fit twice; inner layers of later meshes saw its first fit"""
+    import fit2
+
+    hard = {t: r[2].get("hard", 0.0) for t, r in runs.items()}
+    for t, (args, more, _) in runs.items():
+        if hard[t] >= 0.5:
+            continue
+        tree = cKDTree(glb_points(args[0]))
+        Pa, Da = [], []
+        for t2, (a2, _, _) in runs.items():
+            if t2 != t and hard[t2] >= 0.9:
+                A0, A1 = glb_points(a2[0]), glb_points(a2[1])
+                near = tree.query(A0)[0] < fit2.ATTACH
+                Pa.append(A0[near])
+                Da.append(A1[near] - A0[near])
+        if sum(map(len, Pa)) < 4:
+            continue
+        st = {}
+        refit_glb(*args[:5], False, *args[6:], st, *more, anchor=(np.vstack(Pa), np.vstack(Da)))
+        log(
+            "  %s: %d vertices kept on the hard parts it is fastened to%s"
+            % (
+                os.path.basename(t),
+                st.get("attached", 0),
+                "; it keeps its own movement (with the body's it would bounce with the chest)" if args[5] else "",
+            )
+        )
+
+
 def refit_mod(
     arcs,
     name,
@@ -2363,7 +2415,7 @@ def refit_mod(
             )
     both_said, said = [], set()
     worn = []  # (slot, [(LOD, refit positions)]) of the refit garments with a layer slot
-    done, glbs = [], {}
+    done, glbs, runs = [], {}, {}
 
     def as_is(s, t, why):
         """Leave mesh s unchanged. In a {body} family the target body still needs its own file (else ArchiveXL finds
@@ -2526,6 +2578,7 @@ def refit_mod(
                 os.remove(tglb)
             continue
         glbs[t] = (g2, tglb)
+        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (chest_room / 1000.0, pasties_shift / 1000.0), stats)
         log(
             "  %s: %d vertices moved, %d pushed out of the skin%s%s"
             % (
@@ -2549,6 +2602,8 @@ def refit_mod(
         done.append((s, t))
         if s in slots:
             worn.append((slots[s], parts))
+    if ENGINE == 2:
+        attach_soft(runs, log)
     if glbs:
         imp = run([wk, "import", raw, "-o", pack, "-k"], game, ok="Imported")
         m = re.search(r"Imported (\d+)/(\d+)", imp)
@@ -2627,7 +2682,8 @@ def refit_mod(
     )
     if xl_text:
         log(
-            "  with %s: it gives the %d new mesh(es) the outfit's materials. The two files belong together."
+            "  with %s: it gives the %d new mesh(es) the outfit's materials. The two files belong together: copy BOTH into archive\\pc\\mod (without the .xl "
+            "the game crashes when the item is put on)."
             % (os.path.basename(final_xl), len(xl_new))
         )
     return final

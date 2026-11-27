@@ -477,6 +477,25 @@ def run(src, tgt):
         "moved 30 mm down: lowest height %.2f mm over the normal body, %.2f mm over the crushed one" % tuple(lowm),
     )
 
+    # 17. a strap fastened to a hard part (a backpack's buckle): the strap's vertices touching the hard part move with
+    #     it, not with the skin (the hard part is refit on its own and hardly moves: Zenitex backpack on EVE, the side
+    #     straps left the pack's buckles 7 mm in the air); the hold fades along the strap, which stays outside the body
+    (Q1,), _ = fit2.fit([A], [Fc], src, tgt)
+    end = A[:, 0] > np.percentile(A[:, 0], 97)
+    Da = (Q1[end] - A[end]) + Nc[end] * 0.008  # the hard part ended 8 mm further out than the strap's own fit
+    (Qh,), infh = fit2.fit([A], [Fc], src, tgt, anchor=(A[end], Da))
+    miss = np.linalg.norm(Qh[end] - (A[end] + Da), axis=1).max() * mm
+    free = np.linalg.norm(Q1[end] - (A[end] + Da), axis=1).min() * mm
+    far = np.linalg.norm(A - A[end].mean(0), axis=1) > 0.15
+    drift = np.percentile(np.linalg.norm(Qh[far] - Q1[far], axis=1), 95) * mm
+    insh = int((fit2.height(Qh, tgt)[0] < 0).sum())
+    add(
+        "a strap stays on the hard part it is fastened to",
+        infh.get("attached", 0) >= 0.9 * end.sum() and miss < 1.0 and free > 7.0 and drift < 1.0 and insh == 0,
+        "held %d of %d vertices, off the hard part %.2f mm (without the hold %.1f mm), 15 cm away moved %.2f mm (95 %%), "
+        "inside %d" % (infh.get("attached", 0), int(end.sum()), miss, free, drift, insh),
+    )
+
     # 8. fit report
     r = fit2.report([A, B], [Qa, Qb], [Fc, Fc], info["h0"], [tgt])
     add(
