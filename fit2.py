@@ -202,6 +202,15 @@ def corr(src, tgt):
         if not ok.all():
             w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))
         D = np.where(ok[:, None], w[:, None] * (Tuv - Ps), 0) + (1 - w)[:, None] * Dnn
+        if R.body_opt(tgt, "weld_seams") or R.body_opt(src, "weld_seams"):
+            # bodies.json 'weld_seams' (Solo Ultimate): its UV seams are cut a little off the game's, so the two copies
+            # of a seam vertex map 2 - 6 mm apart; one place for both (their mean)
+            _, wi = np.unique(np.round(Ps / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+            wi = wi.ravel()
+            Dw, cnt = np.zeros((wi.max() + 1, 3)), np.zeros(wi.max() + 1)
+            np.add.at(Dw, wi, D)
+            np.add.at(cnt, wi, 1)
+            D = (Dw / cnt[:, None])[wi]
         R._CORR[ck] = dict(T=Ps + D, ok=ok, w=w, D=D, Dnn=Dnn, tree=stree, miss=miss)
     return R._CORR[ck]
 
