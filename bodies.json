@@ -3,6 +3,7 @@
   "_help_body_words": "body_words = name endings (regular expressions) that mean a mesh is made for another body or chest size than the ones above: other body mods' ArchiveXL {body} names and chest sizes. With every body's key and 'xl' name they make refit.BODY_SUFFIX: such a mesh is never refit as clothing.",
   "_help_parts": "parts = file-name patterns of another mod's .archive that adds this body's arms (Solo: the separate Solo Arms mod). Read from the same download / folder as the body archive, or from the installed mods; body meshes neither has come from the game.",
   "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
+  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log).",
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
   "meshes": [
     "base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full.mesh",
@@ -113,6 +114,34 @@
       "match": "nearest",
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/15869",
       "hints": ["solo_og", "solo og", "solo 2.0"]
+    },
+    "elegy": {
+      "name": "ELEGY (iwbltatt)",
+      "archives": ["*ELEGY_basemod*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/19821",
+      "hints": ["elegy"],
+      "match": "fill",
+      "weights_differ": true,
+      "shapes": {
+        "elegy_pushup": "base\\iwbltatt\\elegy\\elegy_pushup.mesh",
+        "elegy_natural": "base\\iwbltatt\\elegy\\elegy_natural.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "known_limits": ["body correspondence by UV", "height kept, stacked layers in order", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid"]
+    },
+    "ishtar": {
+      "name": "VTK Ishtar",
+      "archives": ["*ishtar_body_vtk*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/24846",
+      "hints": ["ishtar"],
+      "tear_skin": true,
+      "weights_differ": true,
+      "shapes": {
+        "ishtar_boob_lifted": "base\\vtk\\t0_000_pwa_ishtar__lifted.mesh",
+        "ishtar_boob_sag": "base\\vtk\\t0_000_pwa_ishtar__sag.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "known_limits": ["height kept, stacked layers in order", "garment slides to even out its stretch", "adjust room at the chest (-2 mm)", "adjust room at the chest (+2 mm)", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "every vertex above every shown shape", "a soft garment on one bone is not rigid", "fit report"]
     }
   }
 }
