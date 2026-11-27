@@ -3203,8 +3203,9 @@ def main(a):
         - {"vanilla"}
     )
     for t in tags:
+        v = "vanilla_male" if core.male_body(t) else "vanilla"  # a male V body is checked against the male vanilla body
         try:
-            _, cages = core.setup(game, "vanilla", t, log, body_files=barch)
+            _, cages = core.setup(game, v, t, log, body_files=barch)
             log(
                 "body shape %s OK: %s"
                 % (t, ", ".join(os.path.basename(c) for c in cages[t].split(";")))
@@ -3216,8 +3217,8 @@ def main(a):
         if core.bodies()["bodies"][t].get("parts"):  # arms from another mod (Solo Arms), never the game's
             same = [
                 os.path.basename(c)
-                for c, v in zip(cages[t].split(";"), cages["vanilla"].split(";"))
-                if os.path.basename(c).startswith("a0_") and open(c, "rb").read() == open(v, "rb").read()
+                for c, w in zip(cages[t].split(";"), cages[v].split(";"))
+                if os.path.basename(c).startswith("a0_") and open(c, "rb").read() == open(w, "rb").read()
             ]
             log("%s body %s: arms from its arms mod, not the game's%s" % ("FAIL" if same else "OK  ", t, (": " + ", ".join(same)) if same else ""))
             if same:
@@ -3225,19 +3226,20 @@ def main(a):
         # fit 2.0: one measurable check per fix, on garments made from the body shapes themselves
         import fitcheck
 
-        for name, ok, txt in fitcheck.run(cages["vanilla"], cages[t]):
+        for name, ok, txt in fitcheck.run(cages[v], cages[t], female=v == "vanilla"):
             log(
-                "%s fit vanilla -> %s, %s: %s"
-                % ("OK  " if ok else "FAIL", t, name, txt)
+                "%s fit %s -> %s, %s: %s"
+                % ("OK  " if ok else "FAIL", v, t, name, txt)
             )
             if not ok and name in core.bodies()["bodies"][t].get("known_limits", []):
                 log("     (a known limit of %s: bodies.json 'known_limits')" % t)
             elif not ok:
                 fails.append("fit %s: %s" % (t, name))
 
-    if tags:  # an outfit patched by its .xl, all the way through refit_mod and the final check
+    ftags = [t for t in tags if not core.male_body(t)]
+    if ftags:  # an outfit patched by its .xl, all the way through refit_mod and the final check (female V bodies)
         try:
-            xl_case(core, rdar, wk, game, tags, barch, out, log, fails)
+            xl_case(core, rdar, wk, game, ftags, barch, out, log, fails)
         except Exception:
             log("FAIL: .xl patch case crashed:\n" + traceback.format_exc())
             fails.append("xl case")

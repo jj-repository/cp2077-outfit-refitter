@@ -187,6 +187,7 @@
     },
     "gymfiend": {
       "name": "Gymfiend (male, VTK)",
+      "weld_seams": true,
       "sex": "m",
       "archives": ["*Gymfiend*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/6423",

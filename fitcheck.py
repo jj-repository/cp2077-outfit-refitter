@@ -11,7 +11,8 @@ def _part(spec, sub):
     """(positions, normals, triangles) of submesh `sub` of the full-body mesh of body spec."""
     P, N, F, _ = R.surface(spec)
     _, part, keys = R.surface_uv(spec)
-    k = keys.index(("t0_000_pwa_base__full", sub))
+    full = next(n for n, _ in keys if n in ("t0_000_pwa_base__full", "t0_000_pma_base__full"))  # female / male V
+    k = keys.index((full, sub))
     f = F[part[F[:, 0]] == k]
     ids, inv = np.unique(f, return_inverse=True)
     return P[ids], N[ids], inv.reshape(-1, 3)
@@ -52,7 +53,8 @@ def body_room(src, tgt):
     return max(1.0, chest_area(tgt) / chest_area(src) / AREA_CAP)
 
 
-def run(src, tgt):
+def run(src, tgt, female=True):
+    """female=False: a male V body: no chest-room, pasties, cleavage and lower-breast checks (bodies.json "sex": "m")."""
     out = []
     add = lambda name, ok, txt: out.append((name, bool(ok), txt))
     mm = 1000.0
@@ -132,69 +134,70 @@ def run(src, tgt):
         "triangles stretched unevenly (one edge 1.3x more than another): %.1f %% locked to the skin, %.1f %% after sliding" % (u0, u1),
     )
 
-    # 2c. 'Adjust room at the chest' -2 / +2 / +6 mm on the two skins (3.0 and 3.7 mm): the chest zone changes by
-    #     that much, nothing moves outside it, the layers keep their order, no triangles turn over, nothing inside
-    za = fit2.chest_zone(fit2.height(Qa, tgt)[1], tgt)
-    full, out0 = za > 0.999, za == 0
-    f0 = _flips(A, Qa, Fc)
-    for val in (-2.0, 2.0, 6.0):
-        (Xa, Xb), _ = fit2.fit([A, B], [Fc, Fc], src, tgt, extra=val / mm)
-        hx = fit2.height(Xa, tgt)[0]
-        rise = (hx - fit2.height(Qa, tgt)[0])[full] * mm
-        outside = np.linalg.norm(Xa - Qa, axis=1)[out0].max() * mm if out0.any() else 0.0
-        order2 = int((fit2.height(Xb, tgt)[0] < hx).sum())
-        f1 = _flips(A, Xa, Fc)
+    if female:
+        # 2c. 'Adjust room at the chest' -2 / +2 / +6 mm on the two skins (3.0 and 3.7 mm): the chest zone changes by
+        #     that much, nothing moves outside it, the layers keep their order, no triangles turn over, nothing inside
+        za = fit2.chest_zone(fit2.height(Qa, tgt)[1], tgt)
+        full, out0 = za > 0.999, za == 0
+        f0 = _flips(A, Qa, Fc)
+        for val in (-2.0, 2.0, 6.0):
+            (Xa, Xb), _ = fit2.fit([A, B], [Fc, Fc], src, tgt, extra=val / mm)
+            hx = fit2.height(Xa, tgt)[0]
+            rise = (hx - fit2.height(Qa, tgt)[0])[full] * mm
+            outside = np.linalg.norm(Xa - Qa, axis=1)[out0].max() * mm if out0.any() else 0.0
+            order2 = int((fit2.height(Xb, tgt)[0] < hx).sum())
+            f1 = _flips(A, Xa, Fc)
+            add(
+                "adjust room at the chest (%+.0f mm)" % val,
+                full.sum() > 20
+                and abs(np.median(rise) - val) < 0.3
+                and outside < 0.01
+                and order2 <= order + 0.01 * len(A)  # up to 1 %: a skin pressed into a tight cleavage folds there when
+                and f1 <= f0 + 0.01 * len(Fc)  # it is lifted 6 mm (Angel: 0.6 %)
+                and (hx < 0).sum() == 0,
+                "chest zone changes by %+.2f mm median (%d vertices; lowest height there %.2f mm), largest move outside the "
+                "zone %.4f mm, lower layer above upper at %d vertices (without: %d), triangles turned %d (without: %d)"
+                % (np.median(rise), full.sum(), hx[full].min() * mm, outside, order2, order, f1, f0),
+            )
+        # ... and tighter never means inside: a second skin at 1 mm with -2 mm stops at the hard minimum
+        (Xs,), _ = fit2.fit([Pc + Nc * 0.001], [Fc], src, tgt, extra=-0.002)
+        hs2 = fit2.height(Xs, tgt)[0] * mm
         add(
-            "adjust room at the chest (%+.0f mm)" % val,
-            full.sum() > 20
-            and abs(np.median(rise) - val) < 0.3
-            and outside < 0.01
-            and order2 <= order + 0.01 * len(A)  # up to 1 %: a skin pressed into a tight cleavage folds there when
-            and f1 <= f0 + 0.01 * len(Fc)  # it is lifted 6 mm (Angel: 0.6 %)
-            and (hx < 0).sum() == 0,
-            "chest zone changes by %+.2f mm median (%d vertices; lowest height there %.2f mm), largest move outside the "
-            "zone %.4f mm, lower layer above upper at %d vertices (without: %d), triangles turned %d (without: %d)"
-            % (np.median(rise), full.sum(), hx[full].min() * mm, outside, order2, order, f1, f0),
+            "tighter stops at the hard minimum",
+            hs2[full].min() > 0.15 and (hs2 < 0).sum() == 0 and np.median(hs2[full]) < 0.5,
+            "second skin at 1 mm with -2 mm: heights in the chest zone min %.2f / median %.2f mm, inside %d"
+            % (hs2[full].min(), np.median(hs2[full]), (hs2 < 0).sum()),
         )
-    # ... and tighter never means inside: a second skin at 1 mm with -2 mm stops at the hard minimum
-    (Xs,), _ = fit2.fit([Pc + Nc * 0.001], [Fc], src, tgt, extra=-0.002)
-    hs2 = fit2.height(Xs, tgt)[0] * mm
-    add(
-        "tighter stops at the hard minimum",
-        hs2[full].min() > 0.15 and (hs2 < 0).sum() == 0 and np.median(hs2[full]) < 0.5,
-        "second skin at 1 mm with -2 mm: heights in the chest zone min %.2f / median %.2f mm, inside %d"
-        % (hs2[full].min(), np.median(hs2[full]), (hs2 < 0).sum()),
-    )
 
-    # 2d. 'Move pasties up / down': two small round patches 1 mm over the breast tips slide 10 mm up / down along
-    #     the skin at their own height; a whole chest skin (a top) is left exactly as it is
-    tips_s = R.breast_tips(src)
-    near = np.linalg.norm(Pc[:, None] - tips_s[None], axis=2).min(1) < 0.025
-    fk = Fc[near[Fc].all(1)]
-    ids, inv2 = np.unique(fk, return_inverse=True)
-    Pp, Fp = Pc[ids] + Nc[ids] * 0.001, inv2.reshape(-1, 3)
-    (Q0,), _ = fit2.fit([Pp], [Fp], src, tgt)
-    hq0 = fit2.height(Q0, tgt)[0]
-    okp, txt = len(Pp) > 6, []
-    for val in (10.0, -10.0):
-        (Q1,), inf1 = fit2.fit([Pp], [Fp], src, tgt, shift=val / mm)
-        hq1 = fit2.height(Q1, tgt)[0]
-        for side in (Q0[:, 0] > 0, Q0[:, 0] < 0):
-            if not side.any():
-                continue
-            mv = Q1[side].mean(0) - Q0[side].mean(0)
-            dh = np.abs(hq1 - hq0)[side].max() * mm
-            good = abs(np.linalg.norm(mv) * mm - 10.0) < 1.0 and mv[1] * val > 0 and dh < 0.2 and (hq1[side] < 0).sum() == 0
-            okp = okp and good and inf1["shifted"]
-            txt.append("%+.0f mm: centre moved %.1f mm (up %+.1f), height change max %.2f mm, inside %d" % (val, np.linalg.norm(mv) * mm, mv[1] * mm, dh, (hq1[side] < 0).sum()))
-    (Qt,), inft = fit2.fit([A], [Fc], src, tgt, shift=0.010)
-    (Qr,), _ = fit2.fit([A], [Fc], src, tgt)
-    top = float(np.abs(Qt - Qr).max() * mm)
-    add(
-        "move pasties up / down",
-        okp and top == 0.0 and not inft["shifted"],
-        "; ".join(txt[:2] + txt[-1:]) + "; a whole chest skin with the option on: changed by %.4f mm" % top,
-    )
+        # 2d. 'Move pasties up / down': two small round patches 1 mm over the breast tips slide 10 mm up / down along
+        #     the skin at their own height; a whole chest skin (a top) is left exactly as it is
+        tips_s = R.breast_tips(src)
+        near = np.linalg.norm(Pc[:, None] - tips_s[None], axis=2).min(1) < 0.025
+        fk = Fc[near[Fc].all(1)]
+        ids, inv2 = np.unique(fk, return_inverse=True)
+        Pp, Fp = Pc[ids] + Nc[ids] * 0.001, inv2.reshape(-1, 3)
+        (Q0,), _ = fit2.fit([Pp], [Fp], src, tgt)
+        hq0 = fit2.height(Q0, tgt)[0]
+        okp, txt = len(Pp) > 6, []
+        for val in (10.0, -10.0):
+            (Q1,), inf1 = fit2.fit([Pp], [Fp], src, tgt, shift=val / mm)
+            hq1 = fit2.height(Q1, tgt)[0]
+            for side in (Q0[:, 0] > 0, Q0[:, 0] < 0):
+                if not side.any():
+                    continue
+                mv = Q1[side].mean(0) - Q0[side].mean(0)
+                dh = np.abs(hq1 - hq0)[side].max() * mm
+                good = abs(np.linalg.norm(mv) * mm - 10.0) < 1.0 and mv[1] * val > 0 and dh < 0.2 and (hq1[side] < 0).sum() == 0
+                okp = okp and good and inf1["shifted"]
+                txt.append("%+.0f mm: centre moved %.1f mm (up %+.1f), height change max %.2f mm, inside %d" % (val, np.linalg.norm(mv) * mm, mv[1] * mm, dh, (hq1[side] < 0).sum()))
+        (Qt,), inft = fit2.fit([A], [Fc], src, tgt, shift=0.010)
+        (Qr,), _ = fit2.fit([A], [Fc], src, tgt)
+        top = float(np.abs(Qt - Qr).max() * mm)
+        add(
+            "move pasties up / down",
+            okp and top == 0.0 and not inft["shifted"],
+            "; ".join(txt[:2] + txt[-1:]) + "; a whole chest skin with the option on: changed by %.4f mm" % top,
+        )
 
     # 3. the body as shown: a skin 4 mm INSIDE the body as authored. Shown by the game (the body was crushed under
     #    it) -> it must come out above the target skin; hidden -> it stays inside
@@ -377,61 +380,62 @@ def run(src, tgt):
     swapped = int((side & (np.sign(Tm[:, 0]) != np.sign(P[:, 0])) & (np.abs(Tm[:, 0]) > 0.03)).sum())
     add("correspondence keeps left and right", swapped == 0, "body vertices sent to the other side: %d of %d" % (swapped, int(side.sum())))
 
-    # 10. a garment bridging the cleavage: a band from breast to breast, 4 mm over the breasts and straight across the
-    #     gap. Its carried points cross between the breasts; the valley rule, the mesh-aware solve and the unfold pass
-    #     keep it from folding.
-    front = (P[:, 1] > 1.15) & (P[:, 1] < 1.5) & (P[:, 2] < 0) & (np.abs(P[:, 0]) < 0.18)
-    tree = cKDTree(P[front][:, :2])
-    tx = float(np.abs(tips_s[:, 0]).mean())
-    ty = float(tips_s[:, 1].mean())
+    if female:
+        # 10. a garment bridging the cleavage: a band from breast to breast, 4 mm over the breasts and straight across the
+        #     gap. Its carried points cross between the breasts; the valley rule, the mesh-aware solve and the unfold pass
+        #     keep it from folding.
+        front = (P[:, 1] > 1.15) & (P[:, 1] < 1.5) & (P[:, 2] < 0) & (np.abs(P[:, 0]) < 0.18)
+        tree = cKDTree(P[front][:, :2])
+        tx = float(np.abs(tips_s[:, 0]).mean())
+        ty = float(tips_s[:, 1].mean())
 
-    def band(gap, half, ruffle=0.0, nx=49, down=0.0):
-        """A band from breast to breast: `gap` m over the breasts, straight across between them, `half` m up and
-        `half + down` m down from the tips, with ruffles `ruffle` m high."""
-        xs = np.linspace(-tx - 0.03, tx + 0.03, nx)
-        ys = np.linspace(ty - half - down, ty + half, int(round((2 * half + down) / 0.0045)) + 1)
-        zs = np.array([[P[front][tree.query([x, y])[1], 2] for x in xs] for y in ys])
-        for r in range(len(ys)):  # across the gap: the straight line between the two breasts' most forward points
-            il, ir = np.argmin(zs[r, : nx // 2]), nx // 2 + np.argmin(zs[r, nx // 2 :])
-            zs[r, il : ir + 1] = np.linspace(zs[r, il], zs[r, ir], ir - il + 1)
-        B_ = np.array(
-            [[x, y, zs[r, c] - gap - ruffle * 0.5 * (1 + np.sin(x * 520) * np.sin(y * 520))] for r, y in enumerate(ys) for c, x in enumerate(xs)]
+        def band(gap, half, ruffle=0.0, nx=49, down=0.0):
+            """A band from breast to breast: `gap` m over the breasts, straight across between them, `half` m up and
+            `half + down` m down from the tips, with ruffles `ruffle` m high."""
+            xs = np.linspace(-tx - 0.03, tx + 0.03, nx)
+            ys = np.linspace(ty - half - down, ty + half, int(round((2 * half + down) / 0.0045)) + 1)
+            zs = np.array([[P[front][tree.query([x, y])[1], 2] for x in xs] for y in ys])
+            for r in range(len(ys)):  # across the gap: the straight line between the two breasts' most forward points
+                il, ir = np.argmin(zs[r, : nx // 2]), nx // 2 + np.argmin(zs[r, nx // 2 :])
+                zs[r, il : ir + 1] = np.linspace(zs[r, il], zs[r, ir], ir - il + 1)
+            B_ = np.array(
+                [[x, y, zs[r, c] - gap - ruffle * 0.5 * (1 + np.sin(x * 520) * np.sin(y * 520))] for r, y in enumerate(ys) for c, x in enumerate(xs)]
+            )
+            F_ = np.array(
+                [t for r in range(len(ys) - 1) for c in range(nx - 1) for t in ((r * nx + c, r * nx + c + 1, (r + 1) * nx + c), (r * nx + c + 1, (r + 1) * nx + c + 1, (r + 1) * nx + c))]
+            )
+            return B_, F_
+
+        Bd, Fb = band(0.004, 0.035)
+        (Qbd,), _ = fit2.fit([Bd], [Fb], src, tgt)
+        fb, sb = _flips(Bd, Qbd, Fb), _stretch(Bd, Qbd, Fb)
+        add(
+            "band across the cleavage does not fold",
+            fb == 0 and sb < 2.5 * room,
+            "triangles turned %d of %d, worst edge stretch %.2fx, lowest height %.2f mm"
+            % (fb, len(Fb), sb, fit2.height(Qbd, tgt)[0].min() * mm),
         )
-        F_ = np.array(
-            [t for r in range(len(ys) - 1) for c in range(nx - 1) for t in ((r * nx + c, r * nx + c + 1, (r + 1) * nx + c), (r * nx + c + 1, (r + 1) * nx + c + 1, (r + 1) * nx + c))]
+
+        # 10b. the same band wider and with ruffles 4 mm high: carried point by point (no solve on the mesh) its
+        #      ruffles fold
+        Br, Fr = band(0.002, 0.06, 0.004)
+        (Qbr,), _ = fit2.fit([Br], [Fr], src, tgt)
+        fr = _flips(Br, Qbr, Fr)
+        add(
+            "ruffled band across the cleavage (mesh-aware solve)",
+            fr <= 6,
+            "triangles turned %d of %d, worst edge stretch %.2fx" % (fr, len(Fr), _stretch(Br, Qbr, Fr)),
         )
-        return B_, F_
-
-    Bd, Fb = band(0.004, 0.035)
-    (Qbd,), _ = fit2.fit([Bd], [Fb], src, tgt)
-    fb, sb = _flips(Bd, Qbd, Fb), _stretch(Bd, Qbd, Fb)
-    add(
-        "band across the cleavage does not fold",
-        fb == 0 and sb < 2.5 * room,
-        "triangles turned %d of %d, worst edge stretch %.2fx, lowest height %.2f mm"
-        % (fb, len(Fb), sb, fit2.height(Qbd, tgt)[0].min() * mm),
-    )
-
-    # 10b. the same band wider and with ruffles 4 mm high: carried point by point (no solve on the mesh) its
-    #      ruffles fold
-    Br, Fr = band(0.002, 0.06, 0.004)
-    (Qbr,), _ = fit2.fit([Br], [Fr], src, tgt)
-    fr = _flips(Br, Qbr, Fr)
-    add(
-        "ruffled band across the cleavage (mesh-aware solve)",
-        fr <= 6,
-        "triangles turned %d of %d, worst edge stretch %.2fx" % (fr, len(Fr), _stretch(Br, Qbr, Fr)),
-    )
-    # 10c. a fine band that also reaches under the bust (the crease): the unfold pass and the valley rule keep the
-    #      turned triangles low
-    Bu, Fu = band(0.003, 0.035, 0.0, 97, 0.07)
-    (Qbu,), _ = fit2.fit([Bu], [Fu], src, tgt)
-    fu = _flips(Bu, Qbu, Fu)
-    add(
-        "fine band down to under the bust (unfold, valley rule)",
-        fu <= 0.013 * len(Fu),
-        "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(0.013 * len(Fu))),
-    )
+        # 10c. a fine band that also reaches under the bust (the crease): the unfold pass and the valley rule keep the
+        #      turned triangles low
+        Bu, Fu = band(0.003, 0.035, 0.0, 97, 0.07)
+        (Qbu,), _ = fit2.fit([Bu], [Fu], src, tgt)
+        fu = _flips(Bu, Qbu, Fu)
+        add(
+            "fine band down to under the bust (unfold, valley rule)",
+            fu <= 0.013 * len(Fu),
+            "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(0.013 * len(Fu))),
+        )
 
     # 11. gathered cloth in two layers: ruffles 2 cm wide and 3 mm high, a second layer 1 mm above the first
     ruf = 0.003 + 0.0015 * (1 + np.sin(Pc[:, 0] * 314) * np.sin(Pc[:, 1] * 314))
@@ -456,24 +460,25 @@ def run(src, tgt):
         % (lows[0].min(), lows[1].min()),
     )
 
-    # 13. a rigid part that must be lifted (a stiff block 0.5 mm over the lower breast, where the crushed chest is
-    #     higher): it is lifted as a whole, not vertex by vertex
-    low = R.skin_height((tips_s[0] + [0, -0.04, 0.0])[None], src)
-    qb, nb_ = low[1][0], low[2][0]
-    blk = np.array([[x, y, z] for x in (0, 0.012) for y in (0, 0.012) for z in (0, 0.004)])
-    ex, ey = np.cross(nb_, [0, 1.0, 0]), None
-    ex /= np.linalg.norm(ex)
-    ey = np.cross(nb_, ex)
-    Bk = qb + nb_ * 0.0005 + blk[:, [0]] * ex + blk[:, [1]] * ey + blk[:, [2]] * nb_
-    (Qk,), infk = fit2.fit([Bk], [Fq], src, tgt, shown=two, sig=[sig])
-    dk0 = np.linalg.norm(Bk[:, None] - Bk[None], axis=2)
-    dk1 = np.linalg.norm(Qk[:, None] - Qk[None], axis=2)
-    add(
-        "a rigid part is lifted as a whole",
-        infk["rigid"] == 1 and np.abs(dk1 - dk0).max() < 1e-5,
-        "%d rigid part, largest change of a distance inside it %.4f mm, lowest height over the crushed body %.2f mm"
-        % (infk["rigid"], np.abs(dk1 - dk0).max() * mm, fit2.height(Qk, crushed)[0].min() * mm),
-    )
+    if female:
+        # 13. a rigid part that must be lifted (a stiff block 0.5 mm over the lower breast, where the crushed chest is
+        #     higher): it is lifted as a whole, not vertex by vertex
+        low = R.skin_height((tips_s[0] + [0, -0.04, 0.0])[None], src)
+        qb, nb_ = low[1][0], low[2][0]
+        blk = np.array([[x, y, z] for x in (0, 0.012) for y in (0, 0.012) for z in (0, 0.004)])
+        ex, ey = np.cross(nb_, [0, 1.0, 0]), None
+        ex /= np.linalg.norm(ex)
+        ey = np.cross(nb_, ex)
+        Bk = qb + nb_ * 0.0005 + blk[:, [0]] * ex + blk[:, [1]] * ey + blk[:, [2]] * nb_
+        (Qk,), infk = fit2.fit([Bk], [Fq], src, tgt, shown=two, sig=[sig])
+        dk0 = np.linalg.norm(Bk[:, None] - Bk[None], axis=2)
+        dk1 = np.linalg.norm(Qk[:, None] - Qk[None], axis=2)
+        add(
+            "a rigid part is lifted as a whole",
+            infk["rigid"] == 1 and np.abs(dk1 - dk0).max() < 1e-5,
+            "%d rigid part, largest change of a distance inside it %.4f mm, lowest height over the crushed body %.2f mm"
+            % (infk["rigid"], np.abs(dk1 - dk0).max() * mm, fit2.height(Qk, crushed)[0].min() * mm),
+        )
 
     # 14. the squashed (GarmentSupport) shape comes out of the rest shape's fit: a skin at 3 mm that its author
     #     squashes by up to 2.5 mm. The squashed shape may not fold against the rest shape, may not end inside the
@@ -503,14 +508,15 @@ def run(src, tgt):
         % (info1["rigid"], (ho < 0).sum(), len(A), np.percentile(np.abs(ho - h0a), 95)),
     )
 
-    # 16. pasties moved 30 mm down with two shapes shown: above both at the new place
-    (Qm,), infm = fit2.fit([Pp], [Fp], src, tgt, shown=two, shift=-0.030)
-    lowm = [fit2.height(Qm, sh)[0].min() * mm for sh in two]
-    add(
-        "moved pasties clear every shown shape",
-        infm["shifted"] and min(lowm) > 0.15,
-        "moved 30 mm down: lowest height %.2f mm over the normal body, %.2f mm over the crushed one" % tuple(lowm),
-    )
+    if female:
+        # 16. pasties moved 30 mm down with two shapes shown: above both at the new place
+        (Qm,), infm = fit2.fit([Pp], [Fp], src, tgt, shown=two, shift=-0.030)
+        lowm = [fit2.height(Qm, sh)[0].min() * mm for sh in two]
+        add(
+            "moved pasties clear every shown shape",
+            infm["shifted"] and min(lowm) > 0.15,
+            "moved 30 mm down: lowest height %.2f mm over the normal body, %.2f mm over the crushed one" % tuple(lowm),
+        )
 
     # 8. fit report
     r = fit2.report([A, B], [Qa, Qb], [Fc, Fc], info["h0"], [tgt])
