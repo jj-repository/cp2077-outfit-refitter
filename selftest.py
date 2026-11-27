@@ -582,6 +582,29 @@ def check_body_words(refit):
     assert sorted(k for k, _ in skipped) == ["f\\top_ebb.mesh", "f\\x_shadow.mesh"], skipped
 
 
+def check_male_target(core, refit):
+    """A male V target (bodies.json sex m: Gymfiend) refits the outfit's male meshes and skips its female ones, with
+    ArchiveXL {gender} = m; a female target the other way round. Source and target must be the same V."""
+    m = ["a\\shirt_pwa.mesh", "a\\shirt_pma.mesh", "a\\hat.mesh", "b\\vest_w.mesh", "b\\vest_m.mesh",
+         "d\\pants_m_base_body.mesh", "d\\pants_w_base_body.mesh"]
+    fam = {"d\\pants_{gender}_{body}.mesh"}
+    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "gymfiend", g="m")
+    assert sorted(jobs) == [("a\\hat.mesh",) * 2, ("a\\shirt_pma.mesh",) * 2, ("b\\vest_m.mesh",) * 2,
+                            ("d\\pants_m_base_body.mesh", "d\\pants_m_gymfiend.mesh")], jobs
+    assert {k for k, w in skipped if w == "female mesh"} == {"a\\shirt_pwa.mesh", "b\\vest_w.mesh",
+                                                                     "d\\pants_w_base_body.mesh"}, skipped
+    jobs, _ = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "angel")
+    assert sorted(jobs) == [("a\\hat.mesh",) * 2, ("a\\shirt_pwa.mesh",) * 2, ("b\\vest_w.mesh",) * 2,
+                            ("d\\pants_w_base_body.mesh", "d\\pants_w_angel.mesh")], jobs
+    assert core.male_body("gymfiend") and core.male_body("vanilla_male") and not core.male_body("angel")
+    assert core.body_meshes("gymfiend") == core.bodies()["meshes_male"]
+    try:
+        core.setup("", "vanilla", "gymfiend", lambda s: None)
+        raise AssertionError("a female source with a male target was accepted")
+    except core.ToolError:
+        pass
+
+
 def check_unread_warning(core, refit):
     """An .ent / .app WolvenKit can't read (22 archives in the input audit): its {body} families are unknown, so the
     result is a warning that names the file and the meshes refit as fixed files, not a silent 'ok'."""
@@ -3052,6 +3075,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL meshes named for other body mods / silent skips: %s" % (e,))
         fails.append("body words")
+    try:
+        check_male_target(core, __import__("refit"))
+        log("male V target (Gymfiend): male meshes refit, female ones skipped, {gender} = m OK")
+    except AssertionError as e:
+        log("FAIL male V target: %s" % (e,))
+        fails.append("male target")
     try:
         check_unread_warning(core, __import__("refit"))
         log("unreadable .ent / .app: warning in the result OK")

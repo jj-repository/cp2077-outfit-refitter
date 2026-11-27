@@ -556,7 +556,7 @@ def ensure_oodle(game):
 # ---------------- body shapes ("cages") ----------------
 
 
-def is_male(tag):
+def male_body(tag):
     """Is body tag a male V body (bodies.json "sex": "m")?"""
     return bodies()["bodies"][tag].get("sex") == "m"
 
@@ -564,7 +564,7 @@ def is_male(tag):
 def body_meshes(tag):
     """The game's body meshes of body tag's sex (bodies.json 'meshes' for female V, 'meshes_male' for male V): full body
     first, then the arms."""
-    return bodies()["meshes_male" if is_male(tag) else "meshes"]
+    return bodies()["meshes_male" if male_body(tag) else "meshes"]
 
 
 def find_body_archive(game, tag):
@@ -709,7 +709,7 @@ def ensure_nipples(d, game, wk, key=None):
     """The base game's nipple mesh as a glb in the 'nipples' folder of cage folder d (bodies.json 'nipples',
     'nipples_male' for a male body key), read once from the game's own archives. Without it (not found, WolvenKit
     fails) the fit goes on without that surface."""
-    m = bodies().get("nipples_male" if key and is_male(key) else "nipples")
+    m = bodies().get("nipples_male" if key and male_body(key) else "nipples")
     od = os.path.join(d, "nipples")
     if not m or glob.glob(os.path.join(od, "*.glb")):
         return
@@ -1541,7 +1541,7 @@ def setup(
             "'Outfit made for' and 'Your body mod' are both %s, so there is nothing to refit. Set 'Outfit made for' "
             "to the body the outfit was made for." % body_name(src)
         )
-    if is_male(src) != is_male(tgt):
+    if male_body(src) != male_body(tgt):
         raise ToolError(
             "'Outfit made for' is %s and 'Your body mod' is %s: one is a female, the other a male V body. Pick two bodies "
             "of the same V." % (body_name(src), body_name(tgt))
