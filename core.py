@@ -728,7 +728,7 @@ def ensure_cages(key, sources, game, wk, log):
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
         ):
             ensure_nipples(d, game, wk)
-            return ";".join(glbs)
+            return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except (OSError, ValueError):
         pass
     log(
@@ -742,8 +742,9 @@ def ensure_cages(key, sources, game, wk, log):
     tmp = tempfile.mkdtemp(prefix="cage_", dir=_work_root())
     try:
         meshes = bodies()["meshes"]
+        extra = bodies()["bodies"][key].get("extra_meshes", [])
         rx = (
-            "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values())) + ")$"
+            "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values()) + extra) + ")$"
         )
         ub = os.path.join(tmp, "x")
         parts = list(sources[1:])  # installed archives of the body's 'parts' (body_source)
@@ -796,8 +797,12 @@ def ensure_cages(key, sources, game, wk, log):
                 " ".join(got)
             )
         open(os.path.join(d, "source.txt"), "w", encoding="utf-8").write(stamp)
+        for m in extra:  # more of the skin the game shows (Songbird's upper back); an older version may lack it
+            if os.path.isfile(os.path.join(ub, m)):
+                os.makedirs(os.path.join(d, "extra"), exist_ok=True)
+                run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
         ensure_nipples(d, game, wk)
-        return ";".join(glbs)
+        return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except Exception:
         shutil.rmtree(d, ignore_errors=True)
         raise
