@@ -11,6 +11,13 @@
     "base\\characters\\common\\player_base_bodies\\player_female_average\\arms_hq\\a0_000_pwa_base_hq__l.mesh",
     "base\\characters\\common\\player_base_bodies\\player_female_average\\arms_hq\\a0_000_pwa_base_hq__r.mesh"
   ],
+  "meshes_male": [
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\t0_000_pma_base__full.mesh",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\arms_hq\\a0_000_pma_base_hq__l.mesh",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\arms_hq\\a0_000_pma_base_hq__r.mesh"
+  ],
+  "nipples_male": "base\\characters\\common\\player_base_bodies\\player_man_average\\genitals\\i0_000_pma_base__nipple.mesh",
+  "_help_sex": "sex: \"m\" = a male V body: its shape is read from 'meshes_male' / 'nipples_male' instead of 'meshes' / 'nipples'; source and target must be the same V.",
   "nipples": "base\\characters\\common\\player_base_bodies\\player_female_average\\genitals\\i0_000_pwa_base__nipple.mesh",
   "bodies": {
     "vanilla": {
@@ -170,6 +177,20 @@
       "hints": ["solo ultimate", "solo_ultimate"],
       "weld_seams": true,
       "known_limits": ["correspondence keeps the bone weights (chest)", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers"]
+    },
+    "vanilla_male": {
+      "name": "Vanilla male (normal body)",
+      "xl": "base_body",
+      "game": true,
+      "sex": "m",
+      "hints": ["vanilla male"]
+    },
+    "gymfiend": {
+      "name": "Gymfiend (male, VTK)",
+      "sex": "m",
+      "archives": ["*Gymfiend*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/6423",
+      "hints": ["gymfiend"]
     }
   }
 }

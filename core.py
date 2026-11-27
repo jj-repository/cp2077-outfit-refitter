@@ -556,10 +556,21 @@ def ensure_oodle(game):
 # ---------------- body shapes ("cages") ----------------
 
 
+def is_male(tag):
+    """Is body tag a male V body (bodies.json "sex": "m")?"""
+    return bodies()["bodies"][tag].get("sex") == "m"
+
+
+def body_meshes(tag):
+    """The game's body meshes of body tag's sex (bodies.json 'meshes' for female V, 'meshes_male' for male V): full body
+    first, then the arms."""
+    return bodies()["meshes_male" if is_male(tag) else "meshes"]
+
+
 def find_body_archive(game, tag):
-    """The installed body mod's .archive that replaces the vanilla female body meshes."""
+    """The installed body mod's .archive that replaces the vanilla body meshes of its sex."""
     cfg = bodies()
-    want = rdar.fnv(cfg["meshes"][0])
+    want = rdar.fnv(body_meshes(tag)[0])
     md = mod_dir(game)
     hits = []
     for f in sorted(os.listdir(md)) if os.path.isdir(md) else []:
@@ -585,7 +596,7 @@ def is_part(path, tag):
     if not any(fnmatch.fnmatch(os.path.basename(path).lower(), q.lower()) for q in pats):
         return False
     try:
-        return bool({rdar.fnv(m) for m in bodies()["meshes"][1:]} & set(rdar.Rdar(path).hashes()))
+        return bool({rdar.fnv(m) for m in body_meshes(tag)[1:]} & set(rdar.Rdar(path).hashes()))
     except Exception:  # a broken archive is not a part
         return False
 
@@ -598,10 +609,11 @@ def find_parts(game, tag):
     return [os.path.join(md, f) for f in sorted(os.listdir(md)) if is_part(os.path.join(md, f), tag)]
 
 
-def check_body_archive(path):
+def check_body_archive(path, tag=None):
     cfg = bodies()
     hs = rdar.Rdar(path).hashes()
-    if rdar.fnv(cfg["meshes"][0]) not in hs:  # the full body; arms it keeps come from the game (ensure_cages)
+    full = body_meshes(tag)[0] if tag else cfg["meshes"][0]
+    if rdar.fnv(full) not in hs:  # the full body; arms it keeps come from the game (ensure_cages)
         raise ToolError(
             "%s does not contain the body meshes this tool needs. Pick the body mod's main .archive."
             % os.path.basename(path)
@@ -628,7 +640,7 @@ def check_body_file(path, tag):
                 "the body mod's .archive instead."
             )
     elif low.endswith(".archive"):
-        check_body_archive(path)
+        check_body_archive(path, tag)
     else:
         raise ToolError(
             "%s is not a zip, 7z, rar or .archive." % os.path.basename(path)
@@ -641,7 +653,7 @@ def body_archive_in(path, dest, tag):
     if not os.path.isdir(path) and path.lower().endswith(".archive"):
         return path
     root = unpack(path, dest, "*.archive")
-    want = {rdar.fnv(bodies()["meshes"][0])}
+    want = {rdar.fnv(body_meshes(tag)[0])}
     found = []
     for a in sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True)):
         try:
@@ -693,11 +705,11 @@ def cage_dir(tag):
     return os.path.join(DATA, "cages", "van" if tag == "vanilla" else tag)
 
 
-def ensure_nipples(d, game, wk):
-    """The base game's nipple mesh as a glb in the 'nipples' folder of cage folder d (bodies.json 'nipples'), read
-    once from the game's own archives. Without it (not found, WolvenKit fails) the fit goes on without that
-    surface."""
-    m = bodies().get("nipples")
+def ensure_nipples(d, game, wk, key=None):
+    """The base game's nipple mesh as a glb in the 'nipples' folder of cage folder d (bodies.json 'nipples',
+    'nipples_male' for a male body key), read once from the game's own archives. Without it (not found, WolvenKit
+    fails) the fit goes on without that surface."""
+    m = bodies().get("nipples_male" if key and is_male(key) else "nipples")
     od = os.path.join(d, "nipples")
     if not m or glob.glob(os.path.join(od, "*.glb")):
         return
@@ -727,7 +739,7 @@ def ensure_cages(key, sources, game, wk, log):
             and open(os.path.join(d, "source.txt"), encoding="utf-8").read() == stamp
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
         ):
-            ensure_nipples(d, game, wk)
+            ensure_nipples(d, game, wk, key)
             return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except (OSError, ValueError):
         pass
@@ -741,7 +753,7 @@ def ensure_cages(key, sources, game, wk, log):
     refit.forget_bodies()  # the same file names get the new shape: drop what was cached from the old one
     tmp = tempfile.mkdtemp(prefix="cage_", dir=_work_root())
     try:
-        meshes = bodies()["meshes"]
+        meshes = body_meshes(key)
         extra = bodies()["bodies"][key].get("extra_meshes", [])
         rx = (
             "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values()) + extra) + ")$"
@@ -751,7 +763,7 @@ def ensure_cages(key, sources, game, wk, log):
         for s in sources[:1]:
             if not bodies()["bodies"][key].get("game"):
                 s = body_archive_in(s, os.path.join(tmp, "dl"), key)
-                check_body_archive(s)
+                check_body_archive(s, key)
                 beside = sorted(glob.glob(os.path.join(os.path.dirname(s), "*.archive")))
                 parts = [a for a in beside if a != s and is_part(a, key)] + [a for a in parts if a not in beside]
             run([wk, "unbundle", s, "-o", ub, "-r", rx], game)
@@ -801,7 +813,7 @@ def ensure_cages(key, sources, game, wk, log):
             if os.path.isfile(os.path.join(ub, m)):
                 os.makedirs(os.path.join(d, "extra"), exist_ok=True)
                 run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
-        ensure_nipples(d, game, wk)
+        ensure_nipples(d, game, wk, key)
         return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except Exception:
         shutil.rmtree(d, ignore_errors=True)
@@ -1529,6 +1541,11 @@ def setup(
             "'Outfit made for' and 'Your body mod' are both %s, so there is nothing to refit. Set 'Outfit made for' "
             "to the body the outfit was made for." % body_name(src)
         )
+    if is_male(src) != is_male(tgt):
+        raise ToolError(
+            "'Outfit made for' is %s and 'Your body mod' is %s: one is a female, the other a male V body. Pick two bodies "
+            "of the same V." % (body_name(src), body_name(tgt))
+        )
     ensure_oodle(game)
     wk = ensure_wolvenkit(log, progress, wk_existing)
     found = {t: body_source(game, t, body_files) for t in (src, tgt)}
@@ -1557,7 +1574,7 @@ def setup(
     cages = {}
     for t in (src, tgt):
         if found[t][0].lower().endswith(".archive"):
-            check_body_archive(found[t][0])
+            check_body_archive(found[t][0], t)
         cages[t] = ensure_cages(t, found[t], game, wk, log)
     return wk, cages
 
