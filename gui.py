@@ -311,7 +311,8 @@ class App:
         o5 = ttk.Frame(root)
         o5.pack(fill="x", **pad)
         self.room_on = tk.BooleanVar(value=bool(self.s.get("chest_room_on", False)))
-        ttk.Checkbutton(o5, text="Adjust room at the chest", variable=self.room_on).pack(side="left")
+        self.room_tick = ttk.Checkbutton(o5, text="Adjust room at the chest", variable=self.room_on)
+        self.room_tick.pack(side="left")
         self.room = tk.StringVar(value="%+.1f" % core.chest_room_value(True, self.s.get("chest_room", 0.0)))
         self.room_box = ttk.Combobox(
             o5, textvariable=self.room, values=["-2.0", "-1.5", "-1.0", "-0.5", "+0.0", "+0.5", "+1.0", "+1.5", "+2.0", "+2.5", "+3.0", "+3.5", "+4.0", "+4.5", "+5.0", "+5.5", "+6.0"], width=6, state="disabled"
@@ -323,7 +324,8 @@ class App:
         o6 = ttk.Frame(root)
         o6.pack(fill="x", **pad)
         self.pasties_on = tk.BooleanVar(value=bool(self.s.get("pasties_on", False)))
-        ttk.Checkbutton(o6, text="Move pasties up / down", variable=self.pasties_on).pack(side="left")
+        self.pasties_tick = ttk.Checkbutton(o6, text="Move pasties up / down", variable=self.pasties_on)
+        self.pasties_tick.pack(side="left")
         self.pasties = tk.StringVar(value="%+d" % core.pasties_value(True, self.s.get("pasties_shift", 0)))
         self.pasties_box = ttk.Combobox(
             o6, textvariable=self.pasties, values=["%+d" % v for v in range(-30, 31)], width=6, state="disabled"
@@ -989,23 +991,33 @@ class App:
             )
             q.put(("error", why or "Unexpected error, see the log."))
 
+    def chest_options(self):
+        """Room at the chest / pasties are female V options: off for Male V (whatever a female session saved)."""
+        return self.sex.get() != "Male V"
+
     def room_mm(self):
-        """'Adjust room at the chest' in mm: 0.0 when unticked or the text is no number."""
-        return core.chest_room_value(self.room_on.get(), self.room.get())
+        """'Adjust room at the chest' in mm: 0.0 when unticked, the text is no number, or Male V."""
+        return core.chest_room_value(self.room_on.get() and self.chest_options(), self.room.get())
 
     def pasties_mm(self):
-        """'Move pasties up / down' in mm: 0 when unticked or the text is no number."""
-        return core.pasties_value(self.pasties_on.get(), self.pasties.get())
+        """'Move pasties up / down' in mm: 0 when unticked, the text is no number, or Male V."""
+        return core.pasties_value(self.pasties_on.get() and self.chest_options(), self.pasties.get())
 
     def poll(self):
-        want = "readonly" if self.pasties_on.get() else "disabled"
+        f = self.chest_options()
+        want = "readonly" if self.pasties_on.get() and f else "disabled"
         if want != self.pasties_state:
             self.pasties_state = want
             self.pasties_box.config(state=want)
-        want = "readonly" if self.room_on.get() else "disabled"
+        want = "readonly" if self.room_on.get() and f else "disabled"
         if want != self.room_state:  # the value list is only active while the box is ticked
             self.room_state = want
             self.room_box.config(state=want)
+        want = "normal" if f else "disabled"  # the tick boxes: greyed out for Male V
+        if want != getattr(self, "tick_state", "normal"):
+            self.tick_state = want
+            self.room_tick.config(state=want)
+            self.pasties_tick.config(state=want)
         try:
             while True:
                 kind, v = self.q.get_nowait()
@@ -1116,8 +1128,9 @@ def drive(
     if pasties_shift is not None:
         app.pasties_on.set(True)
         app.pasties.set(str(pasties_shift))
-    if core.male_body(tag):  # a male V body: switch 'V:' as a user would
-        app.sex.set("Male V")
+    v = "Male V" if core.male_body(tag) else "Female V"  # the body's V under 'V:', as a user would pick it
+    if app.sex.get() != v:
+        app.sex.set(v)
         app.switch_sex()
     app.body.set(core.body_name(tag))
     app.show_body()
