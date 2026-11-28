@@ -456,7 +456,7 @@ def attach(X, Y, E, Pa, Da):
     return int(m.sum())
 
 
-def follow(X, Y, E, F=None, r=CONTACT):
+def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None):
     """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a big piece follows
     it: its touching vertices keep their original offset to the big piece, the correction fading over the small piece.
     A small piece that only touches small pieces (a slider on the buckle) then follows those. Fit apart, the strap
@@ -464,7 +464,9 @@ def follow(X, Y, E, F=None, r=CONTACT):
     apart, a gap opening in game). One way: big pieces keep their fit exactly.
     F (welded triangles): a piece the bending would fold moves as one stiff piece instead (best rigid fit).
     A group of small pieces that touch each other keeps its move only when its joints get better: the median joint and
-    the worst joint (a joint: the worst contact between two pieces), turning no more triangles. A piece wedged between pieces that the fit pulled
+    the worst joint (a joint: the worst contact between two pieces), turning no more triangles, stretching no edge
+    further than the garment's worst before and (h0: original heights, hfun: heights over the shown body) flipping no more
+    stacked layers (fit2.report's 'order'). A piece wedged between pieces that the fit pulled
     apart (Pt5 jacket) stays where it was. Y in place. -> number of vertices that followed."""
     n = len(X)
     lab = connected_components(sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n)), directed=False)[1]
@@ -529,6 +531,25 @@ def follow(X, Y, E, F=None, r=CONTACT):
         n0 = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
         turned = lambda Z: (n0 * np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])).sum(1) < 0
         f0, f1, fl = turned(Y0), turned(Y), lab[F[:, 0]]
+    ie = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0) if F is not None else E
+    l0 = np.linalg.norm(X[ie[:, 0]] - X[ie[:, 1]], axis=1)
+    ok_e = l0 > 1e-3
+    ie, l0 = ie[ok_e], l0[ok_e]
+    s0 = np.linalg.norm(Y0[ie[:, 0]] - Y0[ie[:, 1]], axis=1) / l0
+    s1 = np.linalg.norm(Y[ie[:, 0]] - Y[ie[:, 1]], axis=1) / l0
+    oa = ob = None
+    if h0 is not None and hfun is not None:  # stacked pairs as fit2.report counts them
+        cl = np.nonzero(np.abs(h0) < 0.02)[0]
+        if len(cl) > 9:
+            d, nb = cKDTree(X[cl]).query(X[cl], k=9, distance_upper_bound=0.002)
+            ii, jj = np.repeat(np.arange(len(cl)), 8), nb[:, 1:].ravel()
+            kk = (d[:, 1:].ravel() < np.inf) & (ii < jj)
+            oa, ob = cl[ii[kk]], cl[jj[kk]]
+            dd = h0[oa] - h0[ob]
+            big = np.abs(dd) > 0.0003
+            oa, ob, dd = oa[big], ob[big], dd[big]
+            ha, hb = hfun(Y0), hfun(Y)
+            o0, o1 = dd * (ha[oa] - ha[ob]) < 0, dd * (hb[oa] - hb[ob]) < 0
     for g in np.unique(grp[moved]):
         mine = small & (grp == g)
         js = np.unique(jid[mine[a] | mine[b]])
@@ -536,6 +557,12 @@ def follow(X, Y, E, F=None, r=CONTACT):
         ok = np.median(j1[js]) < np.median(j0[js]) - 1e-5 and j1[js].max() <= j0[js].max() + 1e-5
         if ok and F is not None:
             ok = f1[mine[fl]].sum() <= f0[mine[fl]].sum()
+        ge = mine[lab[ie[:, 0]]] | mine[lab[ie[:, 1]]]
+        if ok and ge.any():
+            ok = s1[ge].max() <= s0.max() + 1e-6  # the garment's worst stretch does not rise
+        if ok and oa is not None:
+            go = mine[lab[oa]] | mine[lab[ob]]
+            ok = o1[go].sum() <= o0[go].sum()
         if ok:
             done += int(k.sum())
         else:
@@ -934,7 +961,11 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
         # patch) must be cleared at its new place too
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
-    followed = follow(X, Y, E, inv[F]) if len(E) else 0
+    followed = (
+        follow(X, Y, E, inv[F], h0=h0, hfun=lambda Z: np.min([height(Z, sh)[0] for sh in shown or [tgt]], axis=0))
+        if len(E)
+        else 0
+    )
     if followed:
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     held = 0
