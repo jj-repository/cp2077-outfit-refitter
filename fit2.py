@@ -457,52 +457,90 @@ def attach(X, Y, E, Pa, Da):
 
 
 def follow(X, Y, E, F=None, r=CONTACT):
-    """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a bigger piece
-    follows it: its touching vertices keep their original offset to the piece under them, the correction fading
-    over the small piece (it moves almost as a whole). Fit apart, the strap followed the breasts and the buckle the
-    smooth body field (Zenitex backpack on EVE: buckle and strap ends 16 mm apart, a gap opening in game).
-    One way: the bigger piece keeps its fit exactly (of two small pieces the one with fewer vertices follows).
-    F (welded triangles): a follower whose triangles the bending would turn over moves as one stiff piece instead
-    (best rigid fit to its targets). Y in place. -> number of vertices that followed.
-    One call is one pass: a piece on a piece follows where that one was; fit() repeats it."""
+    """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a big piece follows
+    it: its touching vertices keep their original offset to the big piece, the correction fading over the small piece.
+    A small piece that only touches small pieces (a slider on the buckle) then follows those. Fit apart, the strap
+    followed the breasts and the buckle the smooth body field (Zenitex backpack on EVE: buckle and strap ends 16 mm
+    apart, a gap opening in game). One way: big pieces keep their fit exactly.
+    F (welded triangles): a piece the bending would fold moves as one stiff piece instead (best rigid fit).
+    A group of small pieces that touch each other keeps its move only when its joints get better: the median joint and
+    the worst joint (a joint: the worst contact between two pieces), turning no more triangles. A piece wedged between pieces that the fit pulled
+    apart (Pt5 jacket) stays where it was. Y in place. -> number of vertices that followed."""
     n = len(X)
     lab = connected_components(sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n)), directed=False)[1]
     P = cKDTree(X).query_pairs(r, output_type="ndarray")
     if not len(P):
         return 0
     P = P[lab[P[:, 0]] != lab[P[:, 1]]]
-    lo, hi = np.full((lab.max() + 1, 3), np.inf), np.full((lab.max() + 1, 3), -np.inf)
+    nl = lab.max() + 1
+    lo, hi = np.full((nl, 3), np.inf), np.full((nl, 3), -np.inf)
     np.minimum.at(lo, lab, X)
     np.maximum.at(hi, lab, X)
-    small, cnt = np.linalg.norm(hi - lo, axis=1) < RIGID_SIZE, np.bincount(lab)
+    small = np.linalg.norm(hi - lo, axis=1) < RIGID_SIZE
     a, b = lab[P[:, 0]], lab[P[:, 1]]
-    # the follower: the small one; of two small ones the one with fewer vertices
-    swap = (small[b] & ~small[a]) | ((small[a] == small[b]) & ((cnt[a] > cnt[b]) | ((cnt[a] == cnt[b]) & (a > b))))
-    u, v = np.where(swap, P[:, 1], P[:, 0]), np.where(swap, P[:, 0], P[:, 1])
-    u, v = u[small[lab[u]]], v[small[lab[u]]]
-    if not len(u):
+    if not (small[a] != small[b]).any():
         return 0
-    corr, k = np.zeros_like(Y), np.zeros(n)
-    np.add.at(corr, u, Y[v] + (X[u] - X[v]) - Y[u])
-    np.add.at(k, u, 1.0)
-    m = k > 0
-    corr[m] /= k[m, None]
-    c = np.where(m, HARD, 0.0)
+    Y0, moved = Y.copy(), np.zeros(nl, bool)
+    onbig = np.zeros(nl, bool)
+    onbig[np.where(small[a], a, b)[small[a] != small[b]]] = True
     le = np.median(np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1))
-    lu = spl.splu((laplacian(n, E)[0] + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
-    Y0 = Y.copy()
-    Y += np.column_stack([lu.solve(c * corr[:, i]) for i in range(3)])
-    if F is not None:
-        nrm = lambda Z: np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])
-        bad = (nrm(Y0) * nrm(Y)).sum(1) < 0
-        for p in np.unique(lab[F[bad, 0]]):
-            k, q = lab == p, m & (lab == p)
-            if q.sum() >= 3:
-                Rm, t = kabsch(Y0[q], Y0[q] + corr[q])
-                Y[k] = Y0[k] @ Rm.T + t
-            else:
-                Y[k] = Y0[k] + corr[q].mean(0) if q.any() else Y0[k]
-    return int(m.sum())
+    L = laplacian(n, E)[0]
+    for rnd in range(3):  # 0: small on big; 1, 2: small pieces touching only small ones follow the moved ones
+        if rnd == 0:
+            k = small[a] != small[b]
+            u, v = np.where(small[a], P[:, 0], P[:, 1])[k], np.where(small[a], P[:, 1], P[:, 0])[k]
+        else:
+            k = small[a] & small[b] & (moved[a] != moved[b])
+            u, v = np.where(moved[a], P[:, 1], P[:, 0])[k], np.where(moved[a], P[:, 0], P[:, 1])[k]
+            keep = ~onbig[lab[u]]
+            u, v = u[keep], v[keep]
+        if not len(u):
+            continue
+        corr, cnt = np.zeros_like(Y), np.zeros(n)
+        np.add.at(corr, u, Y[v] + (X[u] - X[v]) - Y[u])
+        np.add.at(cnt, u, 1.0)
+        m = cnt > 0
+        corr[m] /= cnt[m, None]
+        c = np.where(m, HARD, 0.0)
+        lu = spl.splu((L + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
+        Yb = Y.copy()
+        Y += np.column_stack([lu.solve(c * corr[:, d]) for d in range(3)])
+        if F is not None:
+            nrm = lambda Z: np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])
+            for q in np.unique(lab[F[(nrm(Yb) * nrm(Y)).sum(1) < 0, 0]]):
+                kk, qq = lab == q, m & (lab == q)
+                if qq.sum() >= 3:
+                    Rm, t = kabsch(Yb[qq], Yb[qq] + corr[qq])
+                    Y[kk] = Yb[kk] @ Rm.T + t
+                else:
+                    Y[kk] = Yb[kk] + (corr[qq].mean(0) if qq.any() else 0)
+        moved[np.unique(lab[u])] = True
+    # groups of touching small pieces keep their move only when their joints get better
+    ss = small[a] & small[b]
+    grp = connected_components(sp.coo_matrix((np.ones(ss.sum()), (a[ss], b[ss])), shape=(nl, nl)), directed=False)[1]
+    tear = lambda Z: np.linalg.norm((Z[P[:, 0]] - Z[P[:, 1]]) - (X[P[:, 0]] - X[P[:, 1]]), axis=1)
+    t0, t1 = tear(Y0), tear(Y)
+    jid = np.unique(np.sort(np.c_[a, b], 1), axis=0, return_inverse=True)[1].ravel()
+    j0, j1 = np.zeros(jid.max() + 1), np.zeros(jid.max() + 1)
+    np.maximum.at(j0, jid, t0)
+    np.maximum.at(j1, jid, t1)
+    done = 0
+    if F is not None:  # ... and when they turn no more triangles than before
+        n0 = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
+        turned = lambda Z: (n0 * np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])).sum(1) < 0
+        f0, f1, fl = turned(Y0), turned(Y), lab[F[:, 0]]
+    for g in np.unique(grp[moved]):
+        mine = small & (grp == g)
+        js = np.unique(jid[mine[a] | mine[b]])
+        k = mine[lab]
+        ok = np.median(j1[js]) < np.median(j0[js]) - 1e-5 and j1[js].max() <= j0[js].max() + 1e-5
+        if ok and F is not None:
+            ok = f1[mine[fl]].sum() <= f0[mine[fl]].sum()
+        if ok:
+            done += int(k.sum())
+        else:
+            Y[k] = Y0[k]
+    return done
 
 
 def rotations(X, Y, E):
@@ -896,9 +934,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
         # patch) must be cleared at its new place too
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
-    followed = 0
-    for _ in range(4 if len(E) else 0):  # pieces on pieces (a buckle in two halves, a clip on it) settle in a few rounds
-        followed = follow(X, Y, E, inv[F])
+    followed = follow(X, Y, E, inv[F]) if len(E) else 0
     if followed:
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     held = 0
