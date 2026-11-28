@@ -324,6 +324,9 @@ def check_install_rules(core):
             e["file"] for e in core.installed()
         ], msgs
         assert core.outfit_name("N-123-1-1-1800000000.zip") == "N"
+        # a dropped mod layout folder is named by the outfit, not "archive" (two outfits replaced each other)
+        assert core.outfit_name(os.path.join("Dress A", "archive")) == "Dress_A"
+        assert core.outfit_name(os.path.join("Top B", "archive", "pc", "mod")) == "Top_B"
         # REDmod installs count as in the game (1.9)
         os.makedirs(os.path.join(game, "mods", "Some", "archives"))
         open(
