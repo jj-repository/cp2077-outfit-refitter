@@ -33,6 +33,8 @@ RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or i
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
 CONTACT = 0.002  # m: vertices of two separate pieces of a mesh this close touch (a buckle on a strap)
+FOLLOW_GAP = 0.008  # m: a small piece follows only when the fit pulled it this far from what it sits on (median joint;
+# backpack chest buckle 14 mm, a jacket's chest badge 4.5 mm that the author's refit leaves as 2.0 does)
 ATTACH, ATTACH_FADE = 0.004, 0.05  # m: a vertex this close to a hard part of the outfit stays on it; the hold fades over about this length
 
 
@@ -456,7 +458,32 @@ def attach(X, Y, E, Pa, Da):
     return int(m.sum())
 
 
-def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None):
+def guard(X, Y0, Y1, F, h0, shown, base_spec):
+    """Is the fit Y1 at least as good as Y0 on every measure (shown: every body shape the game can show there)?
+    As the int1 review measures (angmetrics) with its tolerances: inside % (vertices over 0.1 mm inside a shape)
+    +0.01 points, lowest height -0.05 mm, worst edge stretch (edges over 0.1 mm) +0.01x, turned triangles;
+    and fit2.report's layer flips. No vertex near the skin (under KEEP) more than 0.5 mm closer to it."""
+    hs0 = np.min([height(Y0, s)[0] for s in shown], axis=0)
+    hs1 = np.min([height(Y1, s)[0] for s in shown], axis=0)
+    if (hs1 < -1e-4).mean() * 100 > (hs0 < -1e-4).mean() * 100 + 0.01 or hs1.min() < hs0.min() - 5e-5:
+        return False
+    if F is not None and len(F):
+        Ed = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0)
+        l0 = np.linalg.norm(X[Ed[:, 0]] - X[Ed[:, 1]], axis=1)
+        Ed, l0 = Ed[l0 > 1e-4], l0[l0 > 1e-4]
+        q0 = np.linalg.norm(Y0[Ed[:, 0]] - Y0[Ed[:, 1]], axis=1) / l0
+        q1 = np.linalg.norm(Y1[Ed[:, 0]] - Y1[Ed[:, 1]], axis=1) / l0
+        if q1.max() > q0.max() + 0.01:  # the worst stretch (a buckle may stretch a little to stay on both straps)
+            return False
+    r0 = report([X], [Y0], [F] if F is not None else None, [h0], shown)
+    r1 = report([X], [Y1], [F] if F is not None else None, [h0], shown)
+    if r1["flips"] > r0["flips"] or r1["order"] > r0["order"]:
+        return False
+    h0b, h1b = height(Y0, base_spec)[0], height(Y1, base_spec)[0]
+    return not ((h1b < h0b - 0.0005) & (h1b < KEEP)).any()  # nothing pulled down onto the skin (pasties)
+
+
+def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None, free=None):
     """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a big piece follows
     it: its touching vertices keep their original offset to the big piece, the correction fading over the small piece.
     A small piece that only touches small pieces (a slider on the buckle) then follows those. Fit apart, the strap
@@ -550,16 +577,24 @@ def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None):
             oa, ob, dd = oa[big], ob[big], dd[big]
             ha, hb = hfun(Y0), hfun(Y)
             o0, o1 = dd * (ha[oa] - ha[ob]) < 0, dd * (hb[oa] - hb[ob]) < 0
+    hY0 = hfun(Y0) if hfun is not None else None
     for g in np.unique(grp[moved]):
         mine = small & (grp == g)
         js = np.unique(jid[mine[a] | mine[b]])
         k = mine[lab]
-        ok = np.median(j1[js]) < np.median(j0[js]) - 1e-5 and j1[js].max() <= j0[js].max() + 1e-5
+        # ... and only a piece bridging two big pieces (the buckle joining the left and the right chest strap)
+        big = np.unique(np.where(mine[a], b, a)[(mine[a] | mine[b]) & ~(small[a] & small[b])])
+        # ... within FAR of the skin (where the cleavage rule dropped its constraint; further out a piece just
+        # follows the body field like the cloth around it: jacket buttons and collars, the author's refits agree)
+        near = hY0 is None or hY0[k].mean() < FAR
+        # ... and left to the smooth body field by the fit (no skin constraint on most of its vertices: the cleavage)
+        loose = free is None or free[k].mean() >= 0.5
+        ok = near and loose and len(big) >= 2 and np.median(j0[js]) > FOLLOW_GAP and np.median(j1[js]) < np.median(j0[js]) - 1e-5 and j1[js].max() <= j0[js].max() + 1e-5
         if ok and F is not None:
             ok = f1[mine[fl]].sum() <= f0[mine[fl]].sum()
         ge = mine[lab[ie[:, 0]]] | mine[lab[ie[:, 1]]]
         if ok and ge.any():
-            ok = s1[ge].max() <= s0.max() + 1e-6  # the garment's worst stretch does not rise
+            ok = s1[ge].max() <= s0.max() + 0.01  # the garment's worst stretch does not rise (guard's tolerance)
         if ok and oa is not None:
             go = mine[lab[oa]] | mine[lab[ob]]
             ok = o1[go].sum() <= o0[go].sum()
@@ -850,7 +885,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
     return Ys
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None):
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
@@ -861,6 +896,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     is made from the rest result with the same decisions (squashed, below). slide_ok: None = decide here whether the
     mesh slides (slide + fold guard); True / False = as decided for another LOD of the same mesh.
     anchor: (points, their moves) of a hard part of the same outfit (attach): vertices touching it move with it.
+    judge: the body shapes the guard of follow / attach measures against (default: shown).
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
@@ -953,6 +989,27 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    # small pieces back onto what they sit on, straps onto the hard part they are fastened to; before the options,
+    # which then act on the final shape as in 2.0. Undone as a whole when the garment gets worse on any fit measure
+    # (guard)
+    Yg, hitg = Y.copy(), hit.copy()
+    followed = (
+        follow(X, Y, E, inv[F], h0=h0, hfun=lambda Z: np.min([height(Z, sh)[0] for sh in shown or [tgt]], axis=0), free=weight == 0)
+        if len(E)
+        else 0
+    )
+    if followed:
+        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        if not guard(X, Yg, Y, inv[F] if len(E) else None, h0, judge or shown or [tgt], bt):
+            Y[:], hit, followed = Yg, hitg, 0
+    held = 0
+    if anchor is not None and len(E):  # judged on its own, after follow
+        Yg, hitg = Y.copy(), hit.copy()
+        held = attach(X, Y, E, *anchor)
+        if held:
+            hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+            if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt):
+                Y[:], hit, held = Yg, hitg, 0
     if extra:
         chest_room(Y, bt, extra, shown or [tgt], lab, rig, A, E, weight, inv[F] if len(E) else None)
     pieces = chest_pieces(Y, bt) if shift else []
@@ -961,18 +1018,6 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
         # patch) must be cleared at its new place too
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
-    followed = (
-        follow(X, Y, E, inv[F], h0=h0, hfun=lambda Z: np.min([height(Z, sh)[0] for sh in shown or [tgt]], axis=0))
-        if len(E)
-        else 0
-    )
-    if followed:
-        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
-    held = 0
-    if anchor is not None and len(E):
-        held = attach(X, Y, E, *anchor)
-        if held:
-            hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]

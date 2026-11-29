@@ -496,25 +496,44 @@ def run(src, tgt):
         "inside %d" % (infh.get("attached", 0), int(end.sum()), miss, free, drift, insh),
     )
 
-    # 18. a buckle on a strap between the breasts: a separate piece 1.5 mm over the strap. Solved apart, the strap
-    #     followed the breasts and the buckle the smooth body field (Zenitex backpack on EVE: buckle and strap ends
-    #     16 mm apart, in game a gap opening on both sides); touching pieces now move as one (fit2.touching)
-    from scipy.spatial import cKDTree
+    # 18. a buckle joining the two halves of a chest strap (a separate small piece 1 mm over them): the fit took the
+    #     halves 12 mm forward (they follow the breasts) and left the buckle behind (the smooth body field;
+    #     Zenitex backpack on EVE: buckle and strap ends 16 mm apart, a gap opening on both sides in game). fit2.follow
+    #     puts the buckle back onto both halves; a piece far from the skin or barely moved is left alone
+    def grid(x0, x1, z, n=9):
+        xs, ys = np.linspace(x0, x1, n), np.linspace(-0.01, 0.01, 5)
+        P = np.array([[x, y, z] for y in ys for x in xs])
+        F = [[r * n + c, r * n + c + 1, (r + 1) * n + c] for r in range(4) for c in range(n - 1)]
+        F += [[r * n + c + 1, (r + 1) * n + c + 1, (r + 1) * n + c] for r in range(4) for c in range(n - 1)]
+        return P, np.array(F)
 
-    mid = R.breast_tips(src).mean(0)
-    fsel = np.linalg.norm(Pc[Fc].mean(1) - mid, axis=1) < 0.022  # a buckle about 4 cm across
-    ids, kinv = np.unique(Fc[fsel], return_inverse=True)
-    K = Pc[ids] + Nc[ids] * 0.0045
-    (Qs, Qk), _ = fit2.fit([A, K], [Fc, kinv.reshape(-1, 3)], src, tgt)
-    near = cKDTree(K).query_ball_point(A[ids], 0.002)
-    ia = np.repeat(ids, [len(q) for q in near])
-    ik = np.concatenate([np.array(q, int) for q in near])
-    tear = np.linalg.norm((Qs[ia] - Qk[ik]) - (A[ia] - K[ik]), axis=1).max() * mm
-    insk = int((fit2.height(Qk, tgt)[0] < 0).sum())
+    PL, FL = grid(-0.12, 0.0, 0.0, 49)
+    PR, FR = grid(0.0005, 0.1205, 0.0, 49)
+    PK, FK = grid(-0.0195, 0.0205, 0.001, 17)
+    X = np.vstack([PL, PR, PK])
+    F18 = np.vstack([FL, FR + len(PL), FK + len(PL) + len(PR)])
+    E18 = np.unique(np.sort(np.vstack([F18[:, [0, 1]], F18[:, [1, 2]], F18[:, [2, 0]]]), 1), axis=0)
+    Y = X.copy()
+    Y[: len(PL) + len(PR), 2] += 0.012  # the halves came 12 mm forward with the bigger breasts, the buckle did not
+    kb = np.arange(len(PL) + len(PR), len(X))
+
+    def gap(Z):
+        from scipy.spatial import cKDTree
+
+        d, j_ = cKDTree(X[: len(PL) + len(PR)]).query(X[kb])
+        m = d < 0.002
+        return np.linalg.norm((Z[kb[m]] - Z[j_[m]]) - (X[kb[m]] - X[j_[m]]), axis=1).max() * mm
+
+    near = lambda Z: np.full(len(Z), 0.010)  # 10 mm over the skin
+    Y1 = Y.copy()
+    n1 = fit2.follow(X, Y1, E18, F18, hfun=near)
+    Y2 = Y.copy()
+    n2 = fit2.follow(X, Y2, E18, F18, hfun=lambda Z: np.full(len(Z), 0.030))  # 30 mm out: left alone
     add(
         "a buckle stays on its strap",
-        tear < 2.0 and insk == 0,
-        "buckle and strap moved apart by up to %.2f mm (%d buckle vertices), buckle inside %d" % (tear, len(ids), insk),
+        n1 > 0 and gap(Y1) < 0.5 * gap(Y) and n2 == 0 and np.abs(Y2 - Y).max() == 0,
+        "buckle off the strap halves %.1f mm, after follow %.1f mm (%d vertices moved); 30 mm out: %d moved"
+        % (gap(Y), gap(Y1), n1, n2),
     )
 
     # 8. fit report

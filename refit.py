@@ -720,7 +720,7 @@ def crush_zone(spec):
     return _CORR[k]
 
 
-def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None, anchor=None):
+def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None, anchor=None, judge=None):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
     together (shared seams stay closed). shown: target body shapes to clear (default [tgt]). A part may carry
@@ -764,6 +764,7 @@ def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, no
             [p.get("delta") for p in grp],
             slide_ok,
             anchor,
+            judge,
         )
         if notes is not None and info.get("attached") and lod == min(p["lod"] for p in parts):
             notes.append(("attached", info["attached"]))
@@ -838,6 +839,7 @@ def refit_glb(
     extra=0.0,
     shift=0.0,
     anchor=None,
+    judge=None,
 ):
     """The refit of a WolvenKit glb export. POSITION changes (and with weights=True the skin weights near the body,
     copy_weights); indices and UVs stay identical. Fit 2.0 also turns NORMAL / TANGENT with the surface and can
@@ -915,7 +917,7 @@ def refit_glb(
         for i, ti in sq:
             full[i]["delta"] = read(d, j, b, ti)
         notes = []
-        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes, anchor)
+        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes, anchor, judge)
         if stats is not None:
             stats["attached"] = sum(n for x, n in (y for y in notes if isinstance(y, tuple)) if x == "attached")
             top = [p for p in full if p["lod"] == min(q["lod"] for q in full)]
@@ -2117,6 +2119,9 @@ def mesh_shape(tags, rel, body_xl):
     return None
 
 
+ATTACH_DRIFT = 0.002  # m: a strap is held to the hard part only when its first fit left it this far (90 % of the contacts)
+
+
 def attach_soft(runs, log):
     """Fit 2.0: a soft mesh (straps) fastened to a hard part of the same outfit (a backpack: every piece on one
     bone, stats 'hard') is fit again so it stays on it, and keeps its own skin weights even with 'Make clothes move
@@ -2127,12 +2132,12 @@ def attach_soft(runs, log):
     import fit2
 
     hard = {t: r[2].get("hard", 0.0) for t, r in runs.items()}
-    for t, (args, more, _) in runs.items():
+    for t, (args, more, _, judge) in runs.items():
         if hard[t] >= 0.5:
             continue
         tree = cKDTree(glb_points(args[0]))
         Pa, Da = [], []
-        for t2, (a2, _, _) in runs.items():
+        for t2, (a2, _, _, _) in runs.items():
             if t2 != t and hard[t2] >= 0.9:
                 A0, A1 = glb_points(a2[0]), glb_points(a2[1])
                 near = tree.query(A0)[0] < fit2.ATTACH
@@ -2140,8 +2145,14 @@ def attach_soft(runs, log):
                 Da.append(A1[near] - A0[near])
         if sum(map(len, Pa)) < 4:
             continue
+        # only when the first fit really took the strap off the hard part (Zenitex backpack: 13 mm at 90 %)
+        S0, S1 = glb_points(args[0]), glb_points(args[1])
+        A0, D = np.vstack(Pa), np.vstack(Da)
+        k = tree.query(A0)[1]
+        if np.percentile(np.linalg.norm((S1[k] - S0[k]) - D, axis=1), 90) < ATTACH_DRIFT:
+            continue
         st = {}
-        refit_glb(*args[:5], False, *args[6:], st, *more, anchor=(np.vstack(Pa), np.vstack(Da)))
+        refit_glb(*args[:5], False, *args[6:], st, *more, anchor=(np.vstack(Pa), np.vstack(Da)), judge=judge)
         log(
             "  %s: %d vertices kept on the hard parts it is fastened to%s"
             % (
@@ -2150,6 +2161,18 @@ def attach_soft(runs, log):
                 "; it keeps its own movement (with the body's it would bounce with the chest)" if args[5] else "",
             )
         )
+
+
+GS_ADDON = re.compile(r"garment[ _-]?support|(^|[^a-z])gs([^a-z]|$)", re.I)
+
+
+def gs_data(archive, path):
+    """Does mesh `path` in `archive` carry GarmentSupport data (the squashed shape of a garment-support mesh)?"""
+    try:
+        head = rdar.find_file([archive], path)[0]
+        return bool(head) and "garmentMeshParamGarment" in mesh_facts(head)[0]
+    except Exception:
+        return False
 
 
 def shown_versions(arcs, game):
@@ -2170,13 +2193,19 @@ def shown_versions(arcs, game):
         b = os.path.basename(g)
         if b.lower() in names or REFIT_NAME.match(b) or not own or b >= max(x[1] for x in own.values()):
             continue
+        # only a Garment Support add-on of this outfit: named so and after the outfit's own archive (never a refit
+        # or another body's version: those carry other shapes)
+        if not GS_ADDON.search(b) or not any(
+            os.path.splitext(x)[0].lower() in b.lower() for x in names
+        ):
+            continue
         try:
             hs = {f[0] for f in rdar.Rdar(g).files}
         except Exception:
             continue
         for h in hs & set(own):
             n, mine = own.pop(h)
-            if b < mine:
+            if b < mine and gs_data(g, n) and not gs_data(next(a for a in arcs if os.path.basename(a) == mine), n):
                 out.setdefault(g, []).append(n)
             else:
                 own[h] = (n, mine)
@@ -2544,7 +2573,7 @@ def refit_mod(
         os.makedirs(os.path.join(pack, tdir), exist_ok=True)
         inner = inner_layers(slots.get(s), worn)
         # fit 2.0: which chest the game shows under this garment
-        shown, red_cap, role = None, False, None
+        shown, red_cap, role, judge = None, False, None, None
         if ENGINE == 2:
             role = chest_role(slots.get(s), pts, c_src)
             nip = lambda c: with_nipples(c, tgt)
@@ -2554,6 +2583,7 @@ def refit_mod(
                 shown, red_cap = [nip(c_tgt)], PAINT_CAP and bool(bodies()["bodies"][tgt].get("cap_red"))
             else:
                 shown = [nip(c_tgt)] + ([nip(also)] if also else [])
+            judge = [nip(c_tgt)] + ([nip(also)] if also else [])  # what the guard of follow / attach measures
             if also and role not in said:
                 said.add(role)
                 log(
@@ -2607,7 +2637,8 @@ def refit_mod(
         try:
             stats = {}
             nv, pushed, lifted, parts, copied, gs = refit_glb(
-                g, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap, stats, chest_room / 1000.0, pasties_shift / 1000.0
+                g, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap, stats, chest_room / 1000.0, pasties_shift / 1000.0,
+                judge=judge,
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
             skipped.append(
@@ -2617,7 +2648,7 @@ def refit_mod(
                 os.remove(tglb)
             continue
         glbs[t] = (g2, tglb)
-        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (chest_room / 1000.0, pasties_shift / 1000.0), stats)
+        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (chest_room / 1000.0, pasties_shift / 1000.0), stats, judge)
         log(
             "  %s: %d vertices moved, %d pushed out of the skin%s%s"
             % (
