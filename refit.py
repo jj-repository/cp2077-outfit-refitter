@@ -140,7 +140,13 @@ def spec_opts(spec):
     for o in opts:
         if o.startswith("hide="):
             hide = {int(x) for x in o[5:].split(",")}
-    return path, hide, "gs" in opts, "extra" in opts
+    gs = 0.0
+    for o in opts:
+        if o == "gs":
+            gs = 1.0
+        elif o.startswith("gs="):
+            gs = float(o[3:])
+    return path, hide, gs, "extra" in opts
 
 
 def lod1(spec):
@@ -172,7 +178,7 @@ def body_prims(paths):
                 if gs and "GarmentSupport" in tn and pr.get("targets"):
                     t = pr["targets"][tn.index("GarmentSupport")].get("POSITION")
                     if t is not None:
-                        P = P + read(d, j, b, t)
+                        P = P + gs * read(d, j, b, t)
                 out.append(((stem, int(k.group(1)) if k else 0), d, j, b, pr, P, extra))
     return out
 
@@ -750,6 +756,37 @@ def gs_spec(spec):
     """The body spec with every part's GarmentSupport shape key applied: the body as shown under a garment that
     crushes it."""
     return ";".join(p if spec_opts(p)[2] else p + "|gs" for p in spec.split(";"))
+
+
+# Share of the body's own GarmentSupport key that the squashed shape must also clear when that key is not a shrink
+# (Hyst Angel: the key is the 'natural' chest, up to 13.8 mm higher at the lower-outer breast). In game (2026-11, probe C
+# = TYO-06 with garment-support data over the twist top) the squash fit to the normal chest alone showed skin through
+# the top under the breast; the normal chest plus 0.2 .. 0.5 of the key explains it without skin through the jacket.
+SQUASH_KEY_SHARE = float(os.environ.get("JK2_KEY_SHARE", "0.5"))
+
+
+def crushed_spec(spec):
+    """The body as the game shows it under a garment that crushes it: with its GarmentSupport key where that key is a
+    shrink (base game: up to 2.6 cm at the chest; EVE: up to 4 mm), the normal body when the key is no shrink (Hyst
+    Angel's key raises 3,607 vertices by up to 13.8 mm: it is the 'natural' chest; a squashed shape fit to it lifts
+    the top through a jacket, in game 2026-11). A key counts as a shrink when it raises at most 1 in 100 of the
+    vertices it moves by more than 1 mm (base game 0.2 %, EVE 0 %, Angel 9.6 %)."""
+    k = ("crushed", spec)
+    if k not in _CORR:
+        P, N = surface(spec)[:2]
+        D = surface(gs_spec(spec))[0] - P
+        moved = np.linalg.norm(D, axis=1) > 1e-4
+        _CORR[k] = bool(moved.any()) and ((D * N).sum(1) > 0.001).sum() <= 0.01 * moved.sum()
+    return gs_spec(spec) if _CORR[k] else spec
+
+
+def squash_shapes(spec):
+    """Every body shape the squashed (GarmentSupport) shape must clear: crushed_spec, plus, when the body's key is no
+    shrink, the body with SQUASH_KEY_SHARE of its key."""
+    c = crushed_spec(spec)
+    if c != spec or SQUASH_KEY_SHARE <= 0:
+        return [c]
+    return [c, ";".join(q if spec_opts(q)[2] else q + "|gs=%g" % SQUASH_KEY_SHARE for q in spec.split(";"))]
 
 
 def crush_zone(spec):

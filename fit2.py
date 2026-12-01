@@ -719,7 +719,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
         d = np.column_stack([lu.solve(rhs[:, c]) for c in range(3)]) - Y
         d[np.abs(dW).sum(1) == 0] = 0  # a vertex the author did not squash stays on the rest shape
     moving = np.abs(dW).sum(1) > 0
-    shapes = [R.gs_spec(sh) for sh in shown]
+    shapes = [x for sh in shown for x in R.squash_shapes(sh)]
     t = np.ones(len(X))
     ok = lambda tt: np.all([~vis | ~moving | (height(Y + tt[:, None] * d, sh)[0] >= want - 5e-5) for sh in shapes], axis=0)
     bad = ~ok(t)
