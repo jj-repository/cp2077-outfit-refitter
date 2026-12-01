@@ -4,7 +4,73 @@ import os, queue, threading, traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
+import json, subprocess, sys
+
 import core, support
+
+# ---------------- languages ----------------
+# lang\<code>.json next to the tool: {"_language": "<its own name>", "<English text>": "<translation>", ...,
+# "@help": "<the whole Help text>"}. A translator ships only that file; missing texts stay English. The log lines
+# from the refit itself stay English, so support reports stay readable for the author.
+LANG_DIR = os.path.join(core.APP_DIR, "lang")
+LANG = {}
+TEST_LANG = None  # the self-test always runs in English
+
+
+def T(text):
+    """text in the picked language (English when there is no translation)."""
+    return LANG.get(text) or text
+
+
+def languages():
+    """{code: the language's own name}, English first."""
+    out = {"en": "English"}
+    try:
+        for f in sorted(os.listdir(LANG_DIR)):
+            code = f[:-5]
+            if f.endswith(".json") and code != "en":
+                try:
+                    out[code] = json.load(
+                        open(os.path.join(LANG_DIR, f), encoding="utf-8")
+                    )["_language"]
+                except (OSError, ValueError, KeyError):
+                    pass  # a broken file: that language just isn't offered
+    except OSError:
+        pass
+    return out
+
+
+def use_lang(code):
+    LANG.clear()
+    if code and code != "en":
+        try:
+            LANG.update(
+                json.load(
+                    open(os.path.join(LANG_DIR, code + ".json"), encoding="utf-8")
+                )
+            )
+        except (OSError, ValueError):
+            pass
+
+
+def windows_lang():
+    """Windows' display language as one of ours ('pt' for any Portuguese, ...), else 'en'."""
+    try:
+        import ctypes, locale
+
+        name = locale.windows_locale.get(
+            ctypes.windll.kernel32.GetUserDefaultUILanguage(), ""
+        )
+    except Exception:
+        return "en"
+    have = languages()
+    if name.replace("_", "-") in have:
+        return name.replace("_", "-")
+    for code in have:  # pt_PT -> pt-BR, de_AT -> de
+        if code.split("-")[0] == name.split("_")[0]:
+            return code
+    return "en"
+
 
 OUTFIT_TYPES = [
     ("Outfit downloads", "*.zip *.7z *.rar *.archive"),
@@ -160,7 +226,8 @@ ERROR_LINES = (
 
 
 def tip_icon(parent, text):
-    """A small '?' after an option; hovering over it shows text."""
+    """A small '?' after an option; hovering over it shows text (translated here)."""
+    text = T(text)
     q = ttk.Label(parent, text=" ? ", foreground="#1a5fb4", cursor="question_arrow")
     q.pack(side="left")
     pop = []
@@ -192,7 +259,7 @@ def tip_icon(parent, text):
 
 
 class App:
-    def __init__(self, root, files):
+    def __init__(self, root, files, lang="en"):
         support.rotate_sessions()
         self.session, self.results = support.Session(), []
         self.root, self.q, self.busy = root, queue.Queue(), False
@@ -200,14 +267,36 @@ class App:
         root.report_callback_exception = self.on_error
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.s = core.load_settings()
+        use_lang(lang)  # the self-test opens the window in English
+        self.lang = lang
         self.tags = list(core.bodies()["bodies"])
         root.title("Outfit Refitter %s" % core.VERSION)
         root.minsize(560, 600)
         pad = dict(padx=8, pady=3)
 
+        langs = languages()
+        if len(langs) > 1:  # top right: the language list, every language under its own name
+            lf0 = ttk.Frame(root)
+            lf0.pack(fill="x", padx=8, pady=(4, 0))
+            self.lang_box = ttk.Combobox(
+                lf0, values=list(langs.values()), state="readonly", width=18
+            )
+            self.lang_box.set(langs.get(lang, "English"))
+            self.lang_box.pack(side="right")
+            word = T("Language")
+            ttk.Label(
+                lf0, text=word + ("" if word == "Language" else " (Language)") + ":"
+            ).pack(side="right", padx=4)
+            self.lang_box.bind(
+                "<<ComboboxSelected>>",
+                lambda e: self.pick_lang(
+                    [c for c, n in langs.items() if n == self.lang_box.get()][0]
+                ),
+            )
+
         f = ttk.Frame(root)
         f.pack(fill="x", **pad)
-        ttk.Label(f, text="Game folder:").grid(row=0, column=0, sticky="w")
+        ttk.Label(f, text=T("Game folder:")).grid(row=0, column=0, sticky="w")
         # a saved folder the game was moved away from is looked for again
         self.game = tk.StringVar(
             value=core.game_root(self.s.get("game")) or core.find_game() or ""
@@ -216,11 +305,11 @@ class App:
             row=0, column=1, sticky="ew", padx=4
         )
         self.button(f, "Change...", self.pick_game).grid(row=0, column=2)
-        names = [core.body_name(t) for t in self.tags]
+        names = [self.bname(t) for t in self.tags]
         body = self.s.get("body", "angel")
-        self.src = tk.StringVar(value=core.body_name("vanilla"))
+        self.src = tk.StringVar(value=self.bname("vanilla"))
         self.body = tk.StringVar(
-            value=core.body_name(body if body in self.tags else "angel")
+            value=self.bname(body if body in self.tags else "angel")
         )
         self.src_info, self.body_info = (
             ttk.Label(f, text="", foreground="#555") for _ in range(2)
@@ -229,7 +318,9 @@ class App:
             (1, "Outfit made for:", self.src, self.src_info, "src"),
             (3, "Your body mod:", self.body, self.body_info, "body"),
         ):
-            ttk.Label(f, text=label).grid(row=row, column=0, sticky="w", pady=(6, 0))
+            ttk.Label(f, text=T(label)).grid(
+                row=row, column=0, sticky="w", pady=(6, 0)
+            )
             cb = ttk.Combobox(
                 f, textvariable=var, values=names, state="readonly", width=22
             )
@@ -239,7 +330,7 @@ class App:
                 row=row, column=2, pady=(6, 0)
             )
             info.grid(row=row + 1, column=1, columnspan=2, sticky="w", padx=4)
-        ttk.Label(f, text="Output folder:").grid(
+        ttk.Label(f, text=T("Output folder:")).grid(
             row=5, column=0, sticky="w", pady=(6, 0)
         )
         self.out = tk.StringVar(value=self.s.get("out") or core.DEFAULT_OUT)
@@ -251,7 +342,7 @@ class App:
         self.guesses = {}  # outfit in the list -> body tag its name says it is made for
 
         box = ttk.LabelFrame(
-            root, text="Outfits to refit: drop zip / 7z / rar / folder / .archive here"
+            root, text=T("Outfits to refit: drop zip / 7z / rar / folder / .archive here")
         )
         box.pack(fill="both", expand=True, **pad)
         self.lst = tk.Listbox(box, height=6, selectmode="extended", activestyle="none")
@@ -266,7 +357,7 @@ class App:
         o.pack(fill="x", **pad)
         self.inst = tk.BooleanVar(value=self.s.get("install", False))
         ttk.Checkbutton(
-            o, text="Install into the game when done", variable=self.inst
+            o, text=T("Install into the game when done"), variable=self.inst
         ).pack(side="left")
         o2 = ttk.Frame(root)
         o2.pack(fill="x", **pad)
@@ -274,7 +365,9 @@ class App:
         self.own = tk.BooleanVar(value=self.s.get("replace_own", False))
         ttk.Checkbutton(
             o2,
-            text="Replace the outfit's own version (if it already comes with one for 'Your body mod')",
+            text=T(
+                "Replace the outfit's own version (if it already comes with one for 'Your body mod')"
+            ),
             variable=self.own,
         ).pack(side="left")
         o3 = ttk.Frame(root)
@@ -283,7 +376,9 @@ class App:
         self.moves = tk.BooleanVar(value=self.s.get("move_with_body", True))
         ttk.Checkbutton(
             o3,
-            text="Make clothes move with the body (helps with rig / breast physics mods)",
+            text=T(
+                "Make clothes move with the body (helps with rig / breast physics mods)"
+            ),
             variable=self.moves,
         ).pack(side="left")
         o4 = ttk.Frame(root)
@@ -291,7 +386,9 @@ class App:
         self.zip = tk.BooleanVar(value=self.s.get("make_zip", False))
         ttk.Checkbutton(
             o4,
-            text="Also pack each refit into its own zip (for Vortex / Mod Organizer 2)",
+            text=T(
+                "Also pack each refit into its own zip (for Vortex / Mod Organizer 2)"
+            ),
             variable=self.zip,
         ).pack(side="left")
         # 'Adjust room at the chest': a tick box and a list of values; the list is only active when ticked
@@ -299,25 +396,59 @@ class App:
         o5 = ttk.Frame(root)
         o5.pack(fill="x", **pad)
         self.room_on = tk.BooleanVar(value=bool(self.s.get("chest_room_on", False)))
-        ttk.Checkbutton(o5, text="Adjust room at the chest", variable=self.room_on).pack(side="left")
-        self.room = tk.StringVar(value="%+.1f" % core.chest_room_value(True, self.s.get("chest_room", 0.0)))
+        ttk.Checkbutton(
+            o5, text=T("Adjust room at the chest"), variable=self.room_on
+        ).pack(side="left")
+        self.room = tk.StringVar(
+            value="%+.1f" % core.chest_room_value(True, self.s.get("chest_room", 0.0))
+        )
         self.room_box = ttk.Combobox(
-            o5, textvariable=self.room, values=["-2.0", "-1.5", "-1.0", "-0.5", "+0.0", "+0.5", "+1.0", "+1.5", "+2.0", "+2.5", "+3.0", "+3.5", "+4.0", "+4.5", "+5.0", "+5.5", "+6.0"], width=6, state="disabled"
+            o5,
+            textvariable=self.room,
+            values=[
+                "-2.0",
+                "-1.5",
+                "-1.0",
+                "-0.5",
+                "+0.0",
+                "+0.5",
+                "+1.0",
+                "+1.5",
+                "+2.0",
+                "+2.5",
+                "+3.0",
+                "+3.5",
+                "+4.0",
+                "+4.5",
+                "+5.0",
+                "+5.5",
+                "+6.0",
+            ],
+            width=6,
+            state="disabled",
         )
         self.room_box.pack(side="left", padx=(6, 2))
-        ttk.Label(o5, text="mm").pack(side="left")
+        ttk.Label(o5, text=T("mm")).pack(side="left")
         self.room_state = None
         # 'Move pasties up / down': the same pattern
         o6 = ttk.Frame(root)
         o6.pack(fill="x", **pad)
         self.pasties_on = tk.BooleanVar(value=bool(self.s.get("pasties_on", False)))
-        ttk.Checkbutton(o6, text="Move pasties up / down", variable=self.pasties_on).pack(side="left")
-        self.pasties = tk.StringVar(value="%+d" % core.pasties_value(True, self.s.get("pasties_shift", 0)))
+        ttk.Checkbutton(
+            o6, text=T("Move pasties up / down"), variable=self.pasties_on
+        ).pack(side="left")
+        self.pasties = tk.StringVar(
+            value="%+d" % core.pasties_value(True, self.s.get("pasties_shift", 0))
+        )
         self.pasties_box = ttk.Combobox(
-            o6, textvariable=self.pasties, values=["%+d" % v for v in range(-30, 31)], width=6, state="disabled"
+            o6,
+            textvariable=self.pasties,
+            values=["%+d" % v for v in range(-30, 31)],
+            width=6,
+            state="disabled",
         )
         self.pasties_box.pack(side="left", padx=(6, 2))
-        ttk.Label(o6, text="mm (+ is up)").pack(side="left")
+        ttk.Label(o6, text=T("mm (+ is up)")).pack(side="left")
         self.pasties_state = None
         for fr, txt in (
             (
@@ -378,7 +509,7 @@ class App:
         lf = ttk.Frame(root)
         lf.pack(fill="both", expand=True, **pad)
         self.log_box = tk.Text(
-            lf, height=12, wrap="word", state="disabled", font=("Segoe UI", 9)
+            lf, height=12, wrap=self.wrap(), state="disabled", font=("Segoe UI", 9)
         )
         sb = ttk.Scrollbar(lf, command=self.log_box.yview)
         self.log_box["yscrollcommand"] = sb.set
@@ -433,38 +564,50 @@ class App:
             add="+",
         )
         if not enable_drop(root, lambda f: self.add(f, "dropped")):
-            box["text"] = "Outfits to refit (zip / 7z / rar / folder / .archive)"
+            box["text"] = T("Outfits to refit (zip / 7z / rar / folder / .archive)")
         self.add(files, "added from the command line")
         self.show_body()
         if not core.is_game_dir(self.game.get()):
             self.log(
-                "Game folder not found automatically. Click 'Change...' and pick your Cyberpunk 2077 folder."
+                T(
+                    "Game folder not found automatically. Click 'Change...' and pick your Cyberpunk 2077 folder."
+                )
             )
         else:
             self.log(
-                "Ready. Add outfits, check 'Outfit made for' and your body, then press Refit."
+                T(
+                    "Ready. Add outfits, check 'Outfit made for' and your body, then press Refit."
+                )
             )
         root.update_idletasks()  # never shrink the window so far that buttons get cut off
         root.minsize(max(560, a.winfo_reqwidth() + 16), 600)
         root.after(100, self.poll)
 
     # ---- helpers ----
+    def wrap(self):
+        """Text boxes break lines at words; Chinese has no spaces, so there at any character."""
+        return "char" if self.lang.split("-")[0] in ("zh", "ja", "ko") else "word"
+
+    def bname(self, t):
+        """Body t's name as shown in the window (translated)."""
+        return T(core.body_name(t))
+
     def tag(self):
         """The body to refit to ('Your body mod')."""
-        return self.tags[[core.body_name(t) for t in self.tags].index(self.body.get())]
+        return self.tags[[self.bname(t) for t in self.tags].index(self.body.get())]
 
     def src_tag(self):
         """The body the outfits are made for ('Outfit made for')."""
-        return self.tags[[core.body_name(t) for t in self.tags].index(self.src.get())]
+        return self.tags[[self.bname(t) for t in self.tags].index(self.src.get())]
 
     def rec(self, kind, text):
         self.session.add(kind, text)
 
     def button(self, parent, text, cmd):
-        """A button whose clicks go into the session record."""
+        """A button (text: English, shown translated) whose clicks go into the session record (in English)."""
         return ttk.Button(
             parent,
-            text=text,
+            text=T(text),
             command=lambda: (self.rec("action", "clicked '%s'" % text), cmd()),
         )
 
@@ -476,7 +619,8 @@ class App:
         )
 
     def log(self, msg):
-        self.rec("error" if msg.startswith(ERROR_LINES) else "log", msg)
+        err = msg.startswith(ERROR_LINES + tuple(T(x) for x in ERROR_LINES))
+        self.rec("error" if err else "log", msg)
         self.log_box["state"] = "normal"
         self.log_box.insert("end", msg + "\n")
         self.log_box.see("end")
@@ -498,7 +642,7 @@ class App:
         try:
             core.save_settings(self.s)
         except OSError as e:  # settings are a convenience: never stop the tool for them
-            self.log("Could not save the settings: %s" % (core.explain(e) or e))
+            self.log(T("Could not save the settings: %s") % (core.explain(e) or e))
 
     def body_files(self):
         """{body tag: body file the user picked} (plain copy, safe to hand to the worker)."""
@@ -514,17 +658,19 @@ class App:
             (self.body_info, self.tag(), False),
         ):
             if core.bodies()["bodies"][t].get("game"):
-                info["text"] = "comes from your game, nothing to install"
+                info["text"] = T("comes from your game, nothing to install")
                 continue
             p = self.body_files().get(t)
             if not (p and os.path.exists(p)):
                 p = core.find_body_archive(g, t) if core.is_game_dir(g) else None
             info["text"] = (
-                ("found: " + os.path.basename(p))
+                (T("found: %s") % os.path.basename(p))
                 if p
-                else "not in the game - pick its download or .archive with 'Body file...' (only read)"
+                else T(
+                    "not in the game - pick its download or .archive with 'Body file...' (only read)"
+                )
                 if src
-                else "not found in the game - install %s or use 'Body file...'"
+                else T("not found in the game - install %s or use 'Body file...'")
                 % core.body_name(t)
             )
 
@@ -546,41 +692,73 @@ class App:
         word, t = g
         if t is None:
             self.log(
-                "%s looks made for %s, which this tool can't refit from yet. Use the outfit's vanilla version if "
-                "it has one." % (core.shown_name(f), word)
+                T(
+                    "%s looks made for %s, which this tool can't refit from yet. Use the outfit's vanilla version if "
+                    "it has one."
+                )
+                % (core.shown_name(f), word)
             )
             return
         self.guesses[f] = t
         if t != self.src_tag():
-            self.src.set(core.body_name(t))
+            self.src.set(self.bname(t))
             self.show_body()
             self.log(
-                "'Outfit made for' set to %s ('%s' in the name of %s). Change it if that's wrong."
-                % (core.body_name(t), word, core.shown_name(f))
+                T(
+                    "'Outfit made for' set to %s ('%s' in the name of %s). Change it if that's wrong."
+                )
+                % (self.bname(t), word, core.shown_name(f))
             )
         if t == self.tag():
             self.log(
-                "That is also 'Your body mod': this outfit already fits %s. Pick another body under "
-                "'Your body mod' to refit it." % core.body_name(t)
+                T(
+                    "That is also 'Your body mod': this outfit already fits %s. Pick another body under "
+                    "'Your body mod' to refit it."
+                )
+                % self.bname(t)
             )
         kinds = {self.guesses[x] for x in self.lst.get(0, "end") if x in self.guesses}
         if len(kinds) > 1:
             self.log(
-                "Note: the outfits in the list look made for different bodies (%s). 'Outfit made for' counts for "
-                "all of them, so refit them in groups."
-                % ", ".join(core.body_name(k) for k in sorted(kinds))
+                T(
+                    "Note: the outfits in the list look made for different bodies (%s). 'Outfit made for' counts for "
+                    "all of them, so refit them in groups."
+                )
+                % ", ".join(self.bname(k) for k in sorted(kinds))
             )
 
     # ---- buttons ----
+    def pick_lang(self, code):
+        """Language picked: saved, and the window opens again in it (the outfit list is kept)."""
+        if code == self.lang:
+            return
+        if self.busy:
+            self.lang_box.set(languages().get(self.lang, "English"))
+            self.msg("info", T("Wait until the refit is done, then switch the language."))
+            return
+        self.rec("action", "language picked: %s" % code)
+        self.s["lang"] = code
+        self.save()
+        files = list(self.lst.get(0, "end"))
+        self.close()
+        if getattr(sys, "frozen", False):
+            cmd = [sys.executable]
+        else:
+            here = os.path.dirname(os.path.abspath(__file__))
+            cmd = [sys.executable, os.path.join(here, "outfit_refitter.py")]
+        subprocess.Popen(cmd + files)
+
     def pick_game(self):
-        d = filedialog.askdirectory(title="Choose your Cyberpunk 2077 folder")
+        d = filedialog.askdirectory(title=T("Choose your Cyberpunk 2077 folder"))
         if d:
             d = core.game_root(d)
             if not d:
                 self.msg(
                     "error",
-                    "That is not the game folder (no bin\\x64\\Cyberpunk2077.exe). Pick the 'Cyberpunk 2077' "
-                    "folder (for the Xbox app: XboxGames\\Cyberpunk 2077\\Content).",
+                    T(
+                        "That is not the game folder (no bin\\x64\\Cyberpunk2077.exe). Pick the 'Cyberpunk 2077' "
+                        "folder (for the Xbox app: XboxGames\\Cyberpunk 2077\\Content)."
+                    ),
                 )
                 return
             self.game.set(d)
@@ -589,7 +767,7 @@ class App:
 
     def pick_out(self):
         d = filedialog.askdirectory(
-            title="Choose where to save the refits", initialdir=self.out_dir()
+            title=T("Choose where to save the refits"), initialdir=self.out_dir()
         )
         if d:
             self.out.set(os.path.normpath(d))
@@ -602,15 +780,15 @@ class App:
         if core.bodies()["bodies"][t].get("game"):
             self.msg(
                 "info",
-                "%s needs no body file: its shape comes from your game."
-                % core.body_name(t),
+                T("%s needs no body file: its shape comes from your game.")
+                % self.bname(t),
             )
             return
         f = filedialog.askopenfilename(
-            title="Choose the %s download or its .archive" % core.body_name(t),
+            title=T("Choose the %s download or its .archive") % core.body_name(t),
             filetypes=[
-                ("Body mod download or .archive", "*.zip *.7z *.rar *.archive"),
-                ("All files", "*.*"),
+                (T("Body mod download or .archive"), "*.zip *.7z *.rar *.archive"),
+                (T("All files"), "*.*"),
             ],
         )
         if f:
@@ -628,7 +806,9 @@ class App:
         except Exception as e:  # a broken zip or archive
             self.msg(
                 "error",
-                "Could not read %s (%s). Pick the body mod's download or its main .archive."
+                T(
+                    "Could not read %s (%s). Pick the body mod's download or its main .archive."
+                )
                 % (os.path.basename(f), e),
             )
             return False
@@ -639,7 +819,9 @@ class App:
 
     def pick_wk(self):
         d = filedialog.askdirectory(
-            title="Choose a folder with WolvenKit.CLI.exe (optional, otherwise it is downloaded)"
+            title=T(
+                "Choose a folder with WolvenKit.CLI.exe (optional, otherwise it is downloaded)"
+            )
         )
         if d:
             exe = core.find_wk_cli(d)
@@ -650,18 +832,20 @@ class App:
             self.s["wk_existing"] = os.path.normpath(d)
             self.rec("action", "WolvenKit folder picked: %s" % d)
             self.save()
-            self.log("WolvenKit will be copied from %s on the next refit." % d)
+            self.log(T("WolvenKit will be copied from %s on the next refit.") % d)
 
     def add_files(self):
         self.add(
             [
                 os.path.normpath(f)
-                for f in filedialog.askopenfilenames(filetypes=OUTFIT_TYPES)
+                for f in filedialog.askopenfilenames(
+                    filetypes=[(T(a), b) for a, b in OUTFIT_TYPES]
+                )
             ]
         )
 
     def add_folder(self):
-        d = filedialog.askdirectory(title="Choose an unpacked outfit folder")
+        d = filedialog.askdirectory(title=T("Choose an unpacked outfit folder"))
         if d:
             self.add([os.path.normpath(d)])
 
@@ -675,17 +859,17 @@ class App:
 
     def show_help(self):
         w = tk.Toplevel(self.root)
-        w.title("Outfit Refitter - Help")
+        w.title(T("Outfit Refitter - Help"))
         w.transient(self.root)
         t = tk.Text(
-            w, width=74, height=30, wrap="word", font=("Segoe UI", 10), padx=10, pady=8
+            w, width=74, height=30, wrap=self.wrap(), font=("Segoe UI", 10), padx=10, pady=8
         )
         sb = ttk.Scrollbar(w, command=t.yview)
         t["yscrollcommand"] = sb.set
-        ttk.Button(w, text="Close", command=w.destroy).pack(side="bottom", pady=6)
+        ttk.Button(w, text=T("Close"), command=w.destroy).pack(side="bottom", pady=6)
         sb.pack(side="right", fill="y")
         t.pack(fill="both", expand=True)
-        t.insert("end", HELP_TEXT)
+        t.insert("end", LANG.get("@help") or HELP_TEXT)
         t["state"] = "disabled"
         return w
 
@@ -714,7 +898,7 @@ class App:
             p = support.write(self.out_dir(), text)
         except Exception as e:
             self.rec("error", "support report failed:\n" + traceback.format_exc())
-            self.msg("error", "Could not write the support report: %s" % e)
+            self.msg("error", T("Could not write the support report: %s") % e)
             return None
         self.rec("action", "support report saved: %s" % p)
         try:
@@ -723,8 +907,11 @@ class App:
             self.rec("error", "could not open Explorer: %r" % e)
         self.msg(
             "info",
-            "Saved. Send this file to the mod author. You can open it first to see what's inside.\n\n%s"
-            % p,
+            T(
+                "Saved. Send this file to the mod author. You can open it first to see what's inside."
+            )
+            + "\n\n"
+            + p,
         )
         return p
 
@@ -735,15 +922,19 @@ class App:
     def uninstall(self):
         items = core.installed()
         if not items:
-            self.msg("info", "This tool has not put anything into your game.")
+            self.msg("info", T("This tool has not put anything into your game."))
             return None
         w = tk.Toplevel(self.root)
-        w.title("Installed by Outfit Refitter")
+        w.title(T("Installed by Outfit Refitter"))
         ttk.Label(
             w,
-            text="Select what to remove from the game.\n"
-            "Refit = the reshaped file this tool made.\n"
-            "Original outfit = the outfit itself; this tool installed it because it was missing.",
+            text=T("Select what to remove from the game.")
+            + "\n"
+            + T("Refit = the reshaped file this tool made.")
+            + "\n"
+            + T(
+                "Original outfit = the outfit itself; this tool installed it because it was missing."
+            ),
             justify="left",
         ).pack(anchor="w", padx=8, pady=4)
         lb = tk.Listbox(w, selectmode="extended", width=90, height=12)
@@ -752,7 +943,7 @@ class App:
                 "end",
                 "%s:  %s   (%s%s)"
                 % (
-                    "Original outfit" if e.get("kind") == "original" else "Refit",
+                    T("Original outfit") if e.get("kind") == "original" else T("Refit file"),
                     e.get("rel", e["file"]),
                     e["outfit"] + ", " if e.get("outfit") else "",
                     e["date"],
@@ -773,11 +964,11 @@ class App:
 
         bf = ttk.Frame(w)
         bf.pack(fill="x", padx=8, pady=6)
-        ttk.Button(bf, text="Remove selected", command=rm).pack(side="left")
-        ttk.Button(bf, text="Select all", command=lambda: lb.select_set(0, "end")).pack(
+        ttk.Button(bf, text=T("Remove selected"), command=rm).pack(side="left")
+        ttk.Button(bf, text=T("Select all"), command=lambda: lb.select_set(0, "end")).pack(
             side="left", padx=4
         )
-        ttk.Button(bf, text="Close", command=w.destroy).pack(side="right")
+        ttk.Button(bf, text=T("Close"), command=w.destroy).pack(side="right")
         w.lb, w.remove = lb, rm  # for the self-test
         return w
 
@@ -790,7 +981,9 @@ class App:
             )
             self.msg(
                 "error",
-                "Something went wrong in the window. The details are in the log at the bottom.",
+                T(
+                    "Something went wrong in the window. The details are in the log at the bottom."
+                ),
             )
         except Exception:
             pass
@@ -819,21 +1012,24 @@ class App:
     def start(self):
         if self.busy:  # the button says 'Stop' while a refit runs
             self.rec("action", "Stop clicked")
-            self.log("Stopping ...")
+            self.log(T("Stopping ..."))
             self.cancel.set()
             core.stop_tools()
             self.go["state"] = "disabled"
             return
         files = list(self.lst.get(0, "end"))
         if not files:
-            self.msg("info", "Add at least one outfit first.")
+            self.msg("info", T("Add at least one outfit first."))
             return
         if self.src_tag() == self.tag():
             self.msg(
                 "info",
-                "'Outfit made for' and 'Your body mod' are both %s, so there is nothing to refit.\n\n"
-                "Set 'Outfit made for' to the body the outfit was made for."
-                % self.body.get(),
+                T(
+                    "'Outfit made for' and 'Your body mod' are both %s, so there is nothing to refit."
+                )
+                % self.body.get()
+                + "\n\n"
+                + T("Set 'Outfit made for' to the body the outfit was made for."),
             )
             return
         self.save()
@@ -856,7 +1052,7 @@ class App:
             ),
         )
         self.busy = True
-        self.go.config(text="Stop")
+        self.go.config(text=T("Stop"))
         self.prog["value"] = 0
         self.cancel = threading.Event()
         args = (
@@ -922,35 +1118,42 @@ class App:
             ok = [r for r in res if r[1]]
             put("")
             put(
-                "Finished: %d of %d outfit(s) refit. Files are in: %s"
+                T("Finished: %d of %d outfit(s) refit. Files are in: %s")
                 % (len(ok), len(res), out)
             )
             if ok and not inst:
                 put(
-                    "To use them, copy the .archive files (and the .xl files next to them) into <game>\\archive\\pc\\mod (or tick 'Install')."
+                    T(
+                        "To use them, copy the .archive files (and the .xl files next to them) into <game>\\archive\\pc\\mod (or tick 'Install')."
+                    )
                 )
             for r in res:
                 if r[2].startswith(("incomplete: ", "nothing could be refit: ")):
-                    put("%s is not complete: %s" % (core.shown_name(r[0]), r[2].split(": ", 1)[1]))
+                    put(
+                        T("%s is not complete: %s")
+                        % (core.shown_name(r[0]), r[2].split(": ", 1)[1])
+                    )
             for r in res:
                 if r[3]:
                     put(core.MISSING_TEXT % core.shown_name(r[0]))
             if ok:
                 put(
-                    "Refits are for your own game only. Please don't upload refits of other people's outfits "
-                    "without the outfit author's permission."
+                    T(
+                        "Refits are for your own game only. Please don't upload refits of other people's outfits "
+                        "without the outfit author's permission."
+                    )
                 )
             q.put(("done", [(r[0], r[1]) for r in res]))
         except core.ToolError as e:
-            put("Stopped: %s" % e)
+            put(T("Stopped: %s") % e)
             q.put(("error", str(e)))
         except Exception as e:
             why = core.explain(e)
             put(
-                ("Stopped: %s\n" % why if why else "Unexpected error:\n")
+                (T("Stopped: %s") % why + "\n" if why else T("Unexpected error:") + "\n")
                 + traceback.format_exc()
             )
-            q.put(("error", why or "Unexpected error, see the log."))
+            q.put(("error", why or T("Unexpected error, see the log.")))
 
     def room_mm(self):
         """'Adjust room at the chest' in mm: 0.0 when unticked or the text is no number."""
@@ -966,7 +1169,9 @@ class App:
             self.pasties_state = want
             self.pasties_box.config(state=want)
         want = "readonly" if self.room_on.get() else "disabled"
-        if want != self.room_state:  # the value list is only active while the box is ticked
+        if (
+            want != self.room_state
+        ):  # the value list is only active while the box is ticked
             self.room_state = want
             self.room_box.config(state=want)
         try:
@@ -978,7 +1183,7 @@ class App:
                     self.prog["value"] = v
                 else:
                     self.busy = False
-                    self.go.config(text="Refit", state="normal")
+                    self.go.config(text=T("Refit"), state="normal")
                     self.prog["value"] = 1.0 if kind == "done" else self.prog["value"]
                     if (
                         kind == "done"
@@ -1117,7 +1322,7 @@ def drive(
                 and any(stop_on in m for m in lines)
             ):
                 log("  clicking 'Stop' during the refit")
-                state["stopped"] = app.go["text"] == "Stop"
+                state["stopped"] = app.go["text"] == T("Stop")
                 app.go.invoke()
             elif close_on and app.busy and any(close_on in m for m in lines):
                 log("  closing the window during the refit (WM_CLOSE)")
@@ -1236,9 +1441,17 @@ def room_test(log):
     saved = dict(app.s)
     steps = [
         (lambda: (app.room_on.set(False), app.room.set("+0.0")), None),
-        (lambda: seen.update(off=str(app.room_box.cget("state")), v0=app.room_mm()), None),
+        (
+            lambda: seen.update(off=str(app.room_box.cget("state")), v0=app.room_mm()),
+            None,
+        ),
         (lambda: app.room_on.set(True), None),
-        (lambda: seen.update(on=str(app.room_box.cget("state")), n=len(app.room_box.cget("values"))), None),
+        (
+            lambda: seen.update(
+                on=str(app.room_box.cget("state")), n=len(app.room_box.cget("values"))
+            ),
+            None,
+        ),
         (lambda: app.room.set("+2.0"), None),
         (lambda: seen.update(v2=app.room_mm()), None),
         (lambda: app.room.set("abc"), None),
@@ -1246,19 +1459,59 @@ def room_test(log):
         (lambda: app.room.set("99"), None),
         (lambda: seen.update(vhigh=app.room_mm()), None),
         (lambda: app.room.set("-1,5"), None),
-        (lambda: (seen.update(vneg=app.room_mm()), app.save(), seen.update(s_on=app.s.get("chest_room_on"), s_v=app.s.get("chest_room"))), None),
+        (
+            lambda: (
+                seen.update(vneg=app.room_mm()),
+                app.save(),
+                seen.update(
+                    s_on=app.s.get("chest_room_on"), s_v=app.s.get("chest_room")
+                ),
+            ),
+            None,
+        ),
         (lambda: (app.pasties_on.set(False), app.pasties.set("+0")), None),
-        (lambda: seen.update(p_off=str(app.pasties_box.cget("state")), p0=app.pasties_mm()), None),
+        (
+            lambda: seen.update(
+                p_off=str(app.pasties_box.cget("state")), p0=app.pasties_mm()
+            ),
+            None,
+        ),
         (lambda: (app.pasties_on.set(True), app.pasties.set("+10")), None),
-        (lambda: seen.update(p_on=str(app.pasties_box.cget("state")), p_n=len(app.pasties_box.cget("values")), p10=app.pasties_mm()), None),
+        (
+            lambda: seen.update(
+                p_on=str(app.pasties_box.cget("state")),
+                p_n=len(app.pasties_box.cget("values")),
+                p10=app.pasties_mm(),
+            ),
+            None,
+        ),
         (lambda: app.pasties.set("xyz"), None),
         (lambda: seen.update(p_bad=app.pasties_mm()), None),
         (lambda: app.pasties.set("-99"), None),
         (lambda: (seen.update(p_low=app.pasties_mm()), app.pasties.set("-7")), None),
-        (lambda: (app.save(), seen.update(ps_on=app.s.get("pasties_on"), ps_v=app.s.get("pasties_shift")), app.pasties_on.set(False)), None),
-        (lambda: seen.update(p_off2=str(app.pasties_box.cget("state")), p_voff=app.pasties_mm()), None),
+        (
+            lambda: (
+                app.save(),
+                seen.update(
+                    ps_on=app.s.get("pasties_on"), ps_v=app.s.get("pasties_shift")
+                ),
+                app.pasties_on.set(False),
+            ),
+            None,
+        ),
+        (
+            lambda: seen.update(
+                p_off2=str(app.pasties_box.cget("state")), p_voff=app.pasties_mm()
+            ),
+            None,
+        ),
         (lambda: app.room_on.set(False), None),
-        (lambda: seen.update(off2=str(app.room_box.cget("state")), voff=app.room_mm()), None),
+        (
+            lambda: seen.update(
+                off2=str(app.room_box.cget("state")), voff=app.room_mm()
+            ),
+            None,
+        ),
     ]
 
     def step(i):
@@ -1276,12 +1529,38 @@ def room_test(log):
     root.mainloop()
     del root
     gc.collect()
-    want = dict(off="disabled", v0=0.0, on="readonly", n=17, v2=2.0, vbad=0.0, vhigh=6.0, vneg=-1.5, s_on=True, s_v=-1.5, off2="disabled", voff=0.0,
-                p_off="disabled", p0=0, p_on="readonly", p_n=61, p10=10, p_bad=0, p_low=-30, ps_on=True, ps_v=-7, p_off2="disabled", p_voff=0)
+    want = dict(
+        off="disabled",
+        v0=0.0,
+        on="readonly",
+        n=17,
+        v2=2.0,
+        vbad=0.0,
+        vhigh=6.0,
+        vneg=-1.5,
+        s_on=True,
+        s_v=-1.5,
+        off2="disabled",
+        voff=0.0,
+        p_off="disabled",
+        p0=0,
+        p_on="readonly",
+        p_n=61,
+        p10=10,
+        p_bad=0,
+        p_low=-30,
+        ps_on=True,
+        ps_v=-7,
+        p_off2="disabled",
+        p_voff=0,
+    )
     for k, v in want.items():
         if seen.get(k) != v:
             bad.append("%s: %r, expected %r" % (k, seen.get(k), v))
-    log("  room at the chest / move pasties controls: %s" % ("OK" if not bad else "; ".join(bad)))
+    log(
+        "  room at the chest / move pasties controls: %s"
+        % ("OK" if not bad else "; ".join(bad))
+    )
     return bad
 
 
@@ -1297,7 +1576,12 @@ def main(files=(), close_after_ms=None):
         ttk.Style().theme_use("vista")
     except tk.TclError:
         pass
-    App(root, [os.path.abspath(f) for f in files if os.path.exists(f)])
+    s = core.load_settings()
+    App(
+        root,
+        [os.path.abspath(f) for f in files if os.path.exists(f)],
+        lang=s.get("lang") or windows_lang(),
+    )
     if close_after_ms:  # used by the self-test to prove the window starts
         root.after(close_after_ms, root.destroy)
     root.mainloop()

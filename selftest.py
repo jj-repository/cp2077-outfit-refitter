@@ -39,7 +39,7 @@ with refits you trust (e.g. ones made by hand).
     its .xl (pair OUTFIT -> EVE) and the incomplete result (lone ARCHIVE without its .xl -> EVE).
 Exit code 0 = everything passed."""
 
-import glob, os, re, shutil, struct, sys, tempfile, traceback, zipfile
+import glob, json, os, re, shutil, struct, sys, tempfile, traceback, zipfile
 
 
 def opt_all(a, k):
@@ -565,7 +565,9 @@ def check_recover_names(rdar, refit):
         for n, body in (
             (r"my\shirt.mesh", b"x"),
             (r"my\shirt.ent", b"CR2W..*my/shirt.mesh.."),
-            (r"my\shirt.app", b"x"),
+            (r"my\shirt.app", b"CR2W..*my/pants_{gender}_{body}.mesh.."),
+            (r"my\pants_w_angel.mesh", b"x"),
+            (r"my\pants_m_base_body.mesh", b"x"),
             (r"..\..\evil.mesh", b"x"),
             (r"my\unknown.xbm", b"x"),
         ):
@@ -575,8 +577,14 @@ def check_recover_names(rdar, refit):
         with open(arc[:-8] + ".xl", "w") as f:
             f.write("x: my/shirt.app ..\\..\\evil.mesh\n")
         found, left = refit.recover_names(src, [arc])
-        assert (found, left) == (3, 2), (found, left)
-        for n in (r"my\shirt.mesh", r"my\shirt.ent", r"my\shirt.app"):
+        assert (found, left) == (5, 2), (found, left)
+        for n in (
+            r"my\shirt.mesh",
+            r"my\shirt.ent",
+            r"my\shirt.app",
+            r"my\pants_w_angel.mesh",
+            r"my\pants_m_base_body.mesh",
+        ):
             assert os.path.isfile(os.path.join(src, n)), n
         assert not os.path.exists(os.path.join(t, "evil.mesh"))
     finally:
@@ -2300,15 +2308,26 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
             # not taken from the engine's own fit report: a vertex that was clearly above the source body (0.5 mm)
             # is not inside the body the game shows (0.1 mm), triangle-exact, within 2 cm of the skin. An inner
             # chest garment is checked against the normal body (the game shows that under a chest item).
-            log("  (1.9 rule, for information: %d below its floors / inside the body mesh)" % bad)
-            shown_body = cages[tag] if no_top and any("worn next to the skin" in m for m in seen) else body
+            log(
+                "  (1.9 rule, for information: %d below its floors / inside the body mesh)"
+                % bad
+            )
+            shown_body = (
+                cages[tag]
+                if no_top and any("worn next to the skin" in m for m in seen)
+                else body
+            )
             spos = {}
-            for k, arc in enumerate(core.prepare_input(inp, os.path.join(work, "srcin"), lambda m: None)):
+            for k, arc in enumerate(
+                core.prepare_input(inp, os.path.join(work, "srcin"), lambda m: None)
+            ):
                 spos.update(positions(wk, game, arc, os.path.join(work, "sp%d" % k)))
             sx, tx = core.xl_name("vanilla"), core.xl_name(tag)
             bad = cmp = meshes = 0
             for name, parts in sorted(pos.items()):
-                sp = spos.get(name) or spos.get(name.replace("_%s.mesh" % tx, "_%s.mesh" % sx))
+                sp = spos.get(name) or spos.get(
+                    name.replace("_%s.mesh" % tx, "_%s.mesh" % sx)
+                )
                 if sp is None or [len(x) for x in sp] != [len(x) for x in parts]:
                     continue
                 h0 = refit.skin_height(np.vstack(sp), cages["vanilla"])[0]
@@ -2317,16 +2336,29 @@ def chest_test(core, wk, game, spec, run_case, barch, log, fails):
                 n_in = int((was & (h1 < -0.0001)).sum())
                 meshes, cmp, bad = meshes + 1, cmp + int(was.sum()), bad + n_in
                 if n_in:
-                    log("    %-44s %d of %d vertices that were above the source skin are inside the shown body" % (os.path.basename(name)[:44], n_in, int(was.sum())))
-            log("  own measurement: %d mesh(es), %d vertices near the skin compared, inside the shown body: %d" % (meshes, cmp, bad))
+                    log(
+                        "    %-44s %d of %d vertices that were above the source skin are inside the shown body"
+                        % (os.path.basename(name)[:44], n_in, int(was.sum()))
+                    )
+            log(
+                "  own measurement: %d mesh(es), %d vertices near the skin compared, inside the shown body: %d"
+                % (meshes, cmp, bad)
+            )
             if not meshes:
                 # the source archive has no file names inside (old packing): its meshes can't be matched by name.
                 # Then the engine's own fit report is all there is; the log says so.
                 rx = re.compile(r"fit: ([0-9.]+) % inside")
-                vals = [float(m.group(1)) for line in seen for m in [rx.search(line)] if m]
+                vals = [
+                    float(m.group(1)) for line in seen for m in [rx.search(line)] if m
+                ]
                 bad = sum(v > 0.05 for v in vals) if vals else 1
-                log("  (source meshes can't be matched by name: judged by the fit reports of %d mesh(es), most inside %.1f %%)" % (len(vals), max(vals, default=0)))
-            elif bad <= cmp // 2000:  # up to 1 in 2,000: measurement noise at folds of the garment itself
+                log(
+                    "  (source meshes can't be matched by name: judged by the fit reports of %d mesh(es), most inside %.1f %%)"
+                    % (len(vals), max(vals, default=0))
+                )
+            elif (
+                bad <= cmp // 2000
+            ):  # up to 1 in 2,000: measurement noise at folds of the garment itself
                 bad = 0
         if bad:
             log("FAIL: %d garment vertices inside the clothed body" % bad)
@@ -2956,6 +2988,66 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
         shutil.rmtree(work, ignore_errors=True)
 
 
+
+def lang_keys():
+    r"""{English text: English text} for every text the window shows: T("..."), button texts, the '?' tips, the
+    two body labels, body names, file-type names, and "@help" (the Help text). This is lang\en.json, the file a
+    translator copies."""
+    import ast, gui
+
+    tree = ast.parse(open(gui.__file__, encoding="utf-8").read())
+    keys = []
+
+    def lit(n):
+        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+
+    for n in ast.walk(tree):
+        if isinstance(n, ast.Call):
+            f = n.func
+            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            if name == "T" and n.args:
+                keys.append(lit(n.args[0]))
+            elif name == "button" and len(n.args) > 1:
+                keys.append(lit(n.args[1]))
+            elif name == "tip_icon" and len(n.args) > 1:
+                keys.append(lit(n.args[1]))
+        elif isinstance(n, ast.For) and isinstance(n.iter, ast.Tuple):  # the '?' tips, the body labels
+            for e in n.iter.elts:
+                if isinstance(e, ast.Tuple):
+                    keys += [lit(x) for x in e.elts if lit(x) and lit(x)[0].isupper()]  # not "body", "zip box "
+    keys += [b["name"] for b in __import__("core").bodies()["bodies"].values()]
+    keys += [a for a, b in gui.OUTFIT_TYPES]
+    out = {k: k for k in keys if k}
+    out["@help"] = gui.HELP_TEXT
+    return out
+
+
+def check_langs():
+    r"""lang\en.json lists exactly the window's texts, and every translation has the same %-placeholders as the
+    English text (else the window would crash on that text). -> [problems]"""
+    import gui, re
+
+    bad = []
+    keys = lang_keys()
+    en = json.load(open(os.path.join(gui.LANG_DIR, "en.json"), encoding="utf-8"))
+    en.pop("_language", None)
+    if en != keys:
+        bad.append("lang/en.json is out of date: run  python outfit_refitter.py --selftest --lang-template")
+    ph = lambda t: sorted(re.findall(r"%[-+ #0]*\d*(?:\.\d+)?[sdfr%]", t))
+    for code in gui.languages():
+        if code == "en":
+            continue
+        tr = json.load(open(os.path.join(gui.LANG_DIR, code + ".json"), encoding="utf-8"))
+        for k, v in tr.items():
+            if k in keys and ph(k) != ph(v):
+                bad.append("%s: placeholders differ in %r" % (code, k[:50]))
+            elif not k.startswith("_") and k not in keys:
+                bad.append("%s: text no longer in the window: %r" % (code, k[:50]))
+        missing = [k for k in keys if k not in tr]
+        if missing:
+            bad.append("%s: %d text(s) not translated, e.g. %r" % (code, len(missing), missing[0][:50]))
+    return bad
+
 def main(a):
     if opt(a, "--home"):
         os.environ["BODYREFIT_HOME"] = os.path.abspath(opt(a, "--home"))
@@ -2964,6 +3056,17 @@ def main(a):
     log = lambda m: print(m, flush=True)
     fails = []
     log("Outfit Refitter %s self-test" % core.VERSION)
+    if "--lang-template" in a:  # (re)write lang\en.json from the window's texts
+        import gui
+
+        with open(os.path.join(gui.LANG_DIR, "en.json"), "w", encoding="utf-8") as f:
+            json.dump(dict({"_language": "English"}, **lang_keys()), f, ensure_ascii=False, indent=1)
+        log("lang/en.json written")
+        return 0
+    bad = check_langs()
+    log("languages %s" % ("OK" if not bad else "FAIL: " + "; ".join(bad)))
+    if bad:
+        fails.append("languages")
     try:
         check_variants(core)
         log("download-variant selection OK")
@@ -2983,11 +3086,43 @@ def main(a):
         log("FAIL rigid parts: %s" % (e,))
         fails.append("rigid")
     try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
-        got = [core.chest_room_value(True, x) for x in ("+2.0", "-1,5", "abc", "", "nan", "inf", "-inf", "1e999", "99", "-99")]
+        got = [
+            core.chest_room_value(True, x)
+            for x in (
+                "+2.0",
+                "-1,5",
+                "abc",
+                "",
+                "nan",
+                "inf",
+                "-inf",
+                "1e999",
+                "99",
+                "-99",
+            )
+        ]
         assert got == [2.0, -1.5, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 6.0, -2.0], got
-        got = [core.pasties_value(True, x) for x in ("+10", "-7", "abc", "", "nan", "inf", "-inf", "1e999", "99", "-99", "2.4")]
+        got = [
+            core.pasties_value(True, x)
+            for x in (
+                "+10",
+                "-7",
+                "abc",
+                "",
+                "nan",
+                "inf",
+                "-inf",
+                "1e999",
+                "99",
+                "-99",
+                "2.4",
+            )
+        ]
         assert got == [10, -7, 0, 0, 0, 0, 0, 0, 30, -30, 2], got
-        assert core.chest_room_value(False, "3") == 0.0 and core.pasties_value(False, "5") == 0
+        assert (
+            core.chest_room_value(False, "3") == 0.0
+            and core.pasties_value(False, "5") == 0
+        )
         log("chest option values (wrong / endless / out-of-range input) OK")
     except Exception as e:
         log("FAIL chest option values: %r" % (e,))

@@ -371,9 +371,13 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
     F = np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
     X, inv, E = fit2.weld(X0, F)
     A = fit2.laplacian(len(X), E)[1] if len(E) else None
-    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
+    deg = (
+        np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
+    )
     lifted = np.zeros(len(X), bool)
-    for _ in range(4):  # a lifted vertex can land over another skin spot: again until nothing moves
+    for _ in range(
+        4
+    ):  # a lifted vertex can land over another skin spot: again until nothing moves
         ho, fo, n = skin_height(X, tgt)
         need = np.zeros(len(X))
         for i, L in enumerate(ftree.query_ball_point(fo, reach)):
@@ -700,7 +704,10 @@ ENGINE = 2  # 2: fit 2.0 (fit2.py); 1: the 1.9 engine (move), kept for compariso
 # looked the same (the game shows the normal chest under a chest item either way), so the author's garment-support
 # data stays as it is.
 PAINT_CAP = False
-LAYER_SPREAD = (16, 0.9)  # rings of neighbours / share passed on per ring (Pt5 jacket: 561 -> 493 turned triangles)
+LAYER_SPREAD = (
+    16,
+    0.9,
+)  # rings of neighbours / share passed on per ring (Pt5 jacket: 561 -> 493 turned triangles)
 LAYER_MESH = True  # spread the lift over inner layers over the mesh (layer_push_mesh); False: vertex by vertex
 
 
@@ -720,7 +727,9 @@ def crush_zone(spec):
     return _CORR[k]
 
 
-def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None):
+def refit_lods(
+    parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None
+):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
     together (shared seams stay closed). shown: target body shapes to clear (default [tgt]). A part may carry
@@ -767,18 +776,28 @@ def refit_lods(parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, no
             slide_ok = info["slid"] is True  # the other LODs of this mesh follow
         if notes is not None and info.get("shifted"):
             notes.append("shifted")
-        if notes is not None and info.get("slid") == "too big" and "slide: too big" not in notes:
+        if (
+            notes is not None
+            and info.get("slid") == "too big"
+            and "slide: too big" not in notes
+        ):
             notes.append("slide: too big")
         sq = info.get("squashed") or [None] * len(ix)
         rigid += info["rigid"]
         before = [Q.copy() for Q in Qs] if inner else None
         if inner and LAYER_MESH and all(p.get("F") is not None for p in grp):
-            lifted += layer_push_mesh(Qs, [p["F"] for p in grp], inner.get(lod, inner.get(1)), tgt)
+            lifted += layer_push_mesh(
+                Qs, [p["F"] for p in grp], inner.get(lod, inner.get(1)), tgt
+            )
         elif inner:
             for Q in Qs:
                 lifted += layer_push(Q, inner.get(lod, inner.get(1)), tgt)
-        for k, (i, Q, m, r, h, g) in enumerate(zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq)):
-            if inner and g is not None:  # the squashed shape is lifted over the inner layers by the same amount
+        for k, (i, Q, m, r, h, g) in enumerate(
+            zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq)
+        ):
+            if (
+                inner and g is not None
+            ):  # the squashed shape is lifted over the inner layers by the same amount
                 g += Q - before[k]
             out[i], rots[i], h0s[i], sqs[i] = Q, r, h, g
             pushed += int(m.sum())
@@ -908,7 +927,9 @@ def refit_glb(
         for i, ti in sq:
             full[i]["delta"] = read(d, j, b, ti)
         notes = []
-        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(full, src, tgt, inner, shown, extra, shift, notes)
+        Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(
+            full, src, tgt, inner, shown, extra, shift, notes
+        )
         if stats is not None:
             if "shifted" in notes:
                 stats["shifted"] = True
@@ -1801,6 +1822,29 @@ def buffer_gate(arch, src_of, patched=None):
 DEPOT_PATH = re.compile(rb"[A-Za-z0-9_\-\\/.{}]{4,}\.[a-z0-9_]{2,12}")
 
 
+# ArchiveXL dynamic paths ("*x_{gender}.mesh"): the archive holds the filled-in files, so names are matched for
+# every value. ponytail: only the placeholders below; an unknown one leaves the path as it is.
+PLACEHOLDERS = {
+    "gender": ("w", "m"),
+    "camera": ("tpp", "fpp"),
+    "feet": ("flat", "lifted", "high", "flat_shoes"),
+    "arms": ("base_arms", "mantis_blades", "monowire", "projectile_launcher"),
+}
+
+
+def placeholder_paths(n):
+    """Every filled-in version of path n (n itself when it has no known placeholder)."""
+    out = [n]
+    if "{" not in n:
+        return out
+    for k, vals in dict(
+        PLACEHOLDERS, body=tuple({xl_name(t) for t in bodies()["bodies"]})
+    ).items():
+        tag = "{%s}" % k
+        out = [o.replace(tag, v) for o in out for v in vals] if tag in n else out
+    return out
+
+
 def recover_names(src, arcs):
     r"""Old archives (game 1.6 era) have no file-name list, so WolvenKit unbundles their own files as <hash>.bin
     (vanilla paths it knows are already named). Every depot path mentioned inside the extracted files, the .xl next
@@ -1831,9 +1875,10 @@ def recover_names(src, arcs):
             continue
         for m in DEPOT_PATH.finditer(open(t, "rb").read()):
             n = m.group().decode("latin-1").lstrip("*").replace("/", "\\").lower()
-            h = rdar.fnv(n)
-            if h in bins and h not in names:
-                names[h] = n
+            for v in placeholder_paths(n):
+                h = rdar.fnv(v)
+                if h in bins and h not in names:
+                    names[h] = v
     found = 0
     for h, n in names.items():
         dst = os.path.normpath(os.path.join(src, n))
@@ -2460,7 +2505,10 @@ def refit_mod(
             if also and role == "inner":
                 # an innermost chest garment: the game shows the normal chest under a chest item (tested in game on
                 # Angel and EVE), so the garment fits that shape alone, as tight as its author made it
-                shown, red_cap = [nip(c_tgt)], PAINT_CAP and bool(bodies()["bodies"][tgt].get("cap_red"))
+                shown, red_cap = (
+                    [nip(c_tgt)],
+                    PAINT_CAP and bool(bodies()["bodies"][tgt].get("cap_red")),
+                )
             else:
                 shown = [nip(c_tgt)] + ([nip(also)] if also else [])
             if also and role not in said:
@@ -2482,7 +2530,13 @@ def refit_mod(
             parts = list(zip(own.lods, np.split(pts, cut)))
             if ENGINE == 2:
                 Qs, pushed, lifted = refit_lods(
-                    [dict(lod=lod, P=P) for lod, P in parts], c_src, c_tgt, inner, shown, chest_room / 1000.0, pasties_shift / 1000.0
+                    [dict(lod=lod, P=P) for lod, P in parts],
+                    c_src,
+                    c_tgt,
+                    inner,
+                    shown,
+                    chest_room / 1000.0,
+                    pasties_shift / 1000.0,
                 )[:3]
             else:
                 Qs, pushed, lifted = refit_parts(parts, c_src, c_tgt, inner, also)
@@ -2516,7 +2570,18 @@ def refit_mod(
         try:
             stats = {}
             nv, pushed, lifted, parts, copied, gs = refit_glb(
-                g, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap, stats, chest_room / 1000.0, pasties_shift / 1000.0
+                g,
+                tglb,
+                c_src,
+                c_tgt,
+                inner,
+                copy_moves,
+                also,
+                shown,
+                red_cap,
+                stats,
+                chest_room / 1000.0,
+                pasties_shift / 1000.0,
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
             skipped.append(
@@ -2542,9 +2607,14 @@ def refit_mod(
 
             log("    " + fit2.report_text(stats))
             if stats.get("slide_skipped"):
-                log("    (too many vertices for the sliding step: placed by the skin spots alone)")
+                log(
+                    "    (too many vertices for the sliding step: placed by the skin spots alone)"
+                )
             if stats.get("shifted"):
-                log("    a small chest piece: moved %d mm %s along the skin" % (abs(pasties_shift), "up" if pasties_shift > 0 else "down"))
+                log(
+                    "    a small chest piece: moved %d mm %s along the skin"
+                    % (abs(pasties_shift), "up" if pasties_shift > 0 else "down")
+                )
         shutil.copy(meshes[s], os.path.join(pack, t))
         done.append((s, t))
         if s in slots:

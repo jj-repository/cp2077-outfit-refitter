@@ -183,7 +183,7 @@ first to see what's inside.
 - **Files starting with `!!!`** replace the outfit's meshes. They load before most mods. If another mod
   also replaces the same clothing, whichever loads first wins.
 - **Re-run after updates**: if the clothing mod or your body mod gets updated, refit the outfit again.
-- **Known issue in 2.0: tops under jackets.** A refit top worn under a jacket can poke through the jacket in small spots. The top alone is fine.
+- **Known issue: tops under jackets.** A refit top worn under a jacket can poke through the jacket in small spots. The top alone is fine.
 - **Gloves and tight hands** can look a little puffy, because the tool pushes clothing slightly out of the skin.
 - **Layered outfits** (since 1.6): when an outfit has several layers, for example a top, a shirt over it and a
   jacket, the tool keeps each layer 1 mm above the ones under it, so inner layers don't poke through. It reads the
@@ -207,6 +207,12 @@ first to see what's inside.
 - **Rig mods that change the breast area** (for example "All the Rigs") and breast physics mods: Hyst says they make
   some clothes clip with these bodies, mostly when V moves. The tool finds such mods in your game and says so in the
   log; keep **Make clothes move with the body** ticked so tight clothes follow those movements.
+
+## Translations
+
+The window, its tips and the Help come in English, Deutsch, Français, Español, Português (Brasil), Polski, Русский, 简体中文, 日本語 and Italiano. The tool starts in your Windows language; pick another one with the list at the top right of the window. The log of a refit stays in English, so support reports stay readable.
+
+To add or improve a language, copy `lang/en.json` to `lang/<code>.json` (for example `nl.json`), set `"_language"` to the language's own name and translate every value; keep the keys, and keep each `%s` / `%d`. `"@help"` is the whole Help text. Put the file into the tool's `lang` folder (in the Windows version: `_internal\lang`), restart, pick it. Texts you leave out stay English. Send the file as a GitHub issue or pull request.
 
 ## Please respect the authors
 
