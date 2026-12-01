@@ -1348,7 +1348,7 @@ def gui_install_tests(core, gui, a, log, fails):
         shown = gui.drive_uninstall(log)
         check(
             "uninstall list shows refit and original",
-            any(x.startswith("Refit:") for x in shown)
+            any(x.startswith("Refit file:") for x in shown)
             and any(x.startswith("Original outfit:") for x in shown),
         )
         check(
