@@ -31,6 +31,7 @@ from core import (
     ToolError,
     bodies,
     body_name,
+    male_body,
     run,
     shape_cage,
     xl_beside,
@@ -46,6 +47,20 @@ MALE = re.compile(
     r"|[\\/_]m_(adonis|aeiou|atlas|gymfiend|lush|big|vanilla)\b|_mbb",
     re.I,
 )  # 'ma' / 'pma': the game's own names (man average, player man average), as in t1_001_ma_shirt, t0_000_pma_base
+
+
+FEMALE = re.compile(r"(^|[\\/_])p?wa([_\\/.]|$)|[\\/_]w_base_body|_female[_.]", re.I)
+
+
+def is_female(k, meshes):
+    """Is mesh path k for female V (the mirror of is_male, for a male target)? Named so ('wa', 'pwa', w_base_body,
+    _female), or the same name with the word 'w' ('wa', 'pwa') turned into 'm' ('ma', 'pma') is another mesh of the
+    outfit."""
+    if FEMALE.search(k):
+        return True
+    d, _, b = k.rpartition("\\")
+    rx = r"(^|_)(p?)w(a?)(?=[_.])"
+    return bool(re.search(rx, b)) and (d + "\\" if d else "") + re.sub(rx, r"\1\2m\3", b) in meshes
 
 
 def is_male(k, meshes):
@@ -305,6 +320,18 @@ def settle(Q, tgt, off):
 def body_key(tgt):
     """bodies.json key of the body whose shape tgt is (its cage folder name)."""
     return os.path.basename(os.path.dirname(tgt.split(";")[0].split("|")[0]))
+
+
+def match_mode(spec):
+    """How the body whose shape spec is is matched to other bodies (bodies.json 'match'): 'uv' (the same UV, default),
+    'nearest' (nearest-point projection: its UVs are laid out differently from the game's) or 'fill' (UV where a body
+    part's UVs match, the rest filled smoothly from there and put onto the skin: Elegy's torso)."""
+    return bodies()["bodies"].get(body_key(spec), {}).get("match", "uv")
+
+
+def body_opt(spec, name):
+    """A per-body engine switch of the body whose shape spec is (bodies.json; absent = off)."""
+    return bodies()["bodies"].get(body_key(spec), {}).get(name)
 
 
 FEET_Y = 0.35  # m above the ground: up to here, a different feet state (flat / raised) is normal
@@ -1991,7 +2018,7 @@ def tweak_items(paths):
     return items
 
 
-def garment_slots(src, js, items, sx, wk, game):
+def garment_slots(src, js, items, sx, wk, game, g="w"):
     r"""{mesh path (as in src, source body's member for {body} meshes): outfit slot} for the meshes of the outfit's
     clothing records `items`: record entityName -> the ArchiveXL factory .csv's .ent -> every .ent / .app it refers to
     (serialized JSON in js, mirroring src) -> meshes. A mesh claimed by records with different slots gets none.
@@ -2038,7 +2065,7 @@ def garment_slots(src, js, items, sx, wk, game):
                 seen.add(n)
                 for r in refs.get(n, ()):
                     if r.endswith(".mesh"):
-                        m = r.replace("{gender}", "w").replace("{body}", sx)
+                        m = r.replace("{gender}", g).replace("{body}", sx)
                         claims.setdefault(m, set()).add(slot)
                     else:
                         todo.append(r)
@@ -2191,12 +2218,15 @@ def unread_warning(unread, jobs, skipped):
     )
 
 
-def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod already has a version for that body"):
+def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod already has a version for that body", g="w"):
     """Which meshes to refit: meshes {rel path: file}, dyn: the outfit's ArchiveXL {body} paths, sx / tx: the {body}
-    names of the source and target body. -> (jobs [(source rel path, target rel path)], skipped [(path, why)])."""
+    names of the source and target body, g: ArchiveXL {gender} of the target V ("w" female, "m" male: then the
+    outfit's female meshes are skipped instead of its male ones).
+    -> (jobs [(source rel path, target rel path)], skipped [(path, why)])."""
     jobs, covered, skipped = [], set(), []
+    other = (lambda k: is_female(k, meshes), "female mesh") if g == "m" else (lambda k: is_male(k, meshes), "male mesh")
     for pat in sorted(dyn):
-        pat = pat.replace("{gender}", "w")  # ArchiveXL: female V -> "w"
+        pat = pat.replace("{gender}", g)  # ArchiveXL: female V -> "w", male V -> "m"
         try:
             fam, pairs = family_pairs(pat, meshes, sx, tx)
         except re.error:
@@ -2206,8 +2236,8 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
         if not pairs:
             skipped.append((pat, "no %s mesh to start from" % sx))
         for s, t in pairs:
-            if is_male(s, meshes):
-                skipped.append((s, "male mesh"))
+            if other[0](s):
+                skipped.append((s, other[1]))
             elif t in meshes and not (replace_own and s in meshes):
                 skipped.append((t, own_version))
             elif s in meshes:
@@ -2217,7 +2247,7 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
     named = {s for s, _ in jobs} | {k for k, _ in skipped}
     for k in sorted(covered - named):
         skipped.append((k, "the outfit's own file for another body (or state) of an ArchiveXL family, left as it is"))
-    body_files = {m.lower() for m in bodies()["meshes"]} | {
+    body_files = {m.lower() for m in bodies()["meshes"] + bodies().get("meshes_male", [])} | {
         m.lower()
         for b in bodies()["bodies"].values()
         for m in b.get("shapes", {}).values()
@@ -2234,8 +2264,8 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
         ):  # bundled with the outfit: refit, it would replace the user's own body
             skipped.append((k, "a body file, not clothing (left out of the refit)"))
             continue
-        if is_male(k, meshes):
-            skipped.append((k, "male mesh"))
+        if other[0](k):
+            skipped.append((k, other[1]))
             continue
         if stem.endswith(
             "_" + sx
@@ -2351,7 +2381,8 @@ def refit_mod(
         if replace_own
         else " (tick 'Replace the outfit's own version' to refit it anyway)",
     )
-    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own, own_version)
+    g = "m" if male_body(tgt) else "w"
+    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own, own_version, g)
     if unread:
         w = unread_warning(unread, jobs, skipped)
         log("Warning: " + w)
@@ -2458,7 +2489,7 @@ def refit_mod(
         )
     slots = {}
     if len(jobs) > 1 or ENGINE == 2:
-        slots = garment_slots(src, js, tweak_items(origin or arcs), sx, wk, game)
+        slots = garment_slots(src, js, tweak_items(origin or arcs), sx, wk, game, g)
         slots = {s: slots[s] for s, _ in jobs if s in slots}
     if len(jobs) > 1:
         rank = lambda s: LAYER_SLOTS[slots[s]][1] if s in slots else 0

@@ -1,12 +1,23 @@
 {
   "_help": "'nipples' = the base game's nipple mesh, shown on V with every body (the Hyst bodies leave it where the vanilla chest is, so it sticks out of Angel's upper breast by up to 2.6 mm); read from the game into every body's shape folder as part of the surface clothes must clear (fit 2.0). One entry per body; each works as source ('Outfit made for') and as target ('Your body mod'). Key = tool name of the body, also used in the output name (<Key>Refit_). 'xl' = the ArchiveXL {body} name (_<xl>.mesh), default = the key. 'archives' = file-name patterns of the body mod's .archive; it must replace the vanilla female body meshes listed in 'meshes'. 'game': true = the shape comes from the base game. 'hints' = words in an outfit's file name that mean 'made for this body' (a lower-case hint matches any case, one with capitals only exactly). 'shapes' = chest shape add-ons: ArchiveXL visual tag an outfit's .app can carry -> the body mod's mesh that then replaces submeshes 'shape_hide' of the full body (as the body's .xl does with hide: [0, 1, 2]). 'nipple_room' = extra mm of room over the breast tips (the body's nipple meshes stick out of its shape). 'uncovered' = the shape tag whose mesh is the body's chest with nothing worn over it (full body + the character creator's 'Big' chest morph; measured identical). The game shows it under clothes too (with chest size Big), so refits clear it as well as the normal shape. 'underbreast_room' = extra mm under the breasts (the soft lower breast swings out further in animations than a garment 4 mm over it follows; 1.9 engine only). 'cap_red' (fit 2.0): the body's GarmentSupport shape key swaps the chest shape instead of shrinking the body, so a garment worn next to the skin gets its garment-support cap painted red over the chest: the body then keeps its normal chest under it and the garment is fit to that shape alone.",
   "_help_body_words": "body_words = name endings (regular expressions) that mean a mesh is made for another body or chest size than the ones above: other body mods' ArchiveXL {body} names and chest sizes. With every body's key and 'xl' name they make refit.BODY_SUFFIX: such a mesh is never refit as clothing.",
+  "_help_parts": "parts = file-name patterns of another mod's .archive that adds this body's arms (Solo: the separate Solo Arms mod). Read from the same download / folder as the body archive, or from the installed mods; body meshes neither has come from the game.",
+  "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
+  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log).",
+  "_help_extra": "extra_meshes = more meshes of the body mod that are part of the skin the game shows (Songbird: its upper back is in the seamfix mesh); read into the body shape with the full body.",
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
   "meshes": [
     "base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full.mesh",
     "base\\characters\\common\\player_base_bodies\\player_female_average\\arms_hq\\a0_000_pwa_base_hq__l.mesh",
     "base\\characters\\common\\player_base_bodies\\player_female_average\\arms_hq\\a0_000_pwa_base_hq__r.mesh"
   ],
+  "meshes_male": [
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\t0_000_pma_base__full.mesh",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\arms_hq\\a0_000_pma_base_hq__l.mesh",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\arms_hq\\a0_000_pma_base_hq__r.mesh"
+  ],
+  "nipples_male": "base\\characters\\common\\player_base_bodies\\player_man_average\\genitals\\i0_000_pma_base__nipple.mesh",
+  "_help_sex": "sex: \"m\" = a male V body: its shape is read from 'meshes_male' / 'nipples_male' instead of 'meshes' / 'nipples'; source and target must be the same V.",
   "nipples": "base\\characters\\common\\player_base_bodies\\player_female_average\\genitals\\i0_000_pwa_base__nipple.mesh",
   "bodies": {
     "vanilla": {
@@ -43,6 +54,144 @@
       "nipple_room": 3,
       "underbreast_room": 4,
       "uncovered": "hyst_boobs_nipple"
+    },
+    "ebbprb": {
+      "name": "Hyst EBBP + RB (push-up breasts, big butt)",
+      "archives": ["*Hyst_Refit_ForcedBigBoobaPUSHUP_Booty*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/9083",
+      "hints": ["ebbprb", "ebbp rb", "ebbp_rb"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "ebbp": {
+      "name": "Hyst EBBP (push-up big breasts)",
+      "archives": ["*Hyst_Refit_ForcedBigBoobaPUSHUP.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/9083",
+      "hints": ["ebbp", "ebb push"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "ebbrb": {
+      "name": "Hyst EBB + RB (big breasts, big butt)",
+      "archives": ["*Hyst_Refit_ForcedBigBreastsBooty*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4654",
+      "hints": ["ebbrb", "ebb rb", "ebb_rb"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "ebb": {
+      "name": "Hyst EBB (enhanced big breasts)",
+      "archives": ["*Hyst_Refit_ForcedBigBooba.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4654",
+      "hints": ["ebb"],
+      "shapes": {
+        "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
+        "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "nipple_room": 3,
+      "underbreast_room": 4,
+      "uncovered": "hyst_boobs_natural",
+      "cap_red": true
+    },
+    "solo_og": {
+      "name": "-KS- Solo Body 2.0 (+ Solo Arms)",
+      "archives": ["*Solo_OG*.archive"],
+      "parts": ["*Solo Arms*.archive", "*Solo_Arms*.archive"],
+      "match": "nearest",
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/15869",
+      "hints": ["solo_og", "solo og", "solo 2.0"]
+    },
+    "elegy": {
+      "name": "ELEGY (iwbltatt)",
+      "archives": ["*ELEGY_basemod*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/19821",
+      "hints": ["elegy"],
+      "match": "fill",
+      "weights_differ": true,
+      "shapes": {
+        "elegy_pushup": "base\\iwbltatt\\elegy\\elegy_pushup.mesh",
+        "elegy_natural": "base\\iwbltatt\\elegy\\elegy_natural.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "known_limits": ["body correspondence by UV", "height kept, stacked layers in order", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid"]
+    },
+    "ishtar": {
+      "name": "VTK Ishtar",
+      "archives": ["*ishtar_body_vtk*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/24846",
+      "hints": ["ishtar"],
+      "tear_skin": true,
+      "weights_differ": true,
+      "shapes": {
+        "ishtar_boob_lifted": "base\\vtk\\t0_000_pwa_ishtar__lifted.mesh",
+        "ishtar_boob_sag": "base\\vtk\\t0_000_pwa_ishtar__sag.mesh"
+      },
+      "shape_hide": [0, 1, 2],
+      "known_limits": ["height kept, stacked layers in order", "garment slides to even out its stretch", "adjust room at the chest (-2 mm)", "adjust room at the chest (+2 mm)", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "every vertex above every shown shape", "a soft garment on one bone is not rigid", "fit report"]
+    },
+    "song2": {
+      "name": "Songbird Player Body 2.0",
+      "archives": ["*Songbird_2.0*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/12898",
+      "hints": ["songbird", "song2"],
+      "match": "nearest",
+      "weights_differ": true,
+      "extra_meshes": ["base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full_seamfix.mesh"],
+      "known_limits": ["height kept, stacked layers in order", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "negative height never onto a visible surface; hidden parts stay hidden", "gathered cloth in two layers", "every vertex above every shown shape", "squashed shape made with the rest shape", "a soft garment on one bone is not rigid", "moved pasties clear every shown shape", "fit report"]
+    },
+    "lush": {
+      "name": "-KS- Lion's LUSH / SoLush",
+      "archives": ["*Lush_Body*.archive", "*Lion_LUSH*.archive", "*SoLush*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/4901",
+      "hints": ["lush", "solush"],
+      "match": "nearest",
+      "weights_differ": true,
+      "known_limits": ["height kept, stacked layers in order", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "fit report"]
+    },
+    "ult": {
+      "name": "-KS- Solo Body Ultimate",
+      "archives": ["*Solo_Ultimate*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/6944",
+      "hints": ["solo ultimate", "solo_ultimate"],
+      "weld_seams": true,
+      "known_limits": ["correspondence keeps the bone weights (chest)", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers"]
+    },
+    "vanilla_male": {
+      "name": "Vanilla male (normal body)",
+      "xl": "base_body",
+      "game": true,
+      "sex": "m",
+      "hints": ["vanilla male"]
+    },
+    "gymfiend": {
+      "name": "Gymfiend (male, VTK)",
+      "weld_seams": true,
+      "sex": "m",
+      "archives": ["*Gymfiend*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/6423",
+      "hints": ["gymfiend"]
     }
   }
 }

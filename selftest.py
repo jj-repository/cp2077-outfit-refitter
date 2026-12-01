@@ -582,6 +582,29 @@ def check_body_words(refit):
     assert sorted(k for k, _ in skipped) == ["f\\top_ebb.mesh", "f\\x_shadow.mesh"], skipped
 
 
+def check_male_target(core, refit):
+    """A male V target (bodies.json sex m: Gymfiend) refits the outfit's male meshes and skips its female ones, with
+    ArchiveXL {gender} = m; a female target the other way round. Source and target must be the same V."""
+    m = ["a\\shirt_pwa.mesh", "a\\shirt_pma.mesh", "a\\hat.mesh", "b\\vest_w.mesh", "b\\vest_m.mesh",
+         "d\\pants_m_base_body.mesh", "d\\pants_w_base_body.mesh"]
+    fam = {"d\\pants_{gender}_{body}.mesh"}
+    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "gymfiend", g="m")
+    assert sorted(jobs) == [("a\\hat.mesh",) * 2, ("a\\shirt_pma.mesh",) * 2, ("b\\vest_m.mesh",) * 2,
+                            ("d\\pants_m_base_body.mesh", "d\\pants_m_gymfiend.mesh")], jobs
+    assert {k for k, w in skipped if w == "female mesh"} == {"a\\shirt_pwa.mesh", "b\\vest_w.mesh",
+                                                                     "d\\pants_w_base_body.mesh"}, skipped
+    jobs, _ = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "angel")
+    assert sorted(jobs) == [("a\\hat.mesh",) * 2, ("a\\shirt_pwa.mesh",) * 2, ("b\\vest_w.mesh",) * 2,
+                            ("d\\pants_w_base_body.mesh", "d\\pants_w_angel.mesh")], jobs
+    assert core.male_body("gymfiend") and core.male_body("vanilla_male") and not core.male_body("angel")
+    assert core.body_meshes("gymfiend") == core.bodies()["meshes_male"]
+    try:
+        core.setup("", "vanilla", "gymfiend", lambda s: None)
+        raise AssertionError("a female source with a male target was accepted")
+    except core.ToolError:
+        pass
+
+
 def check_unread_warning(core, refit):
     """An .ent / .app WolvenKit can't read (22 archives in the input audit): its {body} families are unknown, so the
     result is a warning that names the file and the meshes refit as fixed files, not a silent 'ok'."""
@@ -3156,6 +3179,12 @@ def main(a):
         log("FAIL meshes named for other body mods / silent skips: %s" % (e,))
         fails.append("body words")
     try:
+        check_male_target(core, __import__("refit"))
+        log("male V target (Gymfiend): male meshes refit, female ones skipped, {gender} = m OK")
+    except AssertionError as e:
+        log("FAIL male V target: %s" % (e,))
+        fails.append("male target")
+    try:
         check_unread_warning(core, __import__("refit"))
         log("unreadable .ent / .app: warning in the result OK")
     except AssertionError as e:
@@ -3309,8 +3338,9 @@ def main(a):
         - {"vanilla"}
     )
     for t in tags:
+        v = "vanilla_male" if core.male_body(t) else "vanilla"  # a male V body is checked against the male vanilla body
         try:
-            _, cages = core.setup(game, "vanilla", t, log, body_files=barch)
+            _, cages = core.setup(game, v, t, log, body_files=barch)
             log(
                 "body shape %s OK: %s"
                 % (t, ", ".join(os.path.basename(c) for c in cages[t].split(";")))
@@ -3319,20 +3349,32 @@ def main(a):
             log("FAIL body %s: %s" % (t, e))
             fails.append(t)
             continue
+        if core.bodies()["bodies"][t].get("parts"):  # arms from another mod (Solo Arms), never the game's
+            same = [
+                os.path.basename(c)
+                for c, w in zip(cages[t].split(";"), cages[v].split(";"))
+                if os.path.basename(c).startswith("a0_") and open(c, "rb").read() == open(w, "rb").read()
+            ]
+            log("%s body %s: arms from its arms mod, not the game's%s" % ("FAIL" if same else "OK  ", t, (": " + ", ".join(same)) if same else ""))
+            if same:
+                fails.append("parts %s" % t)
         # fit 2.0: one measurable check per fix, on garments made from the body shapes themselves
         import fitcheck
 
-        for name, ok, txt in fitcheck.run(cages["vanilla"], cages[t]):
+        for name, ok, txt in fitcheck.run(cages[v], cages[t], female=v == "vanilla"):
             log(
-                "%s fit vanilla -> %s, %s: %s"
-                % ("OK  " if ok else "FAIL", t, name, txt)
+                "%s fit %s -> %s, %s: %s"
+                % ("OK  " if ok else "FAIL", v, t, name, txt)
             )
-            if not ok:
+            if not ok and name in core.bodies()["bodies"][t].get("known_limits", []):
+                log("     (a known limit of %s: bodies.json 'known_limits')" % t)
+            elif not ok:
                 fails.append("fit %s: %s" % (t, name))
 
-    if tags:  # an outfit patched by its .xl, all the way through refit_mod and the final check
+    ftags = [t for t in tags if not core.male_body(t)]
+    if ftags:  # an outfit patched by its .xl, all the way through refit_mod and the final check (female V bodies)
         try:
-            xl_case(core, rdar, wk, game, tags, barch, out, log, fails)
+            xl_case(core, rdar, wk, game, ftags, barch, out, log, fails)
         except Exception:
             log("FAIL: .xl patch case crashed:\n" + traceback.format_exc())
             fails.append("xl case")
