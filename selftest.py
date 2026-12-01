@@ -324,6 +324,9 @@ def check_install_rules(core):
             e["file"] for e in core.installed()
         ], msgs
         assert core.outfit_name("N-123-1-1-1800000000.zip") == "N"
+        # a dropped mod layout folder is named by the outfit, not "archive" (two outfits replaced each other)
+        assert core.outfit_name(os.path.join("Dress A", "archive")) == "Dress_A"
+        assert core.outfit_name(os.path.join("Top B", "archive", "pc", "mod")) == "Top_B"
         # REDmod installs count as in the game (1.9)
         os.makedirs(os.path.join(game, "mods", "Some", "archives"))
         open(
@@ -570,16 +573,23 @@ def check_recover_names(rdar, refit):
             (r"my\pants_m_base_body.mesh", b"x"),
             (r"..\..\evil.mesh", b"x"),
             (r"my\unknown.xbm", b"x"),
+            (
+                r"my\boots.ent",
+                b"x",
+            ),  # named by the .yaml; its mesh is only hashed (newer files)
+            (r"my\boots.mesh", b"x"),
         ):
             open(os.path.join(src, "%d.bin" % rdar.fnv(n)), "wb").write(body)
         with open(os.path.join(t, "r6", "tweaks", "a.yaml"), "w") as f:
-            f.write("entityName: my\\shirt.ent\n")
+            f.write("entityName: my\\shirt.ent\nboots: my\\boots.ent\n")
         with open(arc[:-8] + ".xl", "w") as f:
             f.write("x: my/shirt.app ..\\..\\evil.mesh\n")
         found, left = refit.recover_names(src, [arc])
-        assert (found, left) == (5, 2), (found, left)
+        assert (found, left) == (7, 2), (found, left)
         for n in (
             r"my\shirt.mesh",
+            r"my\boots.ent",
+            r"my\boots.mesh",
             r"my\shirt.ent",
             r"my\shirt.app",
             r"my\pants_w_angel.mesh",
@@ -2988,7 +2998,6 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
         shutil.rmtree(work, ignore_errors=True)
 
 
-
 def lang_keys():
     r"""{English text: English text} for every text the window shows: T("..."), button texts, the '?' tips, the
     two body labels, body names, file-type names, and "@help" (the Help text). This is lang\en.json, the file a
@@ -2999,22 +3008,36 @@ def lang_keys():
     keys = []
 
     def lit(n):
-        return n.value if isinstance(n, ast.Constant) and isinstance(n.value, str) else None
+        return (
+            n.value
+            if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            else None
+        )
 
     for n in ast.walk(tree):
         if isinstance(n, ast.Call):
             f = n.func
-            name = f.id if isinstance(f, ast.Name) else f.attr if isinstance(f, ast.Attribute) else ""
+            name = (
+                f.id
+                if isinstance(f, ast.Name)
+                else f.attr
+                if isinstance(f, ast.Attribute)
+                else ""
+            )
             if name == "T" and n.args:
                 keys.append(lit(n.args[0]))
             elif name == "button" and len(n.args) > 1:
                 keys.append(lit(n.args[1]))
             elif name == "tip_icon" and len(n.args) > 1:
                 keys.append(lit(n.args[1]))
-        elif isinstance(n, ast.For) and isinstance(n.iter, ast.Tuple):  # the '?' tips, the body labels
+        elif isinstance(n, ast.For) and isinstance(
+            n.iter, ast.Tuple
+        ):  # the '?' tips, the body labels
             for e in n.iter.elts:
                 if isinstance(e, ast.Tuple):
-                    keys += [lit(x) for x in e.elts if lit(x) and lit(x)[0].isupper()]  # not "body", "zip box "
+                    keys += [
+                        lit(x) for x in e.elts if lit(x) and lit(x)[0].isupper()
+                    ]  # not "body", "zip box "
     keys += [b["name"] for b in __import__("core").bodies()["bodies"].values()]
     keys += [a for a, b in gui.OUTFIT_TYPES]
     out = {k: k for k in keys if k}
@@ -3032,12 +3055,16 @@ def check_langs():
     en = json.load(open(os.path.join(gui.LANG_DIR, "en.json"), encoding="utf-8"))
     en.pop("_language", None)
     if en != keys:
-        bad.append("lang/en.json is out of date: run  python outfit_refitter.py --selftest --lang-template")
+        bad.append(
+            "lang/en.json is out of date: run  python outfit_refitter.py --selftest --lang-template"
+        )
     ph = lambda t: sorted(re.findall(r"%[-+ #0]*\d*(?:\.\d+)?[sdfr%]", t))
     for code in gui.languages():
         if code == "en":
             continue
-        tr = json.load(open(os.path.join(gui.LANG_DIR, code + ".json"), encoding="utf-8"))
+        tr = json.load(
+            open(os.path.join(gui.LANG_DIR, code + ".json"), encoding="utf-8")
+        )
         for k, v in tr.items():
             if k in keys and ph(k) != ph(v):
                 bad.append("%s: placeholders differ in %r" % (code, k[:50]))
@@ -3045,8 +3072,12 @@ def check_langs():
                 bad.append("%s: text no longer in the window: %r" % (code, k[:50]))
         missing = [k for k in keys if k not in tr]
         if missing:
-            bad.append("%s: %d text(s) not translated, e.g. %r" % (code, len(missing), missing[0][:50]))
+            bad.append(
+                "%s: %d text(s) not translated, e.g. %r"
+                % (code, len(missing), missing[0][:50])
+            )
     return bad
+
 
 def main(a):
     if opt(a, "--home"):
@@ -3060,7 +3091,12 @@ def main(a):
         import gui
 
         with open(os.path.join(gui.LANG_DIR, "en.json"), "w", encoding="utf-8") as f:
-            json.dump(dict({"_language": "English"}, **lang_keys()), f, ensure_ascii=False, indent=1)
+            json.dump(
+                dict({"_language": "English"}, **lang_keys()),
+                f,
+                ensure_ascii=False,
+                indent=1,
+            )
         log("lang/en.json written")
         return 0
     bad = check_langs()
