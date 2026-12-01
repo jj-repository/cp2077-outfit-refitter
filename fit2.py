@@ -34,6 +34,10 @@ RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of 
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
 HARD = 30.0  # weight of a fully reliable pointwise constraint
 TEAR_BODY = 1.2  # a carried edge up to this times the body field's edge (+ 1 mm) is no tear, however stretched
+CONTACT = 0.002  # m: vertices of two separate pieces of a mesh this close touch (a buckle on a strap)
+FOLLOW_GAP = 0.008  # m: a small piece follows only when the fit pulled it this far from what it sits on (median joint;
+# backpack chest buckle 14 mm, a jacket's chest badge 4.5 mm that the author's refit leaves as 2.0 does)
+ATTACH, ATTACH_FADE = 0.004, 0.05  # m: a vertex this close to a hard part of the outfit stays on it; the hold fades over about this length
 
 
 def base(spec):
@@ -481,6 +485,172 @@ def rigid_parts(n, E, sig):
     return lab, [int(c) for c in np.nonzero(same & (cnt >= 4))[0]]
 
 
+def attach(X, Y, E, Pa, Da):
+    """Keep a soft mesh (a strap) on a hard part of the same outfit it touches (the backpack's buckle): every vertex
+    within ATTACH of the hard part's original points Pa gets that part's move Da, the correction fading out over
+    the mesh (ATTACH_FADE), so the strap bends to the buckle instead of leaving it in the air. Y in place.
+    The two are refit one by one: the strap follows the skin, the hard part keeps its own shape and hardly moves.
+    -> number of vertices held."""
+    d, k = cKDTree(Pa).query(X)
+    m = d < ATTACH
+    if not m.any():
+        return 0
+    le = np.median(np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1))
+    c = np.where(m, HARD, 0.0)
+    rhs = np.zeros_like(Y)
+    rhs[m] = HARD * (X[m] + Da[k[m]] - Y[m])
+    lu = spl.splu((laplacian(len(X), E)[0] + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
+    Y += np.column_stack([lu.solve(rhs[:, i]) for i in range(3)])
+    return int(m.sum())
+
+
+def guard(X, Y0, Y1, F, h0, shown, base_spec):
+    """Is the fit Y1 at least as good as Y0 on every measure (shown: every body shape the game can show there)?
+    As the int1 review measures (angmetrics) with its tolerances: inside % (vertices over 0.1 mm inside a shape)
+    +0.01 points, lowest height -0.05 mm, worst edge stretch (edges over 0.1 mm) +0.01x, turned triangles;
+    and fit2.report's layer flips. No vertex near the skin (under KEEP) more than 0.5 mm closer to it."""
+    hs0 = np.min([height(Y0, s)[0] for s in shown], axis=0)
+    hs1 = np.min([height(Y1, s)[0] for s in shown], axis=0)
+    if (hs1 < -1e-4).mean() * 100 > (hs0 < -1e-4).mean() * 100 + 0.01 or hs1.min() < hs0.min() - 5e-5:
+        return False
+    if F is not None and len(F):
+        Ed = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0)
+        l0 = np.linalg.norm(X[Ed[:, 0]] - X[Ed[:, 1]], axis=1)
+        Ed, l0 = Ed[l0 > 1e-4], l0[l0 > 1e-4]
+        q0 = np.linalg.norm(Y0[Ed[:, 0]] - Y0[Ed[:, 1]], axis=1) / l0
+        q1 = np.linalg.norm(Y1[Ed[:, 0]] - Y1[Ed[:, 1]], axis=1) / l0
+        if q1.max() > q0.max() + 0.01:  # the worst stretch (a buckle may stretch a little to stay on both straps)
+            return False
+    r0 = report([X], [Y0], [F] if F is not None else None, [h0], shown)
+    r1 = report([X], [Y1], [F] if F is not None else None, [h0], shown)
+    if r1["flips"] > r0["flips"] or r1["order"] > r0["order"]:
+        return False
+    h0b, h1b = height(Y0, base_spec)[0], height(Y1, base_spec)[0]
+    return not ((h1b < h0b - 0.0005) & (h1b < KEEP)).any()  # nothing pulled down onto the skin (pasties)
+
+
+def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None, free=None):
+    """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a big piece follows
+    it: its touching vertices keep their original offset to the big piece, the correction fading over the small piece.
+    A small piece that only touches small pieces (a slider on the buckle) then follows those. Fit apart, the strap
+    followed the breasts and the buckle the smooth body field (Zenitex backpack on EVE: buckle and strap ends 16 mm
+    apart, a gap opening in game). One way: big pieces keep their fit exactly.
+    F (welded triangles): a piece the bending would fold moves as one stiff piece instead (best rigid fit).
+    A group of small pieces that touch each other keeps its move only when its joints get better: the median joint and
+    the worst joint (a joint: the worst contact between two pieces), turning no more triangles, stretching no edge
+    further than the garment's worst before and (h0: original heights, hfun: heights over the shown body) flipping no more
+    stacked layers (fit2.report's 'order'). A piece wedged between pieces that the fit pulled
+    apart (Pt5 jacket) stays where it was. Y in place. -> number of vertices that followed."""
+    n = len(X)
+    lab = connected_components(sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n)), directed=False)[1]
+    P = cKDTree(X).query_pairs(r, output_type="ndarray")
+    if not len(P):
+        return 0
+    P = P[lab[P[:, 0]] != lab[P[:, 1]]]
+    nl = lab.max() + 1
+    lo, hi = np.full((nl, 3), np.inf), np.full((nl, 3), -np.inf)
+    np.minimum.at(lo, lab, X)
+    np.maximum.at(hi, lab, X)
+    small = np.linalg.norm(hi - lo, axis=1) < RIGID_SIZE
+    a, b = lab[P[:, 0]], lab[P[:, 1]]
+    if not (small[a] != small[b]).any():
+        return 0
+    Y0, moved = Y.copy(), np.zeros(nl, bool)
+    onbig = np.zeros(nl, bool)
+    onbig[np.where(small[a], a, b)[small[a] != small[b]]] = True
+    le = np.median(np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1))
+    L = laplacian(n, E)[0]
+    for rnd in range(3):  # 0: small on big; 1, 2: small pieces touching only small ones follow the moved ones
+        if rnd == 0:
+            k = small[a] != small[b]
+            u, v = np.where(small[a], P[:, 0], P[:, 1])[k], np.where(small[a], P[:, 1], P[:, 0])[k]
+        else:
+            k = small[a] & small[b] & (moved[a] != moved[b])
+            u, v = np.where(moved[a], P[:, 1], P[:, 0])[k], np.where(moved[a], P[:, 0], P[:, 1])[k]
+            keep = ~onbig[lab[u]]
+            u, v = u[keep], v[keep]
+        if not len(u):
+            continue
+        corr, cnt = np.zeros_like(Y), np.zeros(n)
+        np.add.at(corr, u, Y[v] + (X[u] - X[v]) - Y[u])
+        np.add.at(cnt, u, 1.0)
+        m = cnt > 0
+        corr[m] /= cnt[m, None]
+        c = np.where(m, HARD, 0.0)
+        lu = spl.splu((L + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
+        Yb = Y.copy()
+        Y += np.column_stack([lu.solve(c * corr[:, d]) for d in range(3)])
+        if F is not None:
+            nrm = lambda Z: np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])
+            for q in np.unique(lab[F[(nrm(Yb) * nrm(Y)).sum(1) < 0, 0]]):
+                kk, qq = lab == q, m & (lab == q)
+                if qq.sum() >= 3:
+                    Rm, t = kabsch(Yb[qq], Yb[qq] + corr[qq])
+                    Y[kk] = Yb[kk] @ Rm.T + t
+                else:
+                    Y[kk] = Yb[kk] + (corr[qq].mean(0) if qq.any() else 0)
+        moved[np.unique(lab[u])] = True
+    # groups of touching small pieces keep their move only when their joints get better
+    ss = small[a] & small[b]
+    grp = connected_components(sp.coo_matrix((np.ones(ss.sum()), (a[ss], b[ss])), shape=(nl, nl)), directed=False)[1]
+    tear = lambda Z: np.linalg.norm((Z[P[:, 0]] - Z[P[:, 1]]) - (X[P[:, 0]] - X[P[:, 1]]), axis=1)
+    t0, t1 = tear(Y0), tear(Y)
+    jid = np.unique(np.sort(np.c_[a, b], 1), axis=0, return_inverse=True)[1].ravel()
+    j0, j1 = np.zeros(jid.max() + 1), np.zeros(jid.max() + 1)
+    np.maximum.at(j0, jid, t0)
+    np.maximum.at(j1, jid, t1)
+    done = 0
+    if F is not None:  # ... and when they turn no more triangles than before
+        n0 = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
+        turned = lambda Z: (n0 * np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])).sum(1) < 0
+        f0, f1, fl = turned(Y0), turned(Y), lab[F[:, 0]]
+    ie = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0) if F is not None else E
+    l0 = np.linalg.norm(X[ie[:, 0]] - X[ie[:, 1]], axis=1)
+    ok_e = l0 > 1e-3
+    ie, l0 = ie[ok_e], l0[ok_e]
+    s0 = np.linalg.norm(Y0[ie[:, 0]] - Y0[ie[:, 1]], axis=1) / l0
+    s1 = np.linalg.norm(Y[ie[:, 0]] - Y[ie[:, 1]], axis=1) / l0
+    oa = ob = None
+    if h0 is not None and hfun is not None:  # stacked pairs as fit2.report counts them
+        cl = np.nonzero(np.abs(h0) < 0.02)[0]
+        if len(cl) > 9:
+            d, nb = cKDTree(X[cl]).query(X[cl], k=9, distance_upper_bound=0.002)
+            ii, jj = np.repeat(np.arange(len(cl)), 8), nb[:, 1:].ravel()
+            kk = (d[:, 1:].ravel() < np.inf) & (ii < jj)
+            oa, ob = cl[ii[kk]], cl[jj[kk]]
+            dd = h0[oa] - h0[ob]
+            big = np.abs(dd) > 0.0003
+            oa, ob, dd = oa[big], ob[big], dd[big]
+            ha, hb = hfun(Y0), hfun(Y)
+            o0, o1 = dd * (ha[oa] - ha[ob]) < 0, dd * (hb[oa] - hb[ob]) < 0
+    hY0 = hfun(Y0) if hfun is not None else None
+    for g in np.unique(grp[moved]):
+        mine = small & (grp == g)
+        js = np.unique(jid[mine[a] | mine[b]])
+        k = mine[lab]
+        # ... and only a piece bridging two big pieces (the buckle joining the left and the right chest strap)
+        big = np.unique(np.where(mine[a], b, a)[(mine[a] | mine[b]) & ~(small[a] & small[b])])
+        # ... within FAR of the skin (where the cleavage rule dropped its constraint; further out a piece just
+        # follows the body field like the cloth around it: jacket buttons and collars, the author's refits agree)
+        near = hY0 is None or hY0[k].mean() < FAR
+        # ... and left to the smooth body field by the fit (no skin constraint on most of its vertices: the cleavage)
+        loose = free is None or free[k].mean() >= 0.5
+        ok = near and loose and len(big) >= 2 and np.median(j0[js]) > FOLLOW_GAP and np.median(j1[js]) < np.median(j0[js]) - 1e-5 and j1[js].max() <= j0[js].max() + 1e-5
+        if ok and F is not None:
+            ok = f1[mine[fl]].sum() <= f0[mine[fl]].sum()
+        ge = mine[lab[ie[:, 0]]] | mine[lab[ie[:, 1]]]
+        if ok and ge.any():
+            ok = s1[ge].max() <= s0.max() + 0.01  # the garment's worst stretch does not rise (guard's tolerance)
+        if ok and oa is not None:
+            go = mine[lab[oa]] | mine[lab[ob]]
+            ok = o1[go].sum() <= o0[go].sum()
+        if ok:
+            done += int(k.sum())
+        else:
+            Y[k] = Y0[k]
+    return done
+
+
 def rotations(X, Y, E):
     """Per vertex the rotation of the deformation X -> Y, from its edge fan (3x3 matrices; identity where a vertex
     has fewer than two edges)."""
@@ -761,7 +931,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
     return Ys
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None):
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
@@ -771,6 +941,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     deltas: [per primitive: the GarmentSupport morph (squashed shape minus rest shape) or None]: the squashed shape
     is made from the rest result with the same decisions (squashed, below). slide_ok: None = decide here whether the
     mesh slides (slide + fold guard); True / False = as decided for another LOD of the same mesh.
+    anchor: (points, their moves) of a hard part of the same outfit (attach): vertices touching it move with it.
+    judge: the body shapes the guard of follow / attach measures against (default: shown).
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
@@ -877,6 +1049,27 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
         hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    # small pieces back onto what they sit on, straps onto the hard part they are fastened to; before the options,
+    # which then act on the final shape as in 2.0. Undone as a whole when the garment gets worse on any fit measure
+    # (guard)
+    Yg, hitg = Y.copy(), hit.copy()
+    followed = (
+        follow(X, Y, E, inv[F], h0=h0, hfun=lambda Z: np.min([height(Z, sh)[0] for sh in shown or [tgt]], axis=0), free=weight == 0)
+        if len(E)
+        else 0
+    )
+    if followed:
+        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        if not guard(X, Yg, Y, inv[F] if len(E) else None, h0, judge or shown or [tgt], bt):
+            Y[:], hit, followed = Yg, hitg, 0
+    held = 0
+    if anchor is not None and len(E):  # judged on its own, after follow
+        Yg, hitg = Y.copy(), hit.copy()
+        held = attach(X, Y, E, *anchor)
+        if held:
+            hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+            if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt):
+                Y[:], hit, held = Yg, hitg, 0
     if extra:
         chest_room(Y, bt, extra, shown or [tgt], lab, rig, A, E, weight, inv[F] if len(E) else None)
     pieces = chest_pieces(Y, bt) if shift else []
@@ -902,6 +1095,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         squashed=sq,
         weight=weight[inv],
         h0=np.split(h0[inv], cut),
+        attached=held,
+        followed=followed,
     )
     return np.split(Y[inv], cut), info
 

@@ -1049,7 +1049,23 @@ def pick_variants(arcs, game, log):
     have = archives_in_game(game) if game else set()
     name = lambda a: os.path.basename(a).lower()
     keep = set()
+    import refit
+
+    stem = lambda a: os.path.splitext(name(a))[0]
     for g in groups:
+        # a Garment Support add-on of the main file is not another version: both are refit, the add-on's meshes win
+        gs = [a for a in g if refit.GS_ADDON.search(name(a)) and any(stem(b) in name(a) for b in g if b != a)]
+        if gs:
+            mains = [b for b in g if b not in gs and any(stem(b) in name(a) for a in gs)]
+            keep.update(gs + mains)
+            log(
+                "%s: the Garment Support add-on of %s; both are refit together, the add-on's meshes (with garment "
+                "support) take the place of the main file's."
+                % (", ".join(os.path.basename(a) for a in gs), ", ".join(os.path.basename(b) for b in mains))
+            )
+            if len(gs + mains) == len(g):
+                continue
+            g = [a for a in g if a not in gs and a not in mains]
         inst = [a for a in g if name(a) in have]
         pick = min(
             inst or g, key=name
@@ -1625,7 +1641,21 @@ def run_batch(
                 log(MOVES_HINT)
     os.makedirs(out_dir, exist_ok=True)
     results = []
+    # a Garment Support add-on dropped next to its main file's download joins that refit
+    key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_key(shown_name(p)).lower())
+    addon = {}
+    for a in inputs:
+        if refit.GS_ADDON.search(shown_name(a)):
+            m = [b for b in inputs if b != a and key(b) and key(a).startswith(key(b)) and not refit.GS_ADDON.search(shown_name(b))]
+            if m:
+                addon[a] = max(m, key=lambda b: len(key(b)))
     for i, inp in enumerate(inputs):
+        if inp in addon:
+            log("")
+            log("=== %s ===" % os.path.basename(inp))
+            log("The Garment Support add-on of %s: refit together with it (one refit)." % os.path.basename(addon[inp]))
+            results.append((inp, None, "refit together with %s" % shown_name(addon[inp]), False))
+            continue
         if cancel.is_set():
             break
         name = outfit_name(inp)
@@ -1635,6 +1665,11 @@ def run_batch(
         work = tempfile.mkdtemp(prefix="job_", dir=_work_root())
         try:
             arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
+            extra = [a for a, m in addon.items() if m == inp]
+            for k, a in enumerate(extra):
+                arcs += prepare_input(a, os.path.join(work, "in%d" % (k + 1)), log, src, game)
+            if extra:
+                arcs = pick_variants(arcs, game, log)
             left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
             warns = []  # refit_mod's warnings: the refit is made, but something about it may be wrong
             res = refit.refit_mod(
@@ -1703,6 +1738,12 @@ def run_batch(
             elif missing:
                 log(MISSING_TEXT % shown)
             msg = "ok" if res else "nothing to refit"
+            if not res and refit.GS_ADDON.search(shown):
+                log(
+                    "%s looks like a Garment Support add-on. Refit it together with its main file (add both), or refit "
+                    "just the main file while this add-on is installed: the refit then starts from the add-on's meshes."
+                    % shown
+                )
             if left_out:
                 msg = ("incomplete: " if res else "nothing could be refit: ") + "; ".join(left_out)
             elif warns:

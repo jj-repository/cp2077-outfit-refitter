@@ -3034,7 +3034,7 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
             check(
                 "pair: the window names the .xl and says to copy it too",
                 any("The two files belong together" in m for m in st["log"])
-                and any(".xl files next to them" in m for m in st["log"]),
+                and any(".xl file of the same name" in m for m in st["log"]),
             )
             if arcs:
                 check(

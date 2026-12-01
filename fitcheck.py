@@ -550,6 +550,65 @@ def run(src, tgt, female=True):
             "moved 30 mm down: lowest height %.2f mm over the normal body, %.2f mm over the crushed one" % tuple(lowm),
         )
 
+    # 17. a strap fastened to a hard part (a backpack's buckle): the strap's vertices touching the hard part move with
+    #     it, not with the skin (the hard part is refit on its own and hardly moves: Zenitex backpack on EVE, the side
+    #     straps left the pack's buckles 7 mm in the air); the hold fades along the strap, which stays outside the body
+    (Q1,), _ = fit2.fit([A], [Fc], src, tgt)
+    end = A[:, 0] > np.percentile(A[:, 0], 97)
+    Da = (Q1[end] - A[end]) + Nc[end] * 0.008  # the hard part ended 8 mm further out than the strap's own fit
+    (Qh,), infh = fit2.fit([A], [Fc], src, tgt, anchor=(A[end], Da))
+    miss = np.linalg.norm(Qh[end] - (A[end] + Da), axis=1).max() * mm
+    free = np.linalg.norm(Q1[end] - (A[end] + Da), axis=1).min() * mm
+    far = np.linalg.norm(A - A[end].mean(0), axis=1) > 0.15
+    drift = np.percentile(np.linalg.norm(Qh[far] - Q1[far], axis=1), 95) * mm
+    insh = int((fit2.height(Qh, tgt)[0] < 0).sum())
+    add(
+        "a strap stays on the hard part it is fastened to",
+        infh.get("attached", 0) >= 0.9 * end.sum() and miss < 1.0 and free > 7.0 and drift < 1.0 and insh == 0,
+        "held %d of %d vertices, off the hard part %.2f mm (without the hold %.1f mm), 15 cm away moved %.2f mm (95 %%), "
+        "inside %d" % (infh.get("attached", 0), int(end.sum()), miss, free, drift, insh),
+    )
+
+    # 18. a buckle joining the two halves of a chest strap (a separate small piece 1 mm over them): the fit took the
+    #     halves 12 mm forward (they follow the breasts) and left the buckle behind (the smooth body field;
+    #     Zenitex backpack on EVE: buckle and strap ends 16 mm apart, a gap opening on both sides in game). fit2.follow
+    #     puts the buckle back onto both halves; a piece far from the skin or barely moved is left alone
+    def grid(x0, x1, z, n=9):
+        xs, ys = np.linspace(x0, x1, n), np.linspace(-0.01, 0.01, 5)
+        P = np.array([[x, y, z] for y in ys for x in xs])
+        F = [[r * n + c, r * n + c + 1, (r + 1) * n + c] for r in range(4) for c in range(n - 1)]
+        F += [[r * n + c + 1, (r + 1) * n + c + 1, (r + 1) * n + c] for r in range(4) for c in range(n - 1)]
+        return P, np.array(F)
+
+    PL, FL = grid(-0.12, 0.0, 0.0, 49)
+    PR, FR = grid(0.0005, 0.1205, 0.0, 49)
+    PK, FK = grid(-0.0195, 0.0205, 0.001, 17)
+    X = np.vstack([PL, PR, PK])
+    F18 = np.vstack([FL, FR + len(PL), FK + len(PL) + len(PR)])
+    E18 = np.unique(np.sort(np.vstack([F18[:, [0, 1]], F18[:, [1, 2]], F18[:, [2, 0]]]), 1), axis=0)
+    Y = X.copy()
+    Y[: len(PL) + len(PR), 2] += 0.012  # the halves came 12 mm forward with the bigger breasts, the buckle did not
+    kb = np.arange(len(PL) + len(PR), len(X))
+
+    def gap(Z):
+        from scipy.spatial import cKDTree
+
+        d, j_ = cKDTree(X[: len(PL) + len(PR)]).query(X[kb])
+        m = d < 0.002
+        return np.linalg.norm((Z[kb[m]] - Z[j_[m]]) - (X[kb[m]] - X[j_[m]]), axis=1).max() * mm
+
+    near = lambda Z: np.full(len(Z), 0.010)  # 10 mm over the skin
+    Y1 = Y.copy()
+    n1 = fit2.follow(X, Y1, E18, F18, hfun=near)
+    Y2 = Y.copy()
+    n2 = fit2.follow(X, Y2, E18, F18, hfun=lambda Z: np.full(len(Z), 0.030))  # 30 mm out: left alone
+    add(
+        "a buckle stays on its strap",
+        n1 > 0 and gap(Y1) < 0.5 * gap(Y) and n2 == 0 and np.abs(Y2 - Y).max() == 0,
+        "buckle off the strap halves %.1f mm, after follow %.1f mm (%d vertices moved); 30 mm out: %d moved"
+        % (gap(Y), gap(Y1), n1, n2),
+    )
+
     # 8. fit report
     r = fit2.report([A, B], [Qa, Qb], [Fc, Fc], info["h0"], [tgt])
     add(
