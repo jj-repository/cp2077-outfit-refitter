@@ -962,9 +962,16 @@ VARIANT_BODY = re.compile(
 )
 
 
+# folders a mod is laid out in; a dropped "<Outfit>\archive" or "<Outfit>\archive\pc\mod" is named by <Outfit>
+LAYOUT_DIRS = {"archive", "pc", "mod", "mods", "archives", "r6", "tweaks"}
+
+
 def shown_name(path):
     """The outfit's name as the user sees it: the download's name without .zip / .7z / .rar / .archive."""
-    n = os.path.basename(os.path.normpath(path))
+    p = os.path.normpath(path)
+    while os.path.basename(p).lower() in LAYOUT_DIRS and os.path.dirname(p) != p:
+        p = os.path.dirname(p)  # ponytail: a dropped game mod folder ends at the game folder's name
+    n = os.path.basename(p)
     return re.sub(r"\.(zip|7z|rar|archive)$", "", n, flags=re.I)
 
 
