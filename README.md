@@ -450,8 +450,10 @@ Robustness (1.8):
   is still refit. WolvenKit / 7-Zip calls time out after 30 minutes; after the window is closed, a running refit
   starts no new tool.
 - A `{body}` family member that isn't worn on the body (far from both bodies) is **copied unchanged** to the target
-  body's name, so the part doesn't go missing for that body (ArchiveXL resolves the substituted path; there is no
-  fallback to `_base_body`). First-person (`_fpp`) meshes are refit like any other: they sit on the body, and Hyst's
+  body's name, so that body gets its own file. (ArchiveXL falls back to the `_base_body` member, and for `{feet}` to
+  `flat`, only when the substituted path does not exist: `s_fallbackAttrs` in ArchiveXL's
+  `src/App/Extensions/Garment/Dynamic.cpp`. Paths with more tokens than `{body}`, like `..._{body}_{feet}.mesh`, get
+  one refit per value the outfit ships for the source body: `_base_body_flat` -> `_angel_flat`, ...) First-person (`_fpp`) meshes are refit like any other: they sit on the body, and Hyst's
   own per-body first-person meshes are shaped to Angel / EVE (measured on two outfits: our refit is within 11.8 mm of
   Hyst's version for 95 % of points, unchanged it is 33.9 mm).
 - Body-shape caches are cleared when a body is read again from a changed body file.

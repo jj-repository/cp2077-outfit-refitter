@@ -1582,6 +1582,7 @@ def run_batch(
         try:
             arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
             left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
+            warns = []  # refit_mod's warnings: the refit is made, but something about it may be wrong
             res = refit.refit_mod(
                 arcs,
                 name,
@@ -1603,6 +1604,7 @@ def run_batch(
                 chest_room,
                 pasties_shift,
                 left_out,
+                warns,
             )
             if left_out:
                 log(
@@ -1649,6 +1651,8 @@ def run_batch(
             msg = "ok" if res else "nothing to refit"
             if left_out:
                 msg = ("incomplete: " if res else "nothing could be refit: ") + "; ".join(left_out)
+            elif warns:
+                msg = "warning: " + "; ".join(warns)
             results.append((inp, res, msg, missing))
         except (
             Exception

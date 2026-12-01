@@ -50,7 +50,7 @@ def cli_refit(a):
         chest_room=core.chest_room_value(True, opt(a, "--chest-room", "0")),
         pasties_shift=core.pasties_value(True, opt(a, "--pasties-shift", "0")),
     )
-    return 0 if all(r[2] in ("ok", "nothing to refit") for r in res) else 1
+    return 0 if all(r[2] in ("ok", "nothing to refit") or r[2].startswith("warning: ") for r in res) else 1
 
 
 def main():
