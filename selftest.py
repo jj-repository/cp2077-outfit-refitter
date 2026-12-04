@@ -326,7 +326,9 @@ def check_install_rules(core):
         assert core.outfit_name("N-123-1-1-1800000000.zip") == "N"
         # a dropped mod layout folder is named by the outfit, not "archive" (two outfits replaced each other)
         assert core.outfit_name(os.path.join("Dress A", "archive")) == "Dress_A"
-        assert core.outfit_name(os.path.join("Top B", "archive", "pc", "mod")) == "Top_B"
+        assert (
+            core.outfit_name(os.path.join("Top B", "archive", "pc", "mod")) == "Top_B"
+        )
         # REDmod installs count as in the game (1.9)
         os.makedirs(os.path.join(game, "mods", "Some", "archives"))
         open(
@@ -561,12 +563,23 @@ def check_families(refit):
     bodies' members left alone. A static outfit's _flat mesh is reported, not dropped silently."""
     d = "veegee\\mesh\\"
     feet = ("flat", "lifted", "high_heels")
-    meshes = {d + "suit_%s_%s.mesh" % (b, f): "" for b in ("base_body", "ebb", "rb") for f in feet}
+    meshes = {
+        d + "suit_%s_%s.mesh" % (b, f): ""
+        for b in ("base_body", "ebb", "rb")
+        for f in feet
+    }
     for tx in ("angel", "eve"):
-        jobs, _ = refit.plan_jobs(meshes, {d + "suit_{body}_{feet}.mesh"}, "base_body", tx)
-        want = [(d + "suit_base_body_%s.mesh" % f, d + "suit_%s_%s.mesh" % (tx, f)) for f in feet]
+        jobs, _ = refit.plan_jobs(
+            meshes, {d + "suit_{body}_{feet}.mesh"}, "base_body", tx
+        )
+        want = [
+            (d + "suit_base_body_%s.mesh" % f, d + "suit_%s_%s.mesh" % (tx, f))
+            for f in feet
+        ]
         assert sorted(jobs) == sorted(want), jobs
-    jobs, skipped = refit.plan_jobs({"x\\top.mesh": "", "x\\top_flat.mesh": ""}, set(), "base_body", "angel")
+    jobs, skipped = refit.plan_jobs(
+        {"x\\top.mesh": "", "x\\top_flat.mesh": ""}, set(), "base_body", "angel"
+    )
     assert jobs == [("x\\top.mesh", "x\\top.mesh")], jobs
     assert [k for k, _ in skipped] == ["x\\top_flat.mesh"], skipped
 
@@ -575,31 +588,66 @@ def check_body_words(refit):
     """Meshes named for another body mod (_ult, _vhd, _elegy, _vtk, _ebbn: input audit 2.1, e.g. Snapshirt pwa_ult,
     Cheri After Dark angel_bra_vhd) are never refit in place as clothing, and every mesh plan_jobs leaves out gets a
     reason (other bodies' family members, helper files)."""
-    m = ["s\\pwa.mesh", "s\\pwa_ult.mesh", "s\\bra_vhd.mesh", "s\\x_elegy.mesh", "s\\x_vtk.mesh", "s\\x_ebbn.mesh"]
+    m = [
+        "s\\pwa.mesh",
+        "s\\pwa_ult.mesh",
+        "s\\bra_vhd.mesh",
+        "s\\x_elegy.mesh",
+        "s\\x_vtk.mesh",
+        "s\\x_ebbn.mesh",
+    ]
     jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), set(), "base_body", "angel")
     assert jobs == [("s\\pwa.mesh", "s\\pwa.mesh")], jobs
     assert sorted(k for k, _ in skipped) == sorted(m[1:]), skipped
     m = ["f\\top_base_body.mesh", "f\\top_ebb.mesh", "f\\x_shadow.mesh"]
-    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), {"f\\top_{body}.mesh"}, "base_body", "angel")
+    jobs, skipped = refit.plan_jobs(
+        dict.fromkeys(m, ""), {"f\\top_{body}.mesh"}, "base_body", "angel"
+    )
     assert jobs == [("f\\top_base_body.mesh", "f\\top_angel.mesh")], jobs
-    assert sorted(k for k, _ in skipped) == ["f\\top_ebb.mesh", "f\\x_shadow.mesh"], skipped
+    assert sorted(k for k, _ in skipped) == ["f\\top_ebb.mesh", "f\\x_shadow.mesh"], (
+        skipped
+    )
 
 
 def check_male_target(core, refit):
     """A male V target (bodies.json sex m: Gymfiend) refits the outfit's male meshes and skips its female ones, with
     ArchiveXL {gender} = m; a female target the other way round. Source and target must be the same V."""
-    m = ["a\\shirt_pwa.mesh", "a\\shirt_pma.mesh", "a\\hat.mesh", "b\\vest_w.mesh", "b\\vest_m.mesh",
-         "d\\pants_m_base_body.mesh", "d\\pants_w_base_body.mesh"]
+    m = [
+        "a\\shirt_pwa.mesh",
+        "a\\shirt_pma.mesh",
+        "a\\hat.mesh",
+        "b\\vest_w.mesh",
+        "b\\vest_m.mesh",
+        "d\\pants_m_base_body.mesh",
+        "d\\pants_w_base_body.mesh",
+    ]
     fam = {"d\\pants_{gender}_{body}.mesh"}
-    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "gymfiend", g="m")
-    assert sorted(jobs) == [("a\\hat.mesh",) * 2, ("a\\shirt_pma.mesh",) * 2, ("b\\vest_m.mesh",) * 2,
-                            ("d\\pants_m_base_body.mesh", "d\\pants_m_gymfiend.mesh")], jobs
-    assert {k for k, w in skipped if w == "female mesh"} == {"a\\shirt_pwa.mesh", "b\\vest_w.mesh",
-                                                                     "d\\pants_w_base_body.mesh"}, skipped
+    jobs, skipped = refit.plan_jobs(
+        dict.fromkeys(m, ""), fam, "base_body", "gymfiend", g="m"
+    )
+    assert sorted(jobs) == [
+        ("a\\hat.mesh",) * 2,
+        ("a\\shirt_pma.mesh",) * 2,
+        ("b\\vest_m.mesh",) * 2,
+        ("d\\pants_m_base_body.mesh", "d\\pants_m_gymfiend.mesh"),
+    ], jobs
+    assert {k for k, w in skipped if w == "female mesh"} == {
+        "a\\shirt_pwa.mesh",
+        "b\\vest_w.mesh",
+        "d\\pants_w_base_body.mesh",
+    }, skipped
     jobs, _ = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "angel")
-    assert sorted(jobs) == [("a\\hat.mesh",) * 2, ("a\\shirt_pwa.mesh",) * 2, ("b\\vest_w.mesh",) * 2,
-                            ("d\\pants_w_base_body.mesh", "d\\pants_w_angel.mesh")], jobs
-    assert core.male_body("gymfiend") and core.male_body("vanilla_male") and not core.male_body("angel")
+    assert sorted(jobs) == [
+        ("a\\hat.mesh",) * 2,
+        ("a\\shirt_pwa.mesh",) * 2,
+        ("b\\vest_w.mesh",) * 2,
+        ("d\\pants_w_base_body.mesh", "d\\pants_w_angel.mesh"),
+    ], jobs
+    assert (
+        core.male_body("gymfiend")
+        and core.male_body("vanilla_male")
+        and not core.male_body("angel")
+    )
     assert core.body_meshes("gymfiend") == core.bodies()["meshes_male"]
     try:
         core.setup("", "vanilla", "gymfiend", lambda s: None)
@@ -612,13 +660,25 @@ def check_unread_warning(core, refit):
     """An .ent / .app WolvenKit can't read (22 archives in the input audit): its {body} families are unknown, so the
     result is a warning that names the file and the meshes refit as fixed files, not a silent 'ok'."""
     jobs = [("a\\top.mesh", "a\\top.mesh"), ("a\\b_base_body.mesh", "a\\b_angel.mesh")]
-    skipped = [("a\\top_ebb.mesh", "its name ends in a body or chest-size word (ebb), left as it is")]
+    skipped = [
+        (
+            "a\\top_ebb.mesh",
+            "its name ends in a body or chest-size word (ebb), left as it is",
+        )
+    ]
     w = refit.unread_warning(["cathelm.ent"], jobs, skipped)
-    assert "cathelm.ent" in w and "top.mesh" in w and "top_ebb.mesh" in w and "b_angel" not in w, w
+    assert (
+        "cathelm.ent" in w
+        and "top.mesh" in w
+        and "top_ebb.mesh" in w
+        and "b_angel" not in w
+    ), w
     import inspect
 
     src = inspect.getsource(core.run_batch)
-    assert "warns" in src and '"warning: "' in src, "run_batch does not pass refit_mod's warnings into the result"
+    assert "warns" in src and '"warning: "' in src, (
+        "run_batch does not pass refit_mod's warnings into the result"
+    )
 
 
 def check_rigid_per_primitive(refit):
@@ -629,7 +689,9 @@ def check_rigid_per_primitive(refit):
 
     one_bone = np.tile([5, 0, 0, 0, 1.0, 0, 0, 0], (4, 1))
     rows = refit.skin_rows([one_bone, None], [4, 3])
-    assert rows[0] is not None and rows[0].shape == (4, 8) and np.isnan(rows[1]).all(), rows
+    assert (
+        rows[0] is not None and rows[0].shape == (4, 8) and np.isnan(rows[1]).all()
+    ), rows
     E = np.array([[0, 1], [1, 2], [2, 3], [4, 5], [5, 6]])
     _, rigid = fit2.rigid_parts(7, E, np.vstack(rows))
     assert len(rigid) == 1, rigid
@@ -3166,7 +3228,7 @@ def main(a):
     import core, rdar
 
     log = lambda m: print(m, flush=True)
-    fails = []
+    fails, skipped = [], []
     log("Outfit Refitter %s self-test" % core.VERSION)
     if "--lang-template" in a:  # (re)write lang\en.json from the window's texts
         import gui
@@ -3216,7 +3278,9 @@ def main(a):
         fails.append("body words")
     try:
         check_male_target(core, __import__("refit"))
-        log("male V target (Gymfiend): male meshes refit, female ones skipped, {gender} = m OK")
+        log(
+            "male V target (Gymfiend): male meshes refit, female ones skipped, {gender} = m OK"
+        )
     except AssertionError as e:
         log("FAIL male V target: %s" % (e,))
         fails.append("male target")
@@ -3374,7 +3438,9 @@ def main(a):
         - {"vanilla"}
     )
     for t in tags:
-        v = "vanilla_male" if core.male_body(t) else "vanilla"  # a male V body is checked against the male vanilla body
+        v = (
+            "vanilla_male" if core.male_body(t) else "vanilla"
+        )  # a male V body is checked against the male vanilla body
         try:
             _, cages = core.setup(game, v, t, log, body_files=barch)
             log(
@@ -3385,28 +3451,40 @@ def main(a):
             log("FAIL body %s: %s" % (t, e))
             fails.append(t)
             continue
-        if core.bodies()["bodies"][t].get("parts"):  # arms from another mod (Solo Arms), never the game's
+        if core.bodies()["bodies"][t].get(
+            "parts"
+        ):  # arms from another mod (Solo Arms), never the game's
             same = [
                 os.path.basename(c)
                 for c, w in zip(cages[t].split(";"), cages[v].split(";"))
-                if os.path.basename(c).startswith("a0_") and open(c, "rb").read() == open(w, "rb").read()
+                if os.path.basename(c).startswith("a0_")
+                and open(c, "rb").read() == open(w, "rb").read()
             ]
-            log("%s body %s: arms from its arms mod, not the game's%s" % ("FAIL" if same else "OK  ", t, (": " + ", ".join(same)) if same else ""))
+            log(
+                "%s body %s: arms from its arms mod, not the game's%s"
+                % (
+                    "FAIL" if same else "OK  ",
+                    t,
+                    (": " + ", ".join(same)) if same else "",
+                )
+            )
             if same:
                 fails.append("parts %s" % t)
         # fit 2.0: one measurable check per fix, on garments made from the body shapes themselves
         import fitcheck
 
         for name, ok, txt in fitcheck.run(cages[v], cages[t], female=v == "vanilla"):
-            log(
-                "%s fit %s -> %s, %s: %s"
-                % ("OK  " if ok else "FAIL", v, t, name, txt)
-            )
+            log("%s fit %s -> %s, %s: %s" % ("OK  " if ok else "FAIL", v, t, name, txt))
             if not ok and name in core.bodies()["bodies"][t].get("known_limits", []):
                 log("     (a known limit of %s: bodies.json 'known_limits')" % t)
             elif not ok:
                 fails.append("fit %s: %s" % (t, name))
 
+    if not tags:  # no body to read: say so loudly, never a plain PASSED (a run on a game without Angel / EVE)
+        skipped.append(
+            "body shapes, fit checks, .xl case (no body mod: pass --body-archive or a --game with Angel / EVE)"
+        )
+        log("\nWARNING: SKIPPED " + skipped[-1])
     ftags = [t for t in tags if not core.male_body(t)]
     if ftags:  # an outfit patched by its .xl, all the way through refit_mod and the final check (female V bodies)
         try:
@@ -3611,5 +3689,11 @@ def main(a):
         except Exception:
             log("FAIL: extra window tests crashed:\n" + traceback.format_exc())
             fails.append("gui-extra")
-    log("\nSELFTEST %s" % ("PASSED" if not fails else "FAILED: %s" % fails))
-    return 1 if fails else 0
+    if fails:
+        log("\nSELFTEST FAILED: %s" % fails)
+        return 1
+    if skipped:  # not 'PASSED': scripts looking for that line must not take a partial run for a full one
+        log("\nSELFTEST INCOMPLETE (no failures, but skipped: %s)" % "; ".join(skipped))
+        return 2
+    log("\nSELFTEST PASSED")
+    return 0
