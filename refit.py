@@ -356,6 +356,19 @@ def breast_tips(tgt):
     return _TIPS[tgt]
 
 
+def butt_tips(tgt):
+    """The two butt tips of a body shape: its most backward hip point on each side (+z is back; vanilla: 1.01 m
+    high, 4.6 cm off the middle)."""
+    if ("butt", tgt) not in _TIPS:
+        B = body_points(tgt)[0]
+        tips = []
+        for side in (1, -1):
+            s = (B[:, 1] > 0.85) & (B[:, 1] < 1.15) & (B[:, 0] * side > 0.03) & (B[:, 0] * side < 0.16)
+            tips.append(B[s][np.argmax(B[s][:, 2])])
+        _TIPS["butt", tgt] = np.array(tips)
+    return _TIPS["butt", tgt]
+
+
 def nipple_room(tgt):
     """Extra room over the breast tips (m) for the body whose shape tgt is (bodies.json 'nipple_room', mm)."""
     key = os.path.basename(os.path.dirname(tgt.split(";")[0].split("|")[0]))
@@ -2468,6 +2481,7 @@ def refit_mod(
     pasties_shift=0,
     incomplete=None,
     warnings=None,
+    butt_room=0,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
     incomplete: a list that gets a line for every part that was left out although it belongs to the refit (its
@@ -2482,9 +2496,15 @@ def refit_mod(
     much further from the skin (negative: closer, never below the hard minimum), see fit2.chest_room (fit 2.0 only).
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, positive = up): meshes that are small chest pieces
     (fit2.chest_pieces) slide that far along the skin; the log names them (fit 2.0 only).
+    butt_room: 'Adjust room at the butt' in mm (-2 .. +6), the same around the butt (fit2.chest_room with
+    butt_tips).
     -> path of the written refit archive, or None if nothing needed a refit.
     Raises ToolError when nothing could be refit or the final safety check fails."""
     sx, tx = xl_name(src_body), xl_name(tgt)
+    # fit2.fit's room: a plain number (the chest) as before, (chest, butt) only when the butt is adjusted
+    room = (chest_room / 1000.0, butt_room / 1000.0) if butt_room else chest_room / 1000.0
+    if butt_room:
+        log("  Room at the butt: %+.1f mm" % butt_room)
     src, glbd, raw, pack = (
         os.path.join(work, x) for x in ("src", "glb", "raw", "pack")
     )
@@ -2807,7 +2827,7 @@ def refit_mod(
                     c_tgt,
                     inner,
                     shown,
-                    chest_room / 1000.0,
+                    room,
                     pasties_shift / 1000.0,
                 )[:3]
             else:
@@ -2852,7 +2872,7 @@ def refit_mod(
                 shown,
                 red_cap,
                 stats,
-                chest_room / 1000.0,
+                room,
                 pasties_shift / 1000.0,
                 judge=judge,
             )
@@ -2864,7 +2884,7 @@ def refit_mod(
                 os.remove(tglb)
             continue
         glbs[t] = (g2, tglb)
-        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (chest_room / 1000.0, pasties_shift / 1000.0), stats, judge)
+        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, pasties_shift / 1000.0), stats, judge)
         log(
             "  %s: %d vertices moved, %d pushed out of the skin%s%s"
             % (

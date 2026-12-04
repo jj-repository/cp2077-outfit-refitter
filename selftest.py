@@ -2987,6 +2987,7 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
             run("Raum " + v, chest_room=v)
         for v in ("-30", "+0", "+30"):
             run("Pasties " + v, pasties_shift=v)
+        run("Po +6.0", butt_room="+6.0")
         core.save_settings(saved)
         if "aus" in runs:
             P0 = runs["aus"][0]
@@ -3008,6 +3009,7 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
                 ("aus mit Werten", "boxes unticked (values +6.0 / +30 in the lists)"),
                 ("Raum +0.0", "room ticked, 0.0 mm"),
                 ("Pasties +0", "pasties ticked, 0 mm"),
+                ("Po +6.0", "room at the butt +6.0 mm (pasties are not over the butt)"),
             ):
                 check(
                     "options: %s = the same refit as without options" % what,
@@ -3017,6 +3019,10 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
             log(
                 "    room -2.0: height over the skin changes by %+.2f mm (median), +6.0: %+.2f mm; largest move %.2f / %.2f mm"
                 % (dh("Raum -2.0"), dh("Raum +6.0"), far("Raum -2.0"), far("Raum +6.0"))
+            )
+            check(
+                "options: room at the butt reaches the refit",
+                "Po +6.0" in runs and any("Room at the butt: +6.0 mm" in m for m in runs["Po +6.0"][1]),
             )
             check(
                 "options: room +6.0 mm lifts the piece about 6 mm",

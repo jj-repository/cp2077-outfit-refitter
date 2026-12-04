@@ -745,17 +745,18 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
 # ---------------- one LOD of one mesh ----------------
 
 
-def chest_zone(Q, tgt, inner=0.09, outer=0.14):
+def chest_zone(Q, tgt, inner=0.09, outer=0.14, tips=None):
     """How much of the chest zone each skin point Q of body tgt is in: 1 within `inner` m of a breast tip, falling
-    smoothly to 0 at `outer` m."""
-    tips = R.breast_tips(base(tgt))
+    smoothly to 0 at `outer` m. tips: other zone centres (the butt: refit.butt_tips)."""
+    tips = R.breast_tips(base(tgt)) if tips is None else tips
     d = np.linalg.norm(Q[:, None] - tips[None], axis=2).min(1)
     t = np.clip((outer - d) / (outer - inner), 0, 1)
     return t * t * (3 - 2 * t)
 
 
-def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None, E=None, weight=None, Fw=None):
-    """'Adjust room at the chest' (Y in place): every vertex over the chest zone moves `extra` m further from the
+def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None, E=None, weight=None, Fw=None, tips=None):
+    """'Adjust room at the chest' (Y in place; tips = refit.butt_tips: 'Adjust room at the butt', the same rules
+    around the two butt tips: the cleft between the cheeks is the valley, the fold under them the crease): every vertex over the chest zone moves `extra` m further from the
     skin (negative: closer), straight along the direction of its closest skin point, fading out at the zone's
     border. Every layer over the same skin spot gets the same change, so their order and thickness stay; outside
     the zone nothing moves (the direction is evened out over the mesh, see below). Closer never means inside: over every shown shape a vertex stops at MINOWN (0.2 mm)
@@ -763,7 +764,7 @@ def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None, E=None, we
     that was lower than that stays where it is. A rigid part moves as a whole (the mean change of its vertices)."""
     bt = base(tgt)
     h, q, n, rim = height(Y, bt)
-    d = extra * chest_zone(q, tgt) * ~rim
+    d = extra * chest_zone(q, tgt, tips=tips) * ~rim
     if extra < 0:
         for sh in shown or [tgt]:
             hs = h if sh == bt else height(Y, sh)[0]
@@ -939,7 +940,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
     the game showed it] or None (= over src), sig: [per primitive: skin weight signature rows] or None.
-    extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none. shift: 'Move pasties up /
+    extra: 'Adjust room at the chest' in m (chest_room; negative = tighter), 0 = none; or (chest, butt) for 'Adjust room at the butt' too. shift: 'Move pasties up /
     down' in m (shift_pieces; only when the mesh is a small chest piece, chest_pieces), 0 = none.
     deltas: [per primitive: the GarmentSupport morph (squashed shape minus rest shape) or None]: the squashed shape
     is made from the rest result with the same decisions (squashed, below). slide_ok: None = decide here whether the
@@ -1073,8 +1074,10 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
             if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt):
                 Y[:], hit, held = Yg, hitg, 0
-    if extra:
-        chest_room(Y, bt, extra, shown or [tgt], lab, rig, A, E, weight, inv[F] if len(E) else None)
+    chest, butt = extra if isinstance(extra, tuple) else (extra, 0.0)
+    for room, tips in ((chest, None), (butt, R.butt_tips(bt) if butt else None)):
+        if room:
+            chest_room(Y, bt, room, shown or [tgt], lab, rig, A, E, weight, inv[F] if len(E) else None, tips)
     pieces = chest_pieces(Y, bt) if shift else []
     if pieces:
         shift_pieces(Y, bt, shift, pieces)

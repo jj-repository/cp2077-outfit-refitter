@@ -1622,6 +1622,7 @@ def run_batch(
     make_zip=False,
     chest_room=0.0,
     pasties_shift=0,
+    butt_room=0.0,
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -1632,7 +1633,8 @@ def run_batch(
     copy_moves: clothing close to the body gets the body's movement (skin weights), see refit.copy_weights.
     make_zip: also pack each refit into its own zip (archive/pc/mod/...) for Vortex / Mod Organizer 2.
     chest_room: 'Adjust room at the chest' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
-    pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod."""
+    pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod.
+    butt_room: 'Adjust room at the butt' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod."""
     import refit
 
     cancel = cancel or threading.Event()
@@ -1701,6 +1703,7 @@ def run_batch(
                 pasties_shift,
                 left_out,
                 warns,
+                butt_room=butt_room,
             )
             if left_out:
                 log(

@@ -451,6 +451,27 @@ class App:
         self.room_box.pack(side="left", padx=(6, 2))
         ttk.Label(o5, text=T("mm")).pack(side="left")
         self.room_state = None
+        # 'Adjust room at the butt': the same pattern and values (a Nexus request: a rig that enlarges the body clips
+        # at the butt); for Female and Male V
+        o5b = ttk.Frame(root)
+        o5b.pack(fill="x", **pad)
+        self.butt_on = tk.BooleanVar(value=bool(self.s.get("butt_room_on", False)))
+        ttk.Checkbutton(
+            o5b, text=T("Adjust room at the butt"), variable=self.butt_on
+        ).pack(side="left")
+        self.butt = tk.StringVar(
+            value="%+.1f" % core.chest_room_value(True, self.s.get("butt_room", 0.0))
+        )
+        self.butt_box = ttk.Combobox(
+            o5b,
+            textvariable=self.butt,
+            values=list(self.room_box.cget("values")),
+            width=6,
+            state="disabled",
+        )
+        self.butt_box.pack(side="left", padx=(6, 2))
+        ttk.Label(o5b, text=T("mm")).pack(side="left")
+        self.butt_state = None
         # 'Move pasties up / down': the same pattern
         o6 = ttk.Frame(root)
         o6.pack(fill="x", **pad)
@@ -564,6 +585,7 @@ class App:
             (self.moves, "move with the body box "),
             (self.zip, "zip box "),
             (self.room_on, "room at the chest box "),
+            (self.butt_on, "room at the butt box "),
             (self.pasties_on, "move pasties box "),
         ):
             traces.append(
@@ -660,6 +682,8 @@ class App:
             make_zip=self.zip.get(),
             chest_room_on=self.room_on.get(),
             chest_room=core.chest_room_value(True, self.room.get()),
+            butt_room_on=self.butt_on.get(),
+            butt_room=core.chest_room_value(True, self.butt.get()),
             pasties_on=self.pasties_on.get(),
             pasties_shift=core.pasties_value(True, self.pasties.get()),
         )
@@ -932,6 +956,7 @@ class App:
                 copy_moves=self.moves.get(),
                 make_zip=self.zip.get(),
                 chest_room=self.room_mm(),
+                butt_room=self.butt_mm(),
                 pasties_shift=self.pasties_mm(),
                 **{"from": self.src_tag()},
             )
@@ -1083,7 +1108,7 @@ class App:
         self.save()
         self.rec(
             "action",
-            "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, room at the chest %s, move pasties %s, game %s, "
+            "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
             "output %s"
             % (
                 len(files),
@@ -1094,6 +1119,7 @@ class App:
                 "ticked" if self.moves.get() else "unticked",
                 "ticked" if self.zip.get() else "unticked",
                 "%+.1f mm" % self.room_mm() if self.room_mm() else "not adjusted",
+                "%+.1f mm" % self.butt_mm() if self.butt_mm() else "not adjusted",
                 "%+d mm" % self.pasties_mm() if self.pasties_mm() else "no",
                 self.game.get(),
                 self.out_dir(),
@@ -1118,6 +1144,7 @@ class App:
             self.zip.get(),
             self.room_mm(),
             self.pasties_mm(),
+            self.butt_mm(),
         )
         # the worker gets only the queue and plain values, never the window objects (Tk is not thread-safe)
         self.worker = threading.Thread(
@@ -1142,6 +1169,7 @@ class App:
         make_zip,
         chest_room=0.0,
         pasties_shift=0,
+        butt_room=0.0,
     ):
         put = lambda m: q.put(("log", m))
         try:
@@ -1162,6 +1190,7 @@ class App:
                 make_zip,
                 chest_room,
                 pasties_shift,
+                butt_room,
             )
             ok = [r for r in res if r[1]]
             put("")
@@ -1217,6 +1246,10 @@ class App:
         """'Adjust room at the chest' in mm: 0.0 when unticked, the text is no number, or Male V."""
         return core.chest_room_value(self.room_on.get() and self.chest_options(), self.room.get())
 
+    def butt_mm(self):
+        """'Adjust room at the butt' in mm: 0.0 when unticked or the text is no number (any V)."""
+        return core.chest_room_value(self.butt_on.get(), self.butt.get())
+
     def pasties_mm(self):
         """'Move pasties up / down' in mm: 0 when unticked, the text is no number, or Male V."""
         return core.pasties_value(self.pasties_on.get() and self.chest_options(), self.pasties.get())
@@ -1233,6 +1266,10 @@ class App:
         ):  # the value list is only active while the box is ticked
             self.room_state = want
             self.room_box.config(state=want)
+        want = "readonly" if self.butt_on.get() else "disabled"
+        if want != self.butt_state:
+            self.butt_state = want
+            self.butt_box.config(state=want)
         want = "normal" if f else "disabled"  # the tick boxes: greyed out for Male V
         if want != getattr(self, "tick_state", "normal"):
             self.tick_state = want
@@ -1313,6 +1350,7 @@ def drive(
     make_zip=False,
     chest_room=None,
     pasties_shift=None,
+    butt_room=None,
 ):
     """Self-test: open the real window, drop an outfit on it, pick the body (and game folder, body file, Install
     tick, 'Replace the outfit's own version' tick), press Refit, wait for the result. close_on: text; when it shows up in the log, the window gets a real
@@ -1345,6 +1383,9 @@ def drive(
     if chest_room is not None:  # the value as text, as a user would pick or type it
         app.room_on.set(True)
         app.room.set(str(chest_room))
+    if butt_room is not None:
+        app.butt_on.set(True)
+        app.butt.set(str(butt_room))
     if pasties_shift is not None:
         app.pasties_on.set(True)
         app.pasties.set(str(pasties_shift))

@@ -134,41 +134,56 @@ def run(src, tgt, female=True):
         "triangles stretched unevenly (one edge 1.3x more than another): %.1f %% locked to the skin, %.1f %% after sliding" % (u0, u1),
     )
 
-    if female:
-        # 2c. 'Adjust room at the chest' -2 / +2 / +6 mm on the two skins (3.0 and 3.7 mm): the chest zone changes by
-        #     that much, nothing moves outside it, the layers keep their order, no triangles turn over, nothing inside
-        za = fit2.chest_zone(fit2.height(Qa, tgt)[1], tgt)
+    # 2c. 'Adjust room at the chest' / 'at the butt' -2 / +2 / +6 mm on two skins (3.0 and 3.7 mm): the zone changes by
+    #     that much, nothing moves outside it, the layers keep their order, no triangles turn over, nothing inside
+    def room_checks(what, A, B, Pc, Nc, Fc, Qa, Qb, order, tips):
+        za = fit2.chest_zone(fit2.height(Qa, tgt)[1], tgt, tips=tips)
         full, out0 = za > 0.999, za == 0
         f0 = _flips(A, Qa, Fc)
         for val in (-2.0, 2.0, 6.0):
-            (Xa, Xb), _ = fit2.fit([A, B], [Fc, Fc], src, tgt, extra=val / mm)
+            ex = val / mm if tips is None else (0.0, val / mm)
+            (Xa, Xb), _ = fit2.fit([A, B], [Fc, Fc], src, tgt, extra=ex)
             hx = fit2.height(Xa, tgt)[0]
             rise = (hx - fit2.height(Qa, tgt)[0])[full] * mm
             outside = np.linalg.norm(Xa - Qa, axis=1)[out0].max() * mm if out0.any() else 0.0
             order2 = int((fit2.height(Xb, tgt)[0] < hx).sum())
             f1 = _flips(A, Xa, Fc)
             add(
-                "adjust room at the chest (%+.0f mm)" % val,
+                "adjust room at the %s (%+.0f mm)" % (what, val),
                 full.sum() > 20
-                and abs(np.median(rise) - val) < 0.3
+                # the butt is rounder than the chest: a straight lift gains a little less height there (Solo 2.0
+                # +6 mm: +5.64 median), 7 % of the value
+                and abs(np.median(rise) - val) < (0.3 if tips is None else max(0.3, 0.07 * abs(val)))
                 and outside < 0.01
                 and order2 <= order + 0.01 * len(A)  # up to 1 %: a skin pressed into a tight cleavage folds there when
                 and f1 <= f0 + 0.01 * len(Fc)  # it is lifted 6 mm (Angel: 0.6 %)
                 and (hx < 0).sum() == 0,
-                "chest zone changes by %+.2f mm median (%d vertices; lowest height there %.2f mm), largest move outside the "
+                "%s zone changes by %+.2f mm median (%d vertices; lowest height there %.2f mm), largest move outside the "
                 "zone %.4f mm, lower layer above upper at %d vertices (without: %d), triangles turned %d (without: %d)"
-                % (np.median(rise), full.sum(), hx[full].min() * mm, outside, order2, order, f1, f0),
+                % (what, np.median(rise), full.sum(), hx[full].min() * mm, outside, order2, order, f1, f0),
             )
         # ... and tighter never means inside: a second skin at 1 mm with -2 mm stops at the hard minimum
-        (Xs,), _ = fit2.fit([Pc + Nc * 0.001], [Fc], src, tgt, extra=-0.002)
+        (Xs,), _ = fit2.fit([Pc + Nc * 0.001], [Fc], src, tgt, extra=-0.002 if tips is None else (0.0, -0.002))
         hs2 = fit2.height(Xs, tgt)[0] * mm
         add(
-            "tighter stops at the hard minimum",
+            "tighter stops at the hard minimum" + ("" if tips is None else " (butt)"),
             hs2[full].min() > 0.15 and (hs2 < 0).sum() == 0 and np.median(hs2[full]) < 0.5,
-            "second skin at 1 mm with -2 mm: heights in the chest zone min %.2f / median %.2f mm, inside %d"
-            % (hs2[full].min(), np.median(hs2[full]), (hs2 < 0).sum()),
+            "second skin at 1 mm with -2 mm: heights in the %s zone min %.2f / median %.2f mm, inside %d"
+            % (what, hs2[full].min(), np.median(hs2[full]), (hs2 < 0).sum()),
         )
 
+    if female:
+        room_checks("chest", A, B, Pc, Nc, Fc, Qa, Qb, order, None)
+    # the butt (both V): the full-body submesh with the most of the butt zone (vanilla female: 3, the hips)
+    bt_tips = R.butt_tips(tgt)
+    _subs = [k for _, k in R.surface_uv(src)[2] if _ in ("t0_000_pwa_base__full", "t0_000_pma_base__full")]
+    bu = max(_subs, key=lambda k: (fit2.chest_zone(_part(src, k)[0], src, tips=R.butt_tips(src)) > 0.999).sum())
+    Pu, Nu, Fu = _part(src, bu)
+    Au, Bu = Pu + Nu * 0.003, Pu + Nu * 0.0037
+    (Qua, Qub), _ = fit2.fit([Au, Bu], [Fu, Fu], src, tgt)
+    room_checks("butt", Au, Bu, Pu, Nu, Fu, Qua, Qub, int((fit2.height(Qub, tgt)[0] < fit2.height(Qua, tgt)[0]).sum()), bt_tips)
+
+    if female:
         # 2d. 'Move pasties up / down': two small round patches 1 mm over the breast tips slide 10 mm up / down along
         #     the skin at their own height; a whole chest skin (a top) is left exactly as it is
         tips_s = R.breast_tips(src)
