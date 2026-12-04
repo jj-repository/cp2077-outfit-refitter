@@ -37,6 +37,7 @@ TEAR_BODY = 1.2  # a carried edge up to this times the body field's edge (+ 1 mm
 CONTACT = 0.002  # m: vertices of two separate pieces of a mesh this close touch (a buckle on a strap)
 FOLLOW_GAP = 0.008  # m: a small piece follows only when the fit pulled it this far from what it sits on (median joint;
 # backpack chest buckle 14 mm, a jacket's chest badge 4.5 mm that the author's refit leaves as 2.0 does)
+STRETCH_OK = 1.3  # x: an edge stretch the guard accepts anyway (authors' own refits reach 1.36x; fitcheck allows 1.6x)
 ATTACH, ATTACH_FADE = 0.004, 0.05  # m: a vertex this close to a hard part of the outfit stays on it; the hold fades over about this length
 
 
@@ -519,7 +520,9 @@ def guard(X, Y0, Y1, F, h0, shown, base_spec):
         Ed, l0 = Ed[l0 > 1e-4], l0[l0 > 1e-4]
         q0 = np.linalg.norm(Y0[Ed[:, 0]] - Y0[Ed[:, 1]], axis=1) / l0
         q1 = np.linalg.norm(Y1[Ed[:, 0]] - Y1[Ed[:, 1]], axis=1) / l0
-        if q1.max() > q0.max() + 0.01:  # the worst stretch (a buckle may stretch a little to stay on both straps)
+        # the worst stretch: may rise by 0.01x (a buckle stretching a little to stay on both straps), or freely up to
+        # STRETCH_OK (a strap held on its hard part on Solo 2.0: 1.10x -> 1.22x)
+        if q1.max() > max(q0.max() + 0.01, STRETCH_OK):
             return False
     r0 = report([X], [Y0], [F] if F is not None else None, [h0], shown)
     r1 = report([X], [Y1], [F] if F is not None else None, [h0], shown)
