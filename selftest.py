@@ -326,7 +326,9 @@ def check_install_rules(core):
         assert core.outfit_name("N-123-1-1-1800000000.zip") == "N"
         # a dropped mod layout folder is named by the outfit, not "archive" (two outfits replaced each other)
         assert core.outfit_name(os.path.join("Dress A", "archive")) == "Dress_A"
-        assert core.outfit_name(os.path.join("Top B", "archive", "pc", "mod")) == "Top_B"
+        assert (
+            core.outfit_name(os.path.join("Top B", "archive", "pc", "mod")) == "Top_B"
+        )
         # REDmod installs count as in the game (1.9)
         os.makedirs(os.path.join(game, "mods", "Some", "archives"))
         open(
@@ -3085,7 +3087,7 @@ def main(a):
     import core, rdar
 
     log = lambda m: print(m, flush=True)
-    fails = []
+    fails, skipped = [], []
     log("Outfit Refitter %s self-test" % core.VERSION)
     if "--lang-template" in a:  # (re)write lang\en.json from the window's texts
         import gui
@@ -3284,6 +3286,11 @@ def main(a):
             if not ok:
                 fails.append("fit %s: %s" % (t, name))
 
+    if not tags:  # no body to read: say so loudly, never a plain PASSED (a run on a game without Angel / EVE)
+        skipped.append(
+            "body shapes, fit checks, .xl case (no body mod: pass --body-archive or a --game with Angel / EVE)"
+        )
+        log("\nWARNING: SKIPPED " + skipped[-1])
     if tags:  # an outfit patched by its .xl, all the way through refit_mod and the final check
         try:
             xl_case(core, rdar, wk, game, tags, barch, out, log, fails)
@@ -3487,5 +3494,11 @@ def main(a):
         except Exception:
             log("FAIL: extra window tests crashed:\n" + traceback.format_exc())
             fails.append("gui-extra")
-    log("\nSELFTEST %s" % ("PASSED" if not fails else "FAILED: %s" % fails))
-    return 1 if fails else 0
+    if fails:
+        log("\nSELFTEST FAILED: %s" % fails)
+        return 1
+    if skipped:  # not 'PASSED': scripts looking for that line must not take a partial run for a full one
+        log("\nSELFTEST INCOMPLETE (no failures, but skipped: %s)" % "; ".join(skipped))
+        return 2
+    log("\nSELFTEST PASSED")
+    return 0
