@@ -25,7 +25,7 @@ if (
     except OSError:
         DATA = _OLD_DATA
 
-VERSION = "2.0.1"  # also in version_info.txt (the exe's properties)
+VERSION = "2.0.2"  # also in version_info.txt (the exe's properties)
 
 
 def pasties_value(on, text):

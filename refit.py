@@ -1917,6 +1917,7 @@ def buffer_gate(arch, src_of, patched=None):
 # ---------------- archives packed without a file-name list ----------------
 
 DEPOT_PATH = re.compile(rb"[A-Za-z0-9_\-\\/.{}]{4,}\.[a-z0-9_]{2,12}")
+SIBLING_EXTS = (".mesh", ".ent", ".app", ".mi", ".mlsetup", ".xbm", ".morphtarget")
 
 
 # ArchiveXL dynamic paths ("*x_{gender}.mesh"): the archive holds the filled-in files, so names are matched for
@@ -1976,6 +1977,22 @@ def recover_names(src, arcs):
                 h = rdar.fnv(v)
                 if h in bins and h not in names:
                     names[h] = v
+    # newer files keep their paths only hashed, so nothing points to the meshes in text; authors mostly name a
+    # mesh like its .ent / .app (x.ent -> x.mesh). Try every found or mentioned name with the other endings.
+    # (Bai Moqing's Outfit: 26 of 26 meshes found this way.)
+    stems = {os.path.splitext(n)[0] for n in names.values()} | {
+        os.path.splitext(p)[0]
+        for p in (
+            norm_path(os.path.relpath(f, src))
+            for f in glob.glob(os.path.join(src, "**", "*.*"), recursive=True)
+        )
+        if not p.endswith(".bin")
+    }
+    for s in stems:
+        for ext in SIBLING_EXTS:
+            h = rdar.fnv(s + ext)
+            if h in bins and h not in names:
+                names[h] = s + ext
     found = 0
     for h, n in names.items():
         dst = os.path.normpath(os.path.join(src, n))
