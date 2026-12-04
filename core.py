@@ -956,7 +956,7 @@ NO_7Z = (
 
 
 VARIANT_BODY = re.compile(
-    r"(^|[^a-z])(ebb|ebbp|ebbrb|ebbprb|ebrb|rb|evb|angel|eve|lush|solo|spawn0|songbird|gymfiend|"
+    r"(^|[^a-z])(ebb|ebbp|ebbrb|ebbprb|ebrb|rb|evb|angel|eve|lush|solo|spawn0|songbird|gymfiend|siren|"
     r"vtk|flat|big ?boobs|small ?boobs|freyja|elegy)([^a-z]|$)",
     re.I,
 )

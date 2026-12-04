@@ -151,6 +151,13 @@
       "shape_hide": [0, 1, 2],
       "known_limits": ["height kept, stacked layers in order", "garment slides to even out its stretch", "adjust room at the chest (-2 mm)", "adjust room at the chest (+2 mm)", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "every vertex above every shown shape", "a soft garment on one bone is not rigid", "fit report"]
     },
+    "siren": {
+      "name": "Siren (xBaebsae, VTK / VTK Cinch)",
+      "archives": ["*VTK_VanillaHD_Body_xBaebsae*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/26927",
+      "hints": ["siren"],
+      "known_limits": ["a soft garment on one bone is not rigid"]
+    },
     "song2": {
       "name": "Songbird Player Body 2.0",
       "archives": ["*Songbird_2.0*.archive"],
