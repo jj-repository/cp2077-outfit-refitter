@@ -1629,6 +1629,7 @@ def gui_source_tests(core, gui, a, log, fails):
         opt(a, "--gui-source-outfit"), outfit
     )  # a copy: never touch the installed mod
     out = os.path.join(base, "Ausgabe ü")
+    shutil.rmtree(out, ignore_errors=True)  # a rerun: old refits of the same name would not count as new
     os.makedirs(out, exist_ok=True)
     md = core.mod_dir(game)
     mods0 = sorted(
@@ -1976,6 +1977,9 @@ def support_tests(core, gui, a, log, fails):
     ) or core.find_body_archive(real, "angel")
     odas, outl, peach = opt_all(a, "--support-outfit")[:3]
     user = os.environ.get("USERNAME") or os.path.basename(os.path.expanduser("~"))
+    for d in ("Spiel mit Mods ä ö", "Spiel ohne Mods ü", "Ausgabe ä ö"):  # a rerun starts clean (old mods / refits)
+        remove_junction(os.path.join(base, d, "Cyberpunk 2077", "archive", "pc", "content"))  # never rmtree through it
+        shutil.rmtree(os.path.join(base, d), ignore_errors=True)
     gA, jA = make_support_game(os.path.join(base, "Spiel mit Mods ä ö"), real, True)
     gB, jB = make_support_game(os.path.join(base, "Spiel ohne Mods ü"), real, False)
     out = os.path.join(base, "Ausgabe ä ö")
