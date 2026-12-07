@@ -153,6 +153,7 @@
     },
     "siren": {
       "name": "Siren (xBaebsae, VTK / VTK Cinch)",
+      "xl": "vhd",
       "archives": ["*VTK_VanillaHD_Body_xBaebsae*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/26927",
       "hints": ["siren"],
