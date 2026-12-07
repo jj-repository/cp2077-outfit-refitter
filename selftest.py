@@ -893,6 +893,10 @@ def check_xl_patch(refit):
         assert refit.xl_extra(info, [(base, base)]) == (None, set()), (
             "a mesh that keeps its path needs nothing"
         )
+        carrier = {"patch": [(r"h\heels_angel.mesh", {r"h\heels_base_body.mesh"}, None, None)], "fix": {}}
+        assert refit.xl_extra(
+            carrier, [(r"h\heels_base_body.mesh", r"h\heels_angel.mesh")]
+        ) == (None, set()), "a refit written over the patch source is never patched from itself"
         # a broken .xl is named and passed over, the others still count; no .xl at all is another reason
         with open(os.path.join(t, "a.archive.xl"), "w") as f:
             f.write("resource:\n\tpatch:\n\t\tmy\\mat\\suit.mesh: [x]\n")

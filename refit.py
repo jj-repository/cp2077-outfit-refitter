@@ -1750,7 +1750,7 @@ def xl_extra(info, done):
         if s == t:
             continue
         for src, tg, props, order in info["patch"]:
-            if s in tg and t not in tg:
+            if s in tg and t not in tg and norm_path(src) != t:  # never a mesh patched from itself
                 lst = patch.setdefault((src, props, order), [])
                 if t not in lst:
                     lst.append(t)
@@ -2330,7 +2330,7 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
                 jobs.append((s, t))
             else:
                 skipped.append((pat, "no %s mesh to start from" % sx))
-    named = {s for s, _ in jobs} | {k for k, _ in skipped}
+    named = {k for job in jobs for k in job} | {k for k, _ in skipped}  # a replaced own version is not 'left as it is'
     for k in sorted(covered - named):
         skipped.append((k, "the outfit's own file for another body (or state) of an ArchiveXL family, left as it is"))
     body_files = {m.lower() for m in bodies()["meshes"] + bodies().get("meshes_male", [])} | {
@@ -2616,6 +2616,20 @@ def refit_mod(
         )
 
     needs = {}  # patch file that is not to be found: the new meshes that depend on it
+    # 'Replace own' on the outfit's own mesh that its .xl takes the other meshes' materials from (Buckle High Heels:
+    # ..._angel.mesh holds them for ..._base_body.mesh): the refit at that path would hold none, nor would the meshes
+    # that get theirs from it, and the game crashes when the item is put on. That own version stays.
+    carriers = {norm_path(src) for src, tg, _, _ in xl["patch"] if tg}
+    for s, t in list(jobs):
+        if s != t and norm_path(t) in carriers:
+            jobs.remove((s, t))
+            skipped.append(
+                (
+                    t,
+                    "the outfit's own %s version is where its .xl gets the materials of its other meshes from; "
+                    "a refit in its place would leave them without, so it stays as it is" % body_name(tgt),
+                )
+            )
     for s, t in list(jobs):
         try:
             classes, lists, _ = mesh_facts(rdar.loose_mesh(meshes[s])[0])
