@@ -153,17 +153,16 @@ def enable_drop(root, callback):
 
 
 HELP_TEXT = """What this tool does
-An outfit only fits the body it was made for. This tool reshapes an outfit from one body to another: from the normal (vanilla) body to Hyst Angel or Hyst EVE, from Angel or EVE back to vanilla, or between Angel and EVE. It makes one small extra file; the original outfit stays untouched.
+An outfit only fits the body it was made for. This tool reshapes an outfit from one body to another: from the normal (vanilla) body to a supported body mod, from a body mod back to vanilla, or between two body mods. It makes one small extra file; the original outfit stays untouched.
+Supported bodies for female V: Hyst Angel, Hyst EVE, Hyst EBB, EBBP, EBB + RB, EBBP + RB. More bodies come in an update.
 
 Steps, in order
 1. Game folder: check that the top line shows your Cyberpunk 2077 folder. If not, click 'Change...' next to it and pick the folder that contains 'bin' and 'archive'.
 
-   V: 'Female V' or 'Male V', the V you play. The two body lists below then show only that V's bodies (male V: 'Vanilla male (normal body)' and Gymfiend). An outfit is refit between bodies of the same V: for a male V only the outfit's male meshes are refit, its female ones are left out (and the other way round).
+2. Outfit made for: the body the outfit was made for. Most outfits are made for the normal body: leave it on 'Vanilla (normal body)'. When you add an outfit whose name says a body (for example 'Angel', 'EVE' or 'Vanilla'), the tool sets this for you; check it and change it if it's wrong.
+   If the outfit is made for a body mod and that body mod is NOT in your game (for example you use EVE and the outfit is for Angel), click 'Body file...' next to it and pick that body mod's download (zip / 7z / rar) or its .archive. The tool only reads the body shape from it, once. It installs nothing.
 
-2. Outfit made for: the body the outfit was made for. Most outfits are made for the normal body: leave it on 'Vanilla (normal body)'. When you add an outfit whose name says 'Angel', 'EVE' or 'Vanilla', the tool sets this for you; check it and change it if it's wrong.
-   If the outfit is made for Angel or EVE and that body mod is NOT in your game (for example you use EVE and the outfit is for Angel), click 'Body file...' next to it and pick that body mod's download (zip / 7z / rar) or its .archive. The tool only reads the body shape from it, once. It installs nothing.
-
-3. Your body mod: the body you use and want the outfit to fit: Hyst Angel, Hyst EVE, or 'Vanilla (normal body)' if you play without a body mod. Below it you should see 'found: ...'. If it says 'not found', install that body mod first, or click 'Body file...' and pick its download or .archive.
+3. Your body mod: the body you use and want the outfit to fit: one of the supported body mods (list at the top), or 'Vanilla (normal body)' if you play without a body mod. Below it you should see 'found: ...'. If it says 'not found', install that body mod first, or click 'Body file...' and pick its download or .archive.
 
 4. Output folder: where the finished refits are saved. Click 'Change...' to pick another folder.
 
@@ -173,6 +172,7 @@ Steps, in order
    Some outfit downloads already contain a ready-made version for the body you picked under 'Your body mod' (for example an Angel version made by the outfit's author). The tool leaves that version alone and only refits the parts that have none. If the author's version doesn't fit well (for example it clips), tick 'Replace the outfit's own version': the tool then refits those parts too, and its version is used instead. Uninstall the refit to get the outfit's own version back.
    'Make clothes move with the body': tight clothes then follow the body exactly when V moves, also with rig or breast physics mods (the log tells you if you have such mods). Loose parts like a hanging skirt keep their own movement. It's on by default; untick it only if a part moves wrong (for example a skirt sticks to the legs).
    'Adjust room at the chest': only for when the chest still pokes through after a refit, or a top sits too loose there. Tick it, pick a value from -2.0 to +6.0 mm and refit the outfit again. Plus makes the clothing looser over the chest, minus makes it tighter than the tool's normal fit; nothing else changes. Tighter can clip when V moves. Unticked, or 0.0, is the normal fit.
+   'Adjust room at the butt': only for when the butt still pokes through after a refit, or the clothing sits too loose there. Tick it, pick a value from -2.0 to +6.0 mm and refit the outfit again. Plus makes the clothing looser over the butt, minus makes it tighter than the tool's normal fit; nothing else changes. Tighter can clip when V moves. Unticked, or 0.0, is the normal fit.
    'Move pasties up / down': only for pasties and other small pieces that sit on the breast. If they sit too high or too low after a refit, tick it, pick how far to move them (from -30 to +30 mm, plus is up) and refit again. They slide along the skin and stay as close to it as before; tops, bras and everything else are not changed. The log says which pieces were moved. Unticked, or 0, is the normal place.
    'Also pack each refit into its own zip': for Vortex or Mod Organizer 2. The zip is saved next to the refit in the output folder; add it to your mod manager like any other mod, then you can turn the refit on and off there. Leave 'Install into the game' unticked then.
    Not sure what an option does? Move the mouse over the small '?' next to it.
@@ -182,7 +182,7 @@ Steps, in order
 8. Done. If you didn't tick Install, click 'Open output folder' and copy the .archive file(s), and the .xl file of the same name when there is one, into <game folder>\\archive\\pc\\mod. The original outfit must be in your game as well; the refit only reshapes it. The log tells you if it is missing.
 
 Undo
-'Uninstall...' lists what this tool put into your game: refits, and original outfits it installed because they were missing. Select what to remove. Or delete the AngelRefit_ / EveRefit_ / VanillaRefit_ file from archive\\pc\\mod yourself. If a file was changed since the tool installed it (for example you installed the same mod again with a mod manager), the tool leaves it alone and tells you.
+'Uninstall...' lists what this tool put into your game: refits, and original outfits it installed because they were missing. Select what to remove. Or delete the AngelRefit_ / EveRefit_ / VanillaRefit_ / ... file from archive\\pc\\mod yourself. If a file was changed since the tool installed it (for example you installed the same mod again with a mod manager), the tool leaves it alone and tells you.
 When you refit an outfit again, for example for the other body, the new refit replaces the tool's older refit of that outfit in your game, so the old one can't win over it.
 
 Good to know
