@@ -154,7 +154,7 @@ def enable_drop(root, callback):
 
 HELP_TEXT = """What this tool does
 An outfit only fits the body it was made for. This tool reshapes an outfit from one body to another: from the normal (vanilla) body to a supported body mod, from a body mod back to vanilla, or between two body mods. It makes one small extra file; the original outfit stays untouched.
-Supported bodies for female V: Hyst Angel, Hyst EVE, Hyst EBB, EBBP, EBB + RB, EBBP + RB. More bodies come in an update.
+Supported bodies for female V: Hyst Angel, Hyst EVE, Hyst EBB, EBBP, EBB + RB, EBBP + RB, Siren. More bodies come in an update.
 
 Steps, in order
 1. Game folder: check that the top line shows your Cyberpunk 2077 folder. If not, click 'Change...' next to it and pick the folder that contains 'bin' and 'archive'.
