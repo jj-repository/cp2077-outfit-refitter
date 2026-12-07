@@ -116,6 +116,7 @@
       "cap_red": true
     },
     "solo_og": {
+      "held": "2.1 in-game test: skin through the bodysuit and the pt28 top",
       "name": "-KS- Solo Body 2.0 (+ Solo Arms)",
       "archives": ["*Solo_OG*.archive"],
       "parts": ["*Solo Arms*.archive", "*Solo_Arms*.archive"],
@@ -124,6 +125,7 @@
       "hints": ["solo_og", "solo og", "solo 2.0"]
     },
     "elegy": {
+      "held": "2.1 in-game test: bodysuit seams split, coat collar pokes",
       "name": "ELEGY (iwbltatt)",
       "archives": ["*ELEGY_basemod*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/19821",
@@ -138,6 +140,7 @@
       "known_limits": ["body correspondence by UV", "height kept, stacked layers in order", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid"]
     },
     "ishtar": {
+      "held": "2.1 in-game test: skin through the bodysuit at the butt and back",
       "name": "VTK Ishtar",
       "archives": ["*ishtar_body_vtk*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/24846",
@@ -152,6 +155,7 @@
       "known_limits": ["height kept, stacked layers in order", "garment slides to even out its stretch", "adjust room at the chest (-2 mm)", "adjust room at the chest (+2 mm)", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "every vertex above every shown shape", "a soft garment on one bone is not rigid", "fit report"]
     },
     "siren": {
+      "held": "until the in-game test of the _vhd refits passes",
       "name": "Siren (xBaebsae, VTK / VTK Cinch)",
       "xl": "vhd",
       "archives": ["*VTK_VanillaHD_Body_xBaebsae*.archive"],
@@ -160,6 +164,7 @@
       "known_limits": ["a soft garment on one bone is not rigid"]
     },
     "song2": {
+      "held": "2.1 in-game test: cyber plates through every garment",
       "name": "Songbird Player Body 2.0",
       "archives": ["*Songbird_2.0*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/12898",
@@ -170,6 +175,7 @@
       "known_limits": ["height kept, stacked layers in order", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "negative height never onto a visible surface; hidden parts stay hidden", "gathered cloth in two layers", "every vertex above every shown shape", "squashed shape made with the rest shape", "a soft garment on one bone is not rigid", "moved pasties clear every shown shape", "fit report"]
     },
     "lush": {
+      "held": "2.1 in-game test: breasts through every top",
       "name": "-KS- Lion's LUSH / SoLush",
       "archives": ["*Lush_Body*.archive", "*Lion_LUSH*.archive", "*SoLush*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/4901",
@@ -179,6 +185,7 @@
       "known_limits": ["height kept, stacked layers in order", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "fit report"]
     },
     "ult": {
+      "held": "2.1 in-game test: belly through every top",
       "name": "-KS- Solo Body Ultimate",
       "archives": ["*Solo_Ultimate*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/6944",
@@ -187,6 +194,7 @@
       "known_limits": ["correspondence keeps the bone weights (chest)", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers"]
     },
     "vanilla_male": {
+      "held": "male V: not tested in game yet",
       "name": "Vanilla male (normal body)",
       "xl": "base_body",
       "game": true,
@@ -194,6 +202,7 @@
       "hints": ["vanilla male"]
     },
     "gymfiend": {
+      "held": "male V: not tested in game yet",
       "name": "Gymfiend (male, VTK)",
       "weld_seams": true,
       "sex": "m",

@@ -272,7 +272,13 @@ class App:
         self.s = core.load_settings()
         use_lang(lang)  # the self-test opens the window in English
         self.lang = lang
-        self.tags = list(core.bodies()["bodies"])
+        # bodies.json "held": in the code, not offered in the window yet (not passed the in-game test); the
+        # command line and BODYREFIT_ALL_BODIES=1 still see them
+        self.tags = [
+            t
+            for t, b in core.bodies()["bodies"].items()
+            if not b.get("held") or os.environ.get("BODYREFIT_ALL_BODIES")
+        ]
         root.title("Outfit Refitter %s" % core.VERSION)
         root.minsize(560, 600)
         pad = dict(padx=8, pady=3)
@@ -311,7 +317,11 @@ class App:
         # one V at a time: female V bodies, or male V bodies (bodies.json "sex": "m"); an outfit only goes between
         # bodies of the same V
         self.sex = tk.StringVar(
-            value=T("Male V") if self.s.get("sex") == "m" else T("Female V")
+            value=(
+                T("Male V")
+                if self.s.get("sex") == "m" and any(core.male_body(t) for t in self.tags)
+                else T("Female V")
+            )
         )
         names = [self.bname(t) for t in self.sex_tags()]
         body = self.s.get("body", "angel")
@@ -319,7 +329,8 @@ class App:
         self.body = tk.StringVar(
             value=self.bname(body if body in self.sex_tags() else self.sex_tags()[1])
         )
-        ttk.Label(f, text=T("V:")).grid(row=1, column=0, sticky="w", pady=(6, 0))
+        vl = ttk.Label(f, text=T("V:"))
+        vl.grid(row=1, column=0, sticky="w", pady=(6, 0))
         sx = ttk.Combobox(
             f,
             textvariable=self.sex,
@@ -329,6 +340,9 @@ class App:
         )
         sx.grid(row=1, column=1, sticky="w", padx=4, pady=(6, 0))
         sx.bind("<<ComboboxSelected>>", lambda e: self.switch_sex())
+        if not any(core.male_body(t) for t in self.tags):  # no male body offered: no V choice
+            vl.grid_remove()
+            sx.grid_remove()
         self.body_boxes = []
         self.src_info, self.body_info = (
             ttk.Label(f, text="", foreground="#555") for _ in range(2)
