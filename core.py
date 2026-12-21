@@ -782,11 +782,14 @@ def ensure_cages(key, sources, game, wk, log):
     stamp = _stamp(sources)
     glbs = sorted(glob.glob(os.path.join(d, "*.glb")))
     shapes = bodies()["bodies"][key].get("shapes", {})
+    extra = bodies()["bodies"][key].get("extra_meshes", [])
     try:
         if (
             len(glbs) == 3
             and open(os.path.join(d, "source.txt"), encoding="utf-8").read() == stamp
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
+            # extra_meshes added to bodies.json after the shape was read (a cache from before had none)
+            and (not extra or open(os.path.join(d, "extra.txt"), encoding="utf-8").read() == "\n".join(extra))
         ):
             ensure_nipples(d, game, wk, key)
             ensure_decals(d, key, sources, game, wk)
@@ -804,7 +807,6 @@ def ensure_cages(key, sources, game, wk, log):
     tmp = tempfile.mkdtemp(prefix="cage_", dir=_work_root())
     try:
         meshes = body_meshes(key)
-        extra = bodies()["bodies"][key].get("extra_meshes", [])
         rx = (
             "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values()) + extra) + ")$"
         )
@@ -863,6 +865,8 @@ def ensure_cages(key, sources, game, wk, log):
             if os.path.isfile(os.path.join(ub, m)):
                 os.makedirs(os.path.join(d, "extra"), exist_ok=True)
                 run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
+        if extra:
+            open(os.path.join(d, "extra.txt"), "w", encoding="utf-8").write("\n".join(extra))
         ensure_nipples(d, game, wk, key)
         ensure_decals(d, key, sources, game, wk)
         return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))

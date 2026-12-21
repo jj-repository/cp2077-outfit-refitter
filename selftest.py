@@ -557,6 +557,64 @@ def check_rigid(refit):
     assert refit.rigid(*one) and refit.rigid(*two) and not refit.rigid(*cloth)
 
 
+def check_hull(refit):
+    """Cyber shells (bodies.json 'shells', fit2.shell_height): a skin with two ribs 30 mm over it, 30 mm apart. A garment
+    point 2 mm over the skin between the ribs is above the body shape but under the ribs' hull; a body without
+    shells has no hull there."""
+    import numpy as np
+
+    def glb(path, parts):  # parts: [(positions, normals, triangles)] -> one glb, a LOD 1 submesh each
+        blob, views, acc, meshes = b"", [], [], []
+        for i, (P, N, F) in enumerate(parts):
+            at = {}
+            for name, arr, ct in (
+                ("POSITION", P, 5126),
+                ("NORMAL", N, 5126),
+                ("TEXCOORD_0", P[:, :2], 5126),
+                (None, F.ravel(), 5125),
+            ):
+                raw = np.ascontiguousarray(arr, "<f4" if ct == 5126 else "<u4").tobytes()
+                views.append(dict(buffer=0, byteOffset=len(blob), byteLength=len(raw)))
+                a = dict(bufferView=len(views) - 1, componentType=ct, count=len(arr), type="SCALAR")
+                if name:
+                    a["type"] = "VEC%d" % arr.shape[1]
+                    a["min"], a["max"] = arr.min(0).tolist(), arr.max(0).tolist()
+                    at[name] = len(acc)
+                else:
+                    ix = len(acc)
+                acc.append(a)
+                blob += raw
+            meshes.append(dict(name="submesh_%02d_LOD_1" % i, primitives=[dict(attributes=at, indices=ix)]))
+        j = dict(asset=dict(version="2.0"), buffers=[dict(byteLength=len(blob))], bufferViews=views, accessors=acc, meshes=meshes)
+        refit.save_glb(path, bytearray(struct.pack("<III", 0x46546C67, 2, 0) + struct.pack("<II", 2, 0x4E4F534A) + b"{}" + struct.pack("<II", len(blob), 0x004E4942) + blob), j)
+
+    def grid(x0, x1, y0, y1, z, n):
+        u, v = np.meshgrid(np.linspace(x0, x1, n), np.linspace(y0, y1, n))
+        P = np.c_[u.ravel(), v.ravel(), np.full(n * n, z)]
+        k = np.arange(n * n).reshape(n, n)[:-1, :-1].ravel()
+        F = np.vstack([np.c_[k, k + 1, k + n], np.c_[k + 1, k + n + 1, k + n]])
+        return P, np.tile([0.0, 0, 1], (n * n, 1)), F
+
+    d = tempfile.mkdtemp(prefix="hull_")
+    try:
+        ribs = [grid(x - 0.005, x + 0.005, -0.03, 0.03, 0.03, 4) for x in (-0.015, 0.015)]
+        o = len(ribs[0][0])
+        ribs = (np.vstack([r[0] for r in ribs]), np.vstack([r[1] for r in ribs]), np.vstack([ribs[0][2], ribs[1][2] + o]))
+        glb(os.path.join(d, "base.glb"), [grid(-0.08, 0.08, -0.08, 0.08, 0.0, 33), ribs])
+        import fit2
+
+        X = np.array([[0.0, 0.0, 0.002]])
+        for name, shells, want in (("plain", {}, 1.0), ("body", {"body": [1]}, -0.028)):
+            spec = os.path.join(d, name + ".glb")
+            shutil.copy(os.path.join(d, "base.glb"), spec)
+            fit2.shell_data(spec, shells, {})
+            h0, h1 = fit2.height(X, spec)[0][0], fit2.height(X, spec + "|shells")[0][0]
+            assert h0 > 0.001 and abs(h1 - want) < 0.001, "%s: %.1f mm over the body, %.1f mm over the hull" % (
+                name, h0 * 1e3, h1 * 1e3)
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def check_layer_order(refit):
     """Garment layers of an outfit whose items share one .app (Pt28: coat, skirt, top): each item gets only the meshes
     of the .app appearance its .ent names; the coat is layered over the skirt; an outer garment's own stacked parts
@@ -3336,6 +3394,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL rigid parts: %s" % (e,))
         fails.append("rigid")
+    try:
+        check_hull(__import__("refit"))
+        log("cyber shells: garments clear the body's outer hull OK")
+    except AssertionError as e:
+        log("FAIL cyber shells: %s" % (e,))
+        fails.append("hull")
     try:
         check_layer_order(__import__("refit"))
         log(
