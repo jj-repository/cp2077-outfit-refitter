@@ -149,6 +149,7 @@
       "hints": ["elegy"],
       "match": "fill",
       "weights_differ": true,
+      "extra_meshes": ["base\\iwbltatt\\elegy\\elegy_seamfix.mesh"],
       "shapes": {
         "elegy_pushup": "base\\iwbltatt\\elegy\\elegy_pushup.mesh",
         "elegy_natural": "base\\iwbltatt\\elegy\\elegy_natural.mesh"

@@ -756,6 +756,19 @@ def check_rigid_per_primitive(refit):
     assert refit.skin_rows([None, None], [2, 2]) == [None, None]
 
 
+def check_slide_ties():
+    """Separate pieces of a mesh that touch slide as one (fit2.ties: the Kriostech bodysuit's front panels parted
+    4.7 mm on ELEGY): a tie between two panels 1 mm apart, none to a piece 5 mm off, none within one piece."""
+    import numpy as np
+    import fit2
+
+    X = np.array([[0, 0, 0], [0.01, 0, 0], [0.011, 0, 0], [0.02, 0, 0], [0.025, 0, 0], [0.035, 0, 0.0]])
+    E = np.array([[0, 1], [2, 3], [4, 5]])
+    T = fit2.ties(X, E)
+    assert T.tolist() == [[1, 2]], T
+    assert not len(fit2.ties(X[:2], E[:1])), "one piece"
+
+
 def check_recover_names(rdar, refit):
     """Archives without a name list: <hash>.bin files get their names back from paths mentioned in other files,
     and a name pointing outside the folder is never used."""
@@ -3376,6 +3389,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL rigid parts per primitive: %s" % (e,))
         fails.append("rigid per primitive")
+    try:
+        check_slide_ties()
+        log("separate pieces that touch slide together OK")
+    except AssertionError as e:
+        log("FAIL slide ties: %s" % (e,))
+        fails.append("slide ties")
     try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
         got = [
             core.chest_room_value(True, x)

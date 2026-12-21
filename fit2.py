@@ -28,6 +28,9 @@ MINOWN = 0.0002  # m: the same for a garment that never did (BV's own Angel past
 KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
 PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
 SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, pull to the anatomical place, hold to the height (vs 1 per edge)
+SLIDE_TIE = 0.003  # m: separate pieces this close slide as one (ties)
+FILL_SMOOTH = 6  # 'fill' match: rounds of smoothing the filled displacement where it found no skin (corr)
+FILL_MISS = 0.001  # m: ... a point whose walk along the normal ended further from the target's skin
 SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
 RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of their height over the skin (95 %)
@@ -210,13 +213,34 @@ def corr(src, tgt):
             np.add.at(Nw, wi, R.surface(src)[1])  # one normal per welded point: both sides of a seam alike
             Ns = _unit(Nw[wi])
             Tp = Ps + Dh[wi]
-            for _ in range(8):
-                Tp = Tp - Ns * np.clip(R.skin_height(Tp, tgt)[0], -0.03, 0.03)[:, None]
-            Tp = R.skin_height(Tp, tgt)[1]
+            # each point keeps its best step (least height): in a crease (the back of the armpit) the walk along the
+            # normal does not converge and ran up to 20 cm into the body (Elegy: coat layer flips at the shoulder)
+            best, hb = Tp.copy(), np.full(len(Tp), np.inf)
+            for _ in range(9):
+                h = R.skin_height(Tp, tgt)[0]
+                k = np.abs(h) < hb
+                best[k], hb[k] = Tp[k], np.abs(h[k])
+                Tp = Tp - Ns * np.clip(h, -0.03, 0.03)[:, None]
+            Tp = R.skin_height(best, tgt)[1]
             Tw, cnt = np.zeros((nw, 3)), np.zeros(nw)
             np.add.at(Tw, wi, Tp)
             np.add.at(cnt, wi, 1)
-            Dnn = np.where(ok[:, None], Dnn, (Tw / cnt[:, None])[wi] - Ps)
+            Pw = np.zeros((nw, 3))
+            Pw[wi] = Ps
+            Df = Tw / cnt[:, None] - Pw
+            # where the walk found no skin (a crease: arm / back) neighbours land on different sheets: there (and one
+            # ring around) the filled displacement is smoothed over the surface, then put onto the skin again. Only
+            # there: smoothing the whole fill flattens the bigger chest (fitcheck cleavage band, squashed shape)
+            Adj = laplacian(nw, Ew)[1]
+            deg = np.maximum(np.asarray(Adj.sum(1)).ravel(), 1)[:, None]
+            miss = np.zeros(nw)
+            np.maximum.at(miss, wi, hb)
+            sm = (miss > FILL_MISS) & ~known
+            sm |= (Adj @ sm > 0) & ~known
+            for _ in range(FILL_SMOOTH):
+                Df[sm] = 0.5 * Df[sm] + 0.5 * (Adj @ Df)[sm] / deg[sm]
+            Tf = R.skin_height(Pw + Df, tgt)[1]
+            Dnn = np.where(ok[:, None], Dnn, Tf[wi] - Ps)
         w = skeleton_vote(src, tgt, f, bu, Ps)
         if not ok.all():
             w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))
@@ -425,6 +449,41 @@ def unfold(X, Y, F, A, weight, rounds=12):
     return first
 
 
+def order_flips(X, Y0, Y1, h0, tgt):
+    """Stacked vertex pairs near the skin (as report's layer flips: within 2 mm, heights 0.3 mm apart at X) whose
+    height order over tgt is right in Y0 and turned round in Y1."""
+    cl = np.nonzero(np.abs(h0) < 0.02)[0]
+    if len(cl) < 10:
+        return 0
+    d, nb = cKDTree(X[cl]).query(X[cl], k=9, distance_upper_bound=0.002)
+    i, j = np.repeat(np.arange(len(cl)), 8), nb[:, 1:].ravel()
+    k = (d[:, 1:].ravel() < np.inf) & (i < j)
+    a, b = cl[i[k]], cl[j[k]]
+    ab = np.unique(np.concatenate([a, b]))
+    hy0, hy1 = np.zeros(len(X)), np.zeros(len(X))
+    hy0[ab], hy1[ab] = height(Y0[ab], tgt)[0], height(Y1[ab], tgt)[0]
+    d0 = h0[a] - h0[b]
+    big = np.abs(d0) > 0.0003
+    return int((big & (d0 * (hy0[a] - hy0[b]) > 0) & (d0 * (hy1[a] - hy1[b]) < 0)).sum())
+
+
+def ties(X, E):
+    """Extra edges between separate pieces of a mesh that lie within SLIDE_TIE of each other: each vertex to its
+    nearest vertex of another piece (panels of a bodysuit, a lining under its shell). Without them each piece slides on
+    its own and the seams between panels open (ELEGY Kriostech: front panels 4.7 mm apart, skin in the slits)."""
+    n = len(X)
+    lab = connected_components(sp.coo_matrix((np.ones(len(E)), (E[:, 0], E[:, 1])), shape=(n, n)), directed=False)[1]
+    if lab.max() == 0:
+        return np.zeros((0, 2), np.int64)
+    d, nb = cKDTree(X).query(X, k=9, distance_upper_bound=SLIDE_TIE)
+    nb = np.minimum(nb, n - 1)
+    other = (d < np.inf) & (lab[nb] != lab[:, None])
+    has = other.any(1)
+    a = np.nonzero(has)[0]
+    b = nb[a, other[a].argmax(1)]
+    return np.unique(np.sort(np.column_stack([a, b]), 1), axis=0)
+
+
 def slide(X, Y, E, he, weight, tgt):
     """Let the garment slide along the skin to even out its own stretch (Y in place). Skin is not cloth: the skin of
     a bigger breast is stretched very unevenly against the smaller one's, and a garment locked to the same skin
@@ -439,8 +498,9 @@ def slide(X, Y, E, he, weight, tgt):
     n = len(X)
     if not SLIDE_ROUNDS or n > SLIDE_MAX or not len(E):
         return False
-    i, j = E[:, 0], E[:, 1]
-    L3 = sp.kron(laplacian(n, E)[0], sp.identity(3), format="csr")
+    Es = np.vstack([E, ties(X, E)])  # separate pieces that touch slide together (panel seams stay closed)
+    i, j = Es[:, 0], Es[:, 1]
+    L3 = sp.kron(laplacian(n, Es)[0], sp.identity(3), format="csr")
     d = X[i] - X[j]
     Y0 = Y.copy()
     held = np.nonzero(weight > 0.5)[0]
@@ -1126,7 +1186,12 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             if not slide(X, Y, E, he, weight, bt):
                 slid = "too big" if len(X) > SLIDE_MAX else False
             else:  # the guard decides once per mesh (its first LOD); the other LODs follow that decision
-                slid = slide_ok is True or int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
+                slid = slide_ok is True or (
+                    int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
+                    # ... nor the order of its stacked layers (ELEGY pt28 coat: 220 -> 562 layer flips at the bigger
+                    # shoulders)
+                    and order_flips(X, Ypre, Y, h0, bt) <= max(20, 3 * len(X) // 1000)
+                )
             if slid is not True:
                 Y[:] = Ypre
         unfold(X, Y, inv[F], A, weight)
