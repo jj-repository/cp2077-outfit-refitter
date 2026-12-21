@@ -77,7 +77,7 @@ need a hand-made refit. Always look at the result in game.
    - **Game folder** is found automatically. If not, click **Change...** and pick your Cyberpunk 2077 folder.
    - **Outfit made for**: the body the outfit was made for. Leave it on *Vanilla (normal body)* for normal outfits.
      When you add an outfit whose name says `ANGEL`, `EVE` or `Vanilla`, the tool sets it for you (the log says so);
-     change it if that's wrong. If the outfit's body mod is not installed in your game, click **Body file...** next
+     change it if that's wrong. When that outfit leaves the list, your own choice comes back. If the outfit's body mod is not installed in your game, click **Body file...** next
      to it and pick that body mod's download (zip / 7z / rar) or its `.archive`. It is read once and kept as a body
      shape; nothing is installed.
    - **Your body mod**: the body you use: Angel, EVE, or *Vanilla (normal body)* if you play without a body mod.
@@ -123,7 +123,13 @@ Select what you want to remove and click **Remove selected**.
 The tool only removes files it installed itself, and only while they are unchanged: a file that changed since
 (for example the same mod installed again with a mod manager) is kept, and the log says so.
 When you refit an outfit again (for example for the other body), the new refit replaces the tool's older refit of
-that outfit in the game, so the old one can't win over it.
+that outfit in the game, so the old one can't win over it. That works for a new version of the outfit too, and for
+refits made with an older version of this tool. Outfits downloaded from Nexus have their mod's number in the refit's
+name (`AngelRefit_Main_File_1234.archive`), so two mods that both call their file "Main File" don't replace each other.
+Two versions of one outfit in the same list: only the newest is refit.
+
+Should the list of installed files ever get damaged, the tool keeps it as `installed_<date>.bad` in its data folder and
+tells you. The files it named stay in your game; remove them by hand from `archive\pc\mod`.
 
 ## Having a problem?
 
@@ -436,8 +442,10 @@ Fit details (1.9.1):
 
 Fit details (1.9):
 - **Make clothes move with the body** is on by default (new settings key, so the old saved default doesn't stick).
-- The refit's name and the install list ignore the Nexus `-<mod id>-<version>-<time>` tail of a download's name, so an
-  updated outfit replaces its old refit.
+- Which outfit a refit belongs to (`core.nexus_parts`, `core.outfit_id`): the file's own name + the Nexus mod id, for
+  both name styles (`Name-<id>-<version>-<time>` and `Name <id> <version> <date>Z <code>`) and a browser's ` (1)`. The
+  version is left out, so an updated outfit replaces its old refit. Without both mod ids the refits must also replace a
+  same game file.
 - Archives of one download that share mesh paths are alternatives (colour / FOMOD options): one is refit, the installed
   one first, else the first by name (archives load by name; the first loaded wins).
 - Meshes that are the body itself (`bodies.json` `meshes` and chest shapes) are never refit, even when bundled.
