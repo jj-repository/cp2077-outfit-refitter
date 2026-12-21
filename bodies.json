@@ -155,7 +155,7 @@
         "elegy_natural": "base\\iwbltatt\\elegy\\elegy_natural.mesh"
       },
       "shape_hide": [0, 1, 2],
-      "known_limits": ["body correspondence by UV", "height kept, stacked layers in order", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid"]
+      "known_limits": ["body correspondence by UV", "height kept, stacked layers in order", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "second skin clears the tattoos", "ruffled band across the cleavage (mesh-aware solve)"]
     },
     "ishtar": {
       "held": "2.1 in-game test: skin through the bodysuit at the butt and back",

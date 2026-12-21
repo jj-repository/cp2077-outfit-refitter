@@ -29,8 +29,7 @@ KEEP = 0.002  # m: a vertex the author had at least this high never ends lower t
 PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
 SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, pull to the anatomical place, hold to the height (vs 1 per edge)
 SLIDE_TIE = 0.003  # m: separate pieces this close slide as one (ties)
-FILL_SMOOTH = 6  # 'fill' match: rounds of smoothing the filled displacement where it found no skin (corr)
-FILL_MISS = 0.001  # m: ... a point whose walk along the normal ended further from the target's skin
+FILL_SMOOTH = 4  # 'fill' match: rounds of smoothing the filled displacement (corr; ELEGY: 3 leaves more coat flips, 6 folds the cleavage band)
 SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
 RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of their height over the skin (95 %)
@@ -228,17 +227,12 @@ def corr(src, tgt):
             Pw = np.zeros((nw, 3))
             Pw[wi] = Ps
             Df = Tw / cnt[:, None] - Pw
-            # where the walk found no skin (a crease: arm / back) neighbours land on different sheets: there (and one
-            # ring around) the filled displacement is smoothed over the surface, then put onto the skin again. Only
-            # there: smoothing the whole fill flattens the bigger chest (fitcheck cleavage band, squashed shape)
+            # where the walk found no skin (a crease: arm / back) neighbours land on different sheets, and it lands
+            # unevenly elsewhere: the filled displacement is smoothed over the surface, then put onto the skin again
             Adj = laplacian(nw, Ew)[1]
             deg = np.maximum(np.asarray(Adj.sum(1)).ravel(), 1)[:, None]
-            miss = np.zeros(nw)
-            np.maximum.at(miss, wi, hb)
-            sm = (miss > FILL_MISS) & ~known
-            sm |= (Adj @ sm > 0) & ~known
             for _ in range(FILL_SMOOTH):
-                Df[sm] = 0.5 * Df[sm] + 0.5 * (Adj @ Df)[sm] / deg[sm]
+                Df[u] = 0.5 * Df[u] + 0.5 * (Adj @ Df)[u] / deg[u]
             Tf = R.skin_height(Pw + Df, tgt)[1]
             Dnn = np.where(ok[:, None], Dnn, Tf[wi] - Ps)
         w = skeleton_vote(src, tgt, f, bu, Ps)
