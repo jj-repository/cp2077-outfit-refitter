@@ -2165,6 +2165,8 @@ def run_batch(
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
+    src: one body for all, or {input: body}. A body whose shape can't be read then fails only its own outfits, and an
+    outfit already made for tag is left out.
     original missing: True when the original outfit is not in the game (and was not installed now).
     body_files: {body tag: body file the user picked}.
     cancel: a threading.Event; once set, nothing more is installed and no further outfit is started.
@@ -2181,8 +2183,21 @@ def run_batch(
     clean_old_work()
     if do_install:
         installed(log)  # a damaged list is named before anything is refit
-    wk, cages = setup(game, src, tag, log, progress, body_files, wk_existing)
-    log("Refitting from %s to %s." % (body_name(src), body_name(tag)))
+    made = src if isinstance(src, dict) else dict.fromkeys(inputs, src)
+    ready, wrong = {}, {}  # body the outfits are made for -> (wolvenkit exe, cages) / why it can't be used
+    want = list(dict.fromkeys(made[i] for i in inputs))
+    for s in [s for s in want if s != tag] or want:  # only outfits made for tag: setup says so
+        try:
+            ready[s] = setup(game, s, tag, log, progress, body_files, None if ready else wk_existing)
+            log("Refitting from %s to %s." % (body_name(s), body_name(tag)))
+        except ToolError as e:
+            if stopped():
+                raise
+            wrong[s] = e
+    if not ready:
+        raise next(iter(wrong.values()))
+    for s, e in wrong.items():
+        log("Outfits made for %s can't be refit now: %s" % (body_name(s), e))
     if not bodies()["bodies"][tag].get("game"):
         rigs = rig_mods(game)
         if rigs:
@@ -2219,6 +2234,17 @@ def run_batch(
             continue
         if cancel.is_set():
             break
+        src = made[inp]
+        if src == tag:
+            log("")
+            log("=== %s ===" % os.path.basename(inp))
+            log("Left out: it is made for %s, so it already fits." % body_name(tag))
+            results.append((inp, None, "left out: already made for %s" % body_name(tag), False))
+            continue
+        if src in wrong:
+            results.append((inp, None, str(wrong[src]), False))
+            continue
+        wk, cages = ready[src]
         name = outfit_name(inp)
         shown = shown_name(inp)
         if name.lower() in used:  # two downloads of the same name from other places than Nexus, in different folders

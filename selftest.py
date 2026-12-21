@@ -847,12 +847,12 @@ def fake_batch(core, refit, t, tag="angel"):
             f.write(" ".join(open(a).read() for a in arcs))
         return p
 
-    def run(files, install, log):
+    def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {})):
         keep = core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod
-        core.setup, core.rdar.Rdar, core.rig_mods = (lambda *a, **k: (None, {})), Words, (lambda g: [])
+        core.setup, core.rdar.Rdar, core.rig_mods = setup, Words, (lambda g: [])
         refit.refit_mod = refit_mod
         try:
-            return core.run_batch(files, tag, game, out, log, do_install=install)
+            return core.run_batch(files, tag, game, out, log, do_install=install, src=src)
         finally:
             core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
 
@@ -959,42 +959,96 @@ def check_outfit_names(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
-def check_guess_leaves(core, gui):
-    """In the window: 'Outfit made for' set from one outfit's name goes back when that outfit leaves the list; the
-    user's own pick stays; a name that says nothing beside a guessed one is named in the log."""
+def check_made_for(core, gui):
+    """In the window: every outfit in the list has its own 'made for', from its name or picked for it alone; an outfit
+    that leaves the list changes nothing for the others, nor for the next one. The refit gets them per outfit."""
     import tkinter as tk
 
-    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_guess_")
-    root = tk.Tk()
+    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_made_")
+    root, batch, find = tk.Tk(), core.run_batch, core.mo2_instance
     root.withdraw()
     try:
-        app, lines = gui.App(root, []), []
-        app.log = lines.append
+        app, got = gui.App(root, []), {}
+        app.log = lambda m: None
+        made = lambda: [app.made[f] for f in app.files()]
+        corset, dress, top = "Corset for Angel {x}.zip", "c:\\a b\\Kwek Dress.zip", "Plain Top.zip"
 
-        def remove(i):
-            app.lst.selection_clear(0, "end")
-            app.lst.selection_set(i)
-            app.remove_sel()
+        def pick(t, rows):
+            app.lst.selection_set(rows)
+            app.show_made()
+            app.src.set(core.body_name(t))
+            app.picked_body("src")
 
-        app.add(["Corset for Angel.zip"])
-        assert app.src_tag() == "angel", app.src_tag()
-        remove(0)
-        assert app.src_tag() == "vanilla", "still made for %s after the outfit left" % app.src_tag()
-        app.add(["Kwek Dress.zip"])
-        assert app.src_tag() == "vanilla"
-        lines.clear()
-        app.add(["Corset for Angel.zip", "Plain Top.zip"])
-        assert any("Plain Top" in m and "doesn't say" in m for m in lines), lines
-        app.src.set(core.body_name("eve"))
-        app.picked_body("src")
-        remove(1)
-        assert app.src_tag() == "eve", "the user's own pick was changed"
+        app.add([corset])
+        assert made() == ["angel"] and app.src_tag() == "angel", (made(), app.src_tag())
+        app.remove_sel()
+        assert not app.files() and app.src_tag() == "vanilla", "still made for %s after the outfit left" % app.src_tag()
+        app.add([dress, corset, top, dress])
+        assert app.files() == [dress, corset, top] and made() == ["vanilla", "angel", "vanilla"], (app.files(), made())
+        assert app.lst.set(corset, "made") == core.body_name("angel")
+        pick("eve", [top])
+        assert made() == ["vanilla", "angel", "eve"], made()
+        app.lst.selection_set([corset])
+        root.update()
+        assert app.src_tag() == "angel", "the selected outfit's body is not shown"
+        app.body.set(core.body_name("ebb"))
+        core.mo2_instance = lambda: None
+
+        def fake(files, *a, **k):
+            got.update(zip(files, [a[9][f] for f in files]))
+            return []
+
+        core.run_batch = fake
+        app.start()
+        app.worker.join(20)
+        assert got == {dress: "vanilla", corset: "angel", top: "eve"}, got
+        app.busy = False
+        pick("eve", [])
+        assert made() == ["eve"] * 3, made()
+        app.add(["Next.zip"])
+        assert made()[3] == "eve", "a body picked for all counts for the outfits added later too"
     finally:
+        core.run_batch, core.mo2_instance = batch, find
         for i in root.tk.call("after", "info"):
             root.after_cancel(i)
         root.destroy()
         shutil.rmtree(core.DATA, ignore_errors=True)
         core.DATA = data
+
+
+def check_made_batch(core, refit):
+    """run_batch with a body per outfit: each is refit from its own body, one made for the target body is left out,
+    one whose body shape is missing fails alone."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_each_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    try:
+        run = fake_batch(core, refit, t)[0]
+        files = []
+        for n in ("A", "B", "C", "D"):
+            files.append(os.path.join(t, n + ".archive"))
+            with open(files[-1], "w") as f:
+                f.write(n)
+        seen, inputs = [], []
+
+        def setup(game, src, tgt, *a):
+            seen.append(src)
+            if src == "ebb":
+                raise core.ToolError("no EBB file")
+            return "wk", {src: "s", tgt: "t"}
+
+        real = core.prepare_input
+        core.prepare_input = lambda p, d, log, src, game: (inputs.append((os.path.basename(p), src)), real(p, d, log, src, game))[1]
+        try:
+            made = dict(zip(files, ("vanilla", "eve", "angel", "ebb")))
+            res = run(files, False, lambda m: None, made, setup)
+        finally:
+            core.prepare_input = real
+        assert [core.outcome(r)[0] for r in res] == ["done", "done", "left out", "failed"], res
+        assert "no EBB file" in res[3][2] and seen == ["vanilla", "eve", "ebb"], (res[3], seen)
+        assert inputs == [("A.archive", "vanilla"), ("B.archive", "eve")], inputs
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
 
 
 def check_tar(core):
@@ -2687,7 +2741,7 @@ def support_tests(core, gui, a, log, fails):
         app.game.set(gA)
         app.out.set(out)
         gui.post_drop(root, [odas, outl, bogus])
-        yield lambda: app.lst.size() == 3
+        yield lambda: len(app.files()) == 3
         app.body.set(core.body_name("eve"))
         app.body.set(core.body_name("angel"))
         app.inst.set(True)
@@ -2712,9 +2766,8 @@ def support_tests(core, gui, a, log, fails):
         os.makedirs(dup, exist_ok=True)
         open(os.path.join(dup, "void_Odas_Pants.archive"), "wb").write(b"second copy")
         gui.post_drop(root, [peach])
-        yield lambda: app.lst.size() == 4
-        app.lst.selection_clear(0, "end")
-        app.lst.selection_set(2)  # the broken input
+        yield lambda: len(app.files()) == 4
+        app.lst.selection_set(app.files()[2:3])  # the broken input
         find_button(root, "Remove").invoke()
         app.log(
             "Testzeile mit dem Namen: %s %s %s" % (user, user.lower(), user.upper())
@@ -3469,19 +3522,19 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
         by("Add outfit...").invoke()
         check(
             "button 'Add outfit...': the outfit is in the list",
-            list(app.lst.get(0, "end")) == [os.path.normpath(pasties)],
+            app.files() == [os.path.normpath(pasties)],
         )
         answers["dir"] = folder
         by("Add folder...").invoke()
         check(
             "button 'Add folder...': the folder is in the list",
-            app.lst.size() == 2 and app.lst.get(1) == os.path.normpath(folder),
+            len(app.files()) == 2 and app.files()[1] == os.path.normpath(folder),
         )
-        app.lst.selection_set(1)
+        app.lst.selection_set(app.files()[1:])
         by("Remove").invoke()
         check(
             "button 'Remove': the selected entry is gone",
-            list(app.lst.get(0, "end")) == [os.path.normpath(pasties)],
+            app.files() == [os.path.normpath(pasties)],
         )
         del boxes[:]
         by("Change...", 0).invoke()  # game folder: a folder that is no game
@@ -4082,11 +4135,12 @@ def main(a):
         log("FAIL updated outfits replace their older refit, same-named mods stay apart: %s" % (e,))
         fails.append("outfit names")
     try:
-        check_guess_leaves(core, __import__("gui"))
-        log("'Outfit made for' does not stay on a removed outfit's body OK")
-    except (AssertionError, OSError) as e:
-        log("FAIL 'Outfit made for' does not stay on a removed outfit's body: %s" % (e,))
-        fails.append("guess leaves")
+        check_made_for(core, __import__("gui"))
+        check_made_batch(core, __import__("refit"))
+        log("every outfit in the list has its own 'Outfit made for' OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL 'Outfit made for' per outfit: %s" % (e,))
+        fails.append("made for")
     try:
         check_tar(core)
         log(".7z without 7-Zip (Windows tar), game folder one level off OK")

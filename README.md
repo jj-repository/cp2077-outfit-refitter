@@ -50,7 +50,8 @@ outfit. If you let it, the tool puts both into your game for you. That's it.
 - An outfit made only for Angel or EVE can be refit to the normal body (if you play without a body mod) or
   to the other Hyst body.
 - The original outfit is not changed. Delete the extra file and everything is back to normal.
-- It works on the download as it comes: a zip, 7z or rar, an unpacked folder, or a single .archive file.
+- It works on the download as it comes: a zip, 7z or rar (also a zip inside a zip), an unpacked folder, or a single
+  .archive file.
 - If a download has several versions (for example "Vanilla", "Angel", "EBB" folders), it uses the one for the body
   you picked under **Outfit made for**, else the vanilla one.
 
@@ -77,7 +78,8 @@ need a hand-made refit. Always look at the result in game.
    - **Game folder** is found automatically. If not, click **Change...** and pick your Cyberpunk 2077 folder.
    - **Outfit made for**: the body the outfit was made for. Leave it on *Vanilla (normal body)* for normal outfits.
      When you add an outfit whose name says `ANGEL`, `EVE` or `Vanilla`, the tool sets it for you (the log says so);
-     change it if that's wrong. When that outfit leaves the list, your own choice comes back. If the outfit's body mod is not installed in your game, click **Body file...** next
+     change it if that's wrong. It counts for the outfits selected in the list, or for all when none is selected.
+     If the outfit's body mod is not installed in your game, click **Body file...** next
      to it and pick that body mod's download (zip / 7z / rar) or its `.archive`. It is read once and kept as a body
      shape; nothing is installed.
    - **Your body mod**: the body you use: Angel, EVE, or *Vanilla (normal body)* if you play without a body mod.
@@ -85,8 +87,9 @@ need a hand-made refit. Always look at the result in game.
      **Body file...** and pick its download or `.archive`.
    - **Output folder** is where the refits are saved. Click **Change...** to pick another folder.
 4. Drag the clothing mod's download (zip / 7z / rar / folder / .archive) into the window,
-   or click **Add outfit...**. You can add several, but **Outfit made for** counts for all of them:
-   add outfits for one body at a time.
+   or click **Add outfit...**. You can add several at once, also for different bodies: the list
+   shows for each one which body it is made for. If that's wrong, click the outfit in the list and change
+   **Outfit made for** at the top.
 5. Tick **Install into the game when done** if you want the tool to copy the result into your game.
    It also checks whether the original outfit is in your game. If it is not, the tool installs it too,
    from the same download. An original that is already installed is left as it is.
@@ -105,6 +108,7 @@ need a hand-made refit. Always look at the result in game.
    - The **first time** it downloads WolvenKit (about 45 MB) and reads the body shapes from your game.
      This takes a minute or two and only happens once.
    - After that, each outfit usually takes from a few seconds to a few minutes. Big outfits with many pieces can take 10 minutes or more.
+   - At the end the log has one line per outfit: done, partly done (and what is missing), or failed (and why).
 7. Start the game and look at the outfit.
 
 The results are saved in `Documents\Outfit Refitter` (or the folder you picked). Click **Open output folder** to see them.

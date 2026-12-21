@@ -588,12 +588,14 @@ def build(session, settings, game, out, outfits, refits):
 
     def setting():
         known = core.bodies()["bodies"]
-        for label, key in (("Outfit made for", "from"), ("Body", "body")):
+        for label, key in (("Outfit made for (outfits added next)", "from"), ("Body", "body")):
             tag = settings.get(key)
             if tag:
                 L.append(
                     "%s: %s" % (label, core.body_name(tag) if tag in known else tag)
                 )
+        for f, tag in settings.get("made", {}).items():
+            L.append("Outfit made for %s: %s" % (core.body_name(tag) if tag in known else tag, os.path.basename(f)))
         for t, p in sorted(settings.get("body_archive", {}).items()):
             L.append(
                 "Body file picked for %s: %s (%s)"
