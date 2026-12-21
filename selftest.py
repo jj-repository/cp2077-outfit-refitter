@@ -573,6 +573,44 @@ def check_outfit_names(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_guess_leaves(core, gui):
+    """In the window: 'Outfit made for' set from one outfit's name goes back when that outfit leaves the list; the
+    user's own pick stays; a name that says nothing beside a guessed one is named in the log."""
+    import tkinter as tk
+
+    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_guess_")
+    root = tk.Tk()
+    root.withdraw()
+    try:
+        app, lines = gui.App(root, []), []
+        app.log = lines.append
+
+        def remove(i):
+            app.lst.selection_clear(0, "end")
+            app.lst.selection_set(i)
+            app.remove_sel()
+
+        app.add(["Corset for Angel.zip"])
+        assert app.src_tag() == "angel", app.src_tag()
+        remove(0)
+        assert app.src_tag() == "vanilla", "still made for %s after the outfit left" % app.src_tag()
+        app.add(["Kwek Dress.zip"])
+        assert app.src_tag() == "vanilla"
+        lines.clear()
+        app.add(["Corset for Angel.zip", "Plain Top.zip"])
+        assert any("Plain Top" in m and "doesn't say" in m for m in lines), lines
+        app.src.set(core.body_name("eve"))
+        app.picked_body("src")
+        remove(1)
+        assert app.src_tag() == "eve", "the user's own pick was changed"
+    finally:
+        for i in root.tk.call("after", "info"):
+            root.after_cancel(i)
+        root.destroy()
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        core.DATA = data
+
+
 def check_tar(core):
     """Without 7-Zip, .7z downloads are opened with Windows' tar (only the asked files when 'only' is given), and
     game_root() finds the game folder from a folder one level off."""
@@ -3549,6 +3587,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL updated outfits replace their older refit, same-named mods stay apart: %s" % (e,))
         fails.append("outfit names")
+    try:
+        check_guess_leaves(core, __import__("gui"))
+        log("'Outfit made for' does not stay on a removed outfit's body OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL 'Outfit made for' does not stay on a removed outfit's body: %s" % (e,))
+        fails.append("guess leaves")
     try:
         check_tar(core)
         log(".7z without 7-Zip (Windows tar), game folder one level off OK")
