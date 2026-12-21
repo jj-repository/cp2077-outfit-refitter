@@ -1016,6 +1016,53 @@ def check_made_for(core, gui):
         core.DATA = data
 
 
+def check_groups(core, refit):
+    """Several files per WolvenKit call: files of the same name never share a folder, a failed call leaves nothing
+    behind and gives its files back to be done one by one, 'Stop' stops. (That the bytes are the same as with one
+    call per file needs WolvenKit and the game, and was compared by hand.)"""
+    import threading
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_group_")
+    keep = core.run
+    calls, cancel = [], threading.Event()
+
+    def run(args, game=None, ok=None):
+        core.stop_here()
+        files, od = args[2 : args.index("-o")], args[args.index("-o") + 1]
+        calls.append(len(files))
+        for f in files:
+            if "bad" in f:
+                raise RuntimeError("broken file")
+            if "none" not in f:
+                with open(os.path.join(od, os.path.splitext(os.path.basename(f))[0] + ".glb"), "w") as o:
+                    o.write(f)
+
+    core.run = run
+    try:
+        files = ["a\\x.mesh", "b\\X.mesh", "a\\y.mesh", "b\\y.mesh", "a\\none.mesh"]
+        got = refit.export_meshes(files, os.path.join(t, "1"), "wk", "g")
+        assert calls == [3, 2] and sorted(got) == sorted(files[:4]), (calls, got)
+        assert all(open(g).read() == f for f, g in got.items()), "an export was mixed up"
+        got = refit.export_meshes(files[:1] + ["a\\z.mesh", "a\\bad.mesh"], os.path.join(t, "2"), "wk", "g")
+        assert not got and not os.listdir(os.path.join(t, "2", "set0")), (got, os.listdir(os.path.join(t, "2", "set0")))
+        calls.clear()
+        many = ["c\\%03d.mesh" % i for i in range(60)] + ["d" * 9000 + "\\%03d.mesh" % i for i in range(60, 65)]
+        out = {f: os.path.join(t, os.path.basename(f)[:-5] + ".glb") for f in many}
+        done = core.run_group(lambda fs: ["wk", "export", *fs, "-o", t], out, "g")
+        assert max(calls) <= 25 and sum(calls) == len(done) >= 64, (calls, len(done))
+        core._JOB.cancel = cancel
+        cancel.set()
+        try:
+            refit.export_meshes(files, os.path.join(t, "3"), "wk", "g")
+            assert False, "'Stop' was ignored"
+        except core.ToolError:
+            pass
+    finally:
+        core._JOB.cancel = None
+        core.run = keep
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_made_batch(core, refit):
     """run_batch with a body per outfit: each is refit from its own body, one made for the target body is left out,
     one whose body shape is missing fails alone."""
@@ -4122,6 +4169,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL notes and old work folders: %s" % (e,))
         fails.append("notes")
+    try:
+        check_groups(core, __import__("refit"))
+        log("several files per WolvenKit call OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL several files per WolvenKit call: %s" % (e,))
+        fails.append("groups")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")

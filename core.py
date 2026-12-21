@@ -321,6 +321,30 @@ def run(args, game=None, ok=None):
     return out
 
 
+def run_group(cmd, files, game):
+    """One WolvenKit call for many files: starting it reads the game's whole file list, far longer than one file takes.
+    cmd: paths -> arguments; files: {file: the output it gives}, outputs not there yet. -> the files that were done.
+    When a call fails or takes too long, its outputs are thrown away: the caller then does the files one by one, so a
+    bad file costs only itself."""
+    todo, done = list(files), set()
+    while todo:
+        n = 1  # Windows takes at most 32767 characters
+        while n < min(len(todo), 25) and sum(len(str(f)) + 3 for f in todo[: n + 1]) < 25000:
+            n += 1
+        part, todo = todo[:n], todo[n:]
+        if n == 1:
+            continue
+        try:
+            run(cmd(part), game)
+        except (RuntimeError, ToolError):  # ToolError: it took too long
+            stop_here()
+            for f in part:
+                if os.path.exists(files[f]):
+                    os.remove(files[f])
+        done.update(f for f in part if os.path.isfile(files[f]))
+    return done
+
+
 _RUNNING = set()  # tools started by run() that are still working
 _JOB = threading.local()  # .cancel: the Event of the refit running in this thread (run() starts nothing once set)
 TOOL_TIMEOUT = (

@@ -33,6 +33,7 @@ from core import (
     body_name,
     male_body,
     run,
+    run_group,
     shape_cage,
     stop_here,
     stopped,
@@ -2540,6 +2541,34 @@ def attach_soft(runs, log):
 GS_ADDON = re.compile(r"garment[ _-]?support|(^|[^a-z])gs([^a-z]|$)", re.I)
 
 
+def one_by_one(files, od, wk, game):
+    """Serialize a folder's .ent / .app files into od with few WolvenKit calls. -> those still to do one at a time."""
+    os.makedirs(od, exist_ok=True)
+    out = {f: os.path.join(od, os.path.basename(f) + ".json") for f in files}
+    done = run_group(lambda fs: [wk, "convert", "serialize", *fs, "-o", od], out, game)
+    return [f for f in files if f not in done]
+
+
+def export_meshes(files, d, wk, game):
+    """Export .mesh files with few WolvenKit calls. -> {file: its .glb}; missing: to be exported on its own."""
+    sets = []  # a call writes into one folder: files of the same name go into different ones
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0].lower()
+        s = next((s for s in sets if name not in s), None)
+        if s is None:
+            s = {}
+            sets.append(s)
+        s[name] = f
+    glbs = {}
+    for i, s in enumerate(sets):
+        od = os.path.join(d, "set%d" % i)
+        os.makedirs(od, exist_ok=True)
+        out = {f: os.path.join(od, os.path.splitext(os.path.basename(f))[0] + ".glb") for f in s.values()}
+        for f in run_group(lambda fs: [wk, "export", *fs, "-o", od, "-gp", game], out, game):
+            glbs[f] = out[f]
+    return glbs
+
+
 def failed_pieces(skipped):
     """The skipped meshes that should have been refit but could not be (the others are left alone on purpose)."""
     return [
@@ -2682,13 +2711,12 @@ def refit_mod(
     dyn, unread = set(), []
     js = os.path.join(work, "json")
     os.makedirs(js, exist_ok=True)
+    folders = {}  # mirrored: two .app files of the same name don't overwrite each other
     for f in glob.glob(os.path.join(src, "**", "*.ent"), recursive=True) + glob.glob(
         os.path.join(src, "**", "*.app"), recursive=True
     ):
-        od = os.path.join(js, os.path.dirname(os.path.relpath(f, src)))
-        os.makedirs(
-            od, exist_ok=True
-        )  # mirrored: two .app files of the same name don't overwrite each other
+        folders.setdefault(os.path.join(js, os.path.dirname(os.path.relpath(f, src))), []).append(f)
+    for od, f in ((od, f) for od, fs in folders.items() for f in one_by_one(fs, od, wk, game)):
         try:
             run([wk, "convert", "serialize", f, "-o", od], game)
         except RuntimeError:
@@ -2861,10 +2889,12 @@ def refit_mod(
         done.append((s, t))
         log("  %s: copied unchanged (%s)" % (os.path.basename(t), why))
 
+    cloth = {s for s, _ in jobs if b"meshMeshParamCloth" in open(meshes[s], "rb").read()}
+    exported = export_meshes(list(dict.fromkeys(meshes[s] for s, _ in jobs if s not in cloth)), glbd, wk, game)
     for n, (s, t) in enumerate(jobs):
         progress(0.8 * n / len(jobs))
         own = None
-        if b"meshMeshParamCloth" in open(meshes[s], "rb").read():
+        if s in cloth:
             # cloth physics: the simulation keeps its own copy of the shape; a changed mesh can crash the game
             as_is(s, t, "it has cloth physics; changing its shape can crash the game")
             continue
@@ -2899,12 +2929,12 @@ def refit_mod(
                 )
             )
         try:
-            g = os.path.join(glbd, os.path.splitext(os.path.basename(s))[0] + ".glb")
-            if os.path.exists(
-                g
-            ):  # same file name in another folder: never read the earlier one's export
-                os.remove(g)
-            run([wk, "export", meshes[s], "-o", glbd, "-gp", game], game)
+            g = exported.get(meshes[s])
+            if not g:
+                g = os.path.join(glbd, os.path.splitext(os.path.basename(s))[0] + ".glb")
+                if os.path.exists(g):  # same file name in another folder: never read the earlier one's export
+                    os.remove(g)
+                run([wk, "export", meshes[s], "-o", glbd, "-gp", game], game)
             pts = glb_points(g)
         except (
             ToolError
