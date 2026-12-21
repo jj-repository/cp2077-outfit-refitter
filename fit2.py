@@ -863,12 +863,18 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         O = np.where((L > INK_MOVE)[:, None], Y0 + D * (INK_MOVE / np.maximum(L, 1e-9))[:, None] - Y, O)
         # a lift never takes a vertex closer to a shown shape (where the base shape's nearest skin is another part than
         # the shown one's: Kriostech on Lush, a back vertex went 24 mm into the body)
+        mv = np.nonzero((O != 0).any(1))[0]
         for sh in shown or [bt]:
-            O[height(Y + O, sh)[0] < height(Y, sh)[0] - 0.0001] = 0
+            O[mv[height(Y[mv] + O[mv], sh)[0] < height(Y[mv], sh)[0] - 0.0001]] = 0
         O0 = O.copy()
         mag = np.linalg.norm(O0, axis=1)
         d = np.where(mag > 1e-9, 1 - np.linalg.norm(no_turn(Y, O, Fw, A, Nx), axis=1) / np.maximum(mag, 1e-9), 0.0)
-        return O0 * (1 - R.stack_lift(d.clip(0, 1), fo, hs, INK_STACK))[:, None]
+        O = O0 * (1 - R.stack_lift(d.clip(0, 1), fo, hs, INK_STACK))[:, None]
+        for c in rigid:  # a hard part keeps its shape: it moves by the smallest move any of its vertices may make
+            k = np.nonzero(lab == c)[0]
+            if len(k):
+                O[k] = O[k[np.linalg.norm(O[k], axis=1).argmin()]]
+        return O
 
     Y0 = Y.copy()
     Nx = None if X is None or Fw is None else np.cross(X[Fw[:, 1]] - X[Fw[:, 0]], X[Fw[:, 2]] - X[Fw[:, 0]])
