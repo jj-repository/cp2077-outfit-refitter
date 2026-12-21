@@ -864,8 +864,10 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         # a lift never takes a vertex closer to a shown shape (where the base shape's nearest skin is another part than
         # the shown one's: Kriostech on Lush, a back vertex went 24 mm into the body)
         mv = np.nonzero((O != 0).any(1))[0]
-        for sh in shown or [bt]:
-            O[mv[height(Y[mv] + O[mv], sh)[0] < height(Y[mv], sh)[0] - 0.0001]] = 0
+        # (its height over the nearest shape counts: rising off the thigh it comes closer to the lower legs' rim, a shape
+        # of its own since with_legs, which took the lift away: Angel, 372 of 2826 vertices left in the tattoo layer)
+        low_h = lambda Z: np.min([height(Z, sh)[0] for sh in shown or [bt]], axis=0)
+        O[mv[low_h(Y[mv] + O[mv]) < low_h(Y[mv]) - 0.0001]] = 0
         O0 = O.copy()
         mag = np.linalg.norm(O0, axis=1)
         d = np.where(mag > 1e-9, 1 - np.linalg.norm(no_turn(Y, O, Fw, A, Nx), axis=1) / np.maximum(mag, 1e-9), 0.0)
