@@ -261,6 +261,20 @@ def tip_icon(parent, text):
     return q
 
 
+def work_area(root):
+    """(x, y, width, height) of the main screen without the task bar."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        r = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):
+            return r.left, r.top, r.right - r.left, r.bottom - r.top
+    except Exception:
+        pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
+
+
 class App:
     def __init__(self, root, files, lang="en"):
         support.rotate_sessions()
@@ -645,6 +659,13 @@ class App:
             )
         root.update_idletasks()  # never shrink the window so far that buttons get cut off
         root.minsize(max(560, a.winfo_reqwidth() + 16), 600)
+        x, y, w, h = work_area(root)
+        h -= 40 * root.winfo_fpixels("1i") // 96  # the title bar
+        if root.winfo_reqheight() > h:  # a laptop with big text (150 %): the log and the list take less room
+            self.lst["height"] = 3
+            root.minsize(root.minsize()[0], int(min(600, h)))
+            root.update_idletasks()
+            root.geometry("%dx%d+%d+%d" % (max(root.winfo_reqwidth(), root.minsize()[0]), h, x + 20, y))
         root.after(100, self.poll)
 
     # ---- helpers ----

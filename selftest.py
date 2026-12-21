@@ -670,6 +670,38 @@ def check_copy_wolvenkit(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_small_screen(core, gui):
+    """On a screen lower than the window wants to be (a laptop at 150 %), the whole window still fits: buttons,
+    progress bar and some of the log."""
+    import tkinter as tk
+
+    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_screen_")
+    area = getattr(gui, "work_area", None)
+    root = tk.Tk()
+    try:
+        full = gui.App(root, []) and (root.update_idletasks() or root.winfo_reqheight())
+        for i in root.tk.call("after", "info"):
+            root.after_cancel(i)
+        root.destroy()
+        root = tk.Tk()
+        room = int(full * 0.85)
+        gui.work_area = lambda r: (0, 0, 1920, room)
+        app = gui.App(root, [])
+        root.update()
+        bottom = root.winfo_height()
+        assert bottom <= room, "window %d px high on a screen with room for %d" % (bottom, room)
+        for w, least in ((app.go, 10), (app.prog, 5), (app.log_box, 30)):
+            low = w.winfo_rooty() - root.winfo_rooty() + w.winfo_height()
+            assert w.winfo_height() >= least and low <= bottom, (str(w), w.winfo_height(), low, bottom)
+    finally:
+        gui.work_area = area
+        for i in root.tk.call("after", "info"):
+            root.after_cancel(i)
+        root.destroy()
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        core.DATA = data
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3939,6 +3971,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL copying your own WolvenKit: %s" % (e,))
         fails.append("wolvenkit copy")
+    try:
+        check_small_screen(core, __import__("gui"))
+        log("the window fits a low screen OK")
+    except AssertionError as e:
+        log("FAIL the window on a low screen: %s" % (e,))
+        fails.append("small screen")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")
