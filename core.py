@@ -2,7 +2,7 @@ r"""Everything around the refit itself: settings, finding the game, getting Wolv
 from the user's own installed files, unpacking outfit downloads, installing/uninstalling refits.
 No widgets here: the GUI and the --selftest both call run_batch()."""
 
-import calendar, contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
+import calendar, contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, struct, sys, tempfile, threading, time, urllib.request, zipfile, zlib
 
 import rdar
 
@@ -633,23 +633,23 @@ def check_body_archive(path, tag=None):
 def check_body_file(path, tag):
     """Quick check of a body file the user picked (the window waits for it). An .archive must hold the body meshes;
     a download (zip / 7z / rar / folder) is only looked into on Refit, see body_archive_in()."""
-    low = path.lower()
     if os.path.isdir(path):
         return
-    if low.endswith(".zip"):
+    kind = file_kind(path)
+    if kind == "zip":
         with zipfile.ZipFile(path) as z:
-            if not any(n.lower().endswith(".archive") for n in z.namelist()):
+            if not any(n.lower().endswith((".archive", ".zip", ".7z", ".rar")) for n in z.namelist()):
                 raise ToolError(
                     "%s has no .archive file inside. Pick the %s download or its main .archive."
                     % (os.path.basename(path), body_name(tag))
                 )
-    elif low.endswith((".7z", ".rar")):
+    elif kind in ("7z", "rar"):
         if not (find_7z() or find_tar()):
             raise ToolError(
                 "To read a .7z or .rar, install 7-Zip (7-zip.org), or unpack the download yourself and pick "
                 "the body mod's .archive instead."
             )
-    elif low.endswith(".archive"):
+    elif kind == "archive":
         check_body_archive(path, tag)
     else:
         raise ToolError(
@@ -1141,44 +1141,232 @@ def drop_old_output(res, shown, log):
         log("An older refit of this outfit may still be in the output folder: %s" % (explain(e) or e))
 
 
-def unpack(path, dest, only=None):
-    """zip / 7z / rar -> extracted into dest; a folder is used as it is. only: e.g. '*.archive' to extract just those
-    files. -> the folder to look in."""
-    if os.path.isdir(path):
-        return path
-    low = path.lower()
+DAMAGED = "%s is damaged or was not downloaded completely. Please download it again."
+PASSWORD = "%s is locked with a password. Unpack it yourself and add the unpacked folder."
+
+
+def file_kind(path):
+    """'zip', '7z', 'rar' or 'archive' by what is in the file: downloads are often named wrongly. None: none of them."""
+    if not os.path.isfile(path):
+        raise ToolError("%s is not there any more." % path)
+    with open(path, "rb") as f:
+        head = f.read(8)
+    for magic, kind in ((b"PK", "zip"), (b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!", "rar"), (b"RDAR", "archive")):
+        if head.startswith(magic):
+            return kind
+    return "zip" if zipfile.is_zipfile(path) else None
+
+
+def inflate64(data):
+    """Unpack Deflate64 (zips other tools make for big files; neither Python nor Windows' tar reads it).
+    ponytail: plain Python, a few MB per second; an installed 7-Zip is used first."""
+    out, pos, hold, n = bytearray(), 0, 0, 0
+
+    def need(k):
+        nonlocal pos, hold, n
+        while n < k:
+            hold |= (data[pos] if pos < len(data) else 0) << n
+            pos += 1
+            n += 8
+            if pos > len(data) + 8:
+                raise zipfile.BadZipFile("cut short")
+
+    def bits(k):
+        nonlocal hold, n
+        need(k)
+        v = hold & ((1 << k) - 1)
+        hold >>= k
+        n -= k
+        return v
+
+    def table(lens):  # code bits, last one first -> (length, symbol)
+        top = max(lens) or 1
+        t, code = [None] * (1 << top), 0
+        for ln in range(1, top + 1):
+            for sym, x in enumerate(lens):
+                if x == ln:
+                    r = int(format(code, "0%db" % ln)[::-1], 2)
+                    t[r :: 1 << ln] = [(ln, sym)] * (1 << (top - ln))
+                    code += 1
+            code <<= 1
+        return t, top
+
+    def symbol(tab):
+        nonlocal hold, n
+        t, top = tab
+        need(top)
+        got = t[hold & ((1 << top) - 1)]
+        if not got:
+            raise zipfile.BadZipFile("bad code")
+        hold >>= got[0]
+        n -= got[0]
+        return got[1]
+
+    # length codes 257..285 and distance codes 0..31: (base, extra bits)
+    size = [(3 + i, 0) for i in range(8)]
+    for i in range(8, 28):
+        e = (i - 4) // 4
+        size.append(((4 + i % 4 << e) + 3, e))
+    size.append((3, 16))
+    far = [(1 + i, 0) for i in range(4)]
+    for i in range(4, 32):
+        e = (i - 2) // 2
+        far.append(((2 + i % 2 << e) + 1, e))
+    last = 0
+    while not last:
+        stop_here()
+        last, how = bits(1), bits(2)
+        if how == 0:
+            bits(n % 8)
+            ln = bits(16)
+            bits(16)
+            while n and ln:
+                out.append(bits(8))
+                ln -= 1
+            out += data[pos : pos + ln]
+            pos += ln
+            continue
+        if how == 1:
+            lit, dist = table([8] * 144 + [9] * 112 + [7] * 24 + [8] * 8), table([5] * 32)
+        elif how == 2:
+            hl, hd, hc = bits(5) + 257, bits(5) + 1, bits(4) + 4
+            cl = [0] * 19
+            for k in (16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15)[:hc]:
+                cl[k] = bits(3)
+            ct, lens = table(cl), []
+            while len(lens) < hl + hd:
+                x = symbol(ct)
+                if x < 16:
+                    lens.append(x)
+                elif x == 16:
+                    lens += lens[-1:] * (3 + bits(2))
+                else:
+                    lens += [0] * (3 + bits(3) if x == 17 else 11 + bits(7))
+            lit, dist = table(lens[:hl]), table(lens[hl : hl + hd])
+        else:
+            raise zipfile.BadZipFile("bad block")
+        while True:
+            x = symbol(lit)
+            if x < 256:
+                out.append(x)
+                continue
+            if x == 256:
+                break
+            base, e = size[x - 257]
+            ln = base + bits(e)
+            base, e = far[symbol(dist)]
+            d = base + bits(e)
+            if d > len(out):
+                raise zipfile.BadZipFile("bad distance")
+            part = out[-d:][:ln] if d > ln else (out[-d:] * (ln // d + 1))[:ln]
+            out += part
+    return bytes(out)
+
+
+def _unzip64(path, dest, names):
+    """Extract the names of a zip that holds Deflate64 files: written again as a plain zip first."""
+    tmp = dest.rstrip("\\/") + "_plain.zip"
+    try:
+        with zipfile.ZipFile(path) as z, zipfile.ZipFile(tmp, "w") as new:
+            for n in names:
+                i = z.getinfo(n)
+                if i.compress_type == 9:
+                    with open(path, "rb") as f:
+                        f.seek(i.header_offset + 26)
+                        a, b = struct.unpack("<HH", f.read(4))
+                        f.seek(a + b, 1)
+                        data = inflate64(f.read(i.compress_size))
+                    if zlib.crc32(data) != i.CRC:
+                        raise zipfile.BadZipFile("Bad CRC-32 for %s" % n)
+                else:
+                    data = z.read(n)
+                new.writestr(n, data)
+        with zipfile.ZipFile(tmp) as z:
+            z.extractall(dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _extract(path, dest, only, kind):
+    """One download's files into dest, whatever its name says it is."""
+    name = os.path.basename(path)
     os.makedirs(dest, exist_ok=True)
-    if low.endswith(".zip"):
-        with zipfile.ZipFile(path) as z:
-            z.extractall(
-                dest,
-                [
-                    n
-                    for n in z.namelist()
-                    if not only or fnmatch.fnmatch(os.path.basename(n).lower(), only)
-                ],
-            )
-    elif low.endswith((".7z", ".rar")):
-        z = find_7z()
+    if kind == "archive":  # a bare .archive with another ending
+        shutil.copy(path, os.path.join(dest, shown_name(path) + ".archive"))
+        return
+    if kind == "zip":
+        want = lambda n: not only or fnmatch.fnmatch(os.path.basename(n).lower(), only)
+        try:
+            with zipfile.ZipFile(path) as z:
+                if any(i.flag_bits & 1 for i in z.infolist()):
+                    raise ToolError(PASSWORD % name)
+                names = [n for n in z.namelist() if want(n)]
+                big = any(z.getinfo(n).compress_type == 9 for n in names)
+                if not (big and find_7z()):
+                    if big:
+                        _unzip64(path, dest, names)
+                    else:
+                        z.extractall(dest, names)
+                    return
+        except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error, struct.error, IndexError):
+            pass  # perhaps 7-Zip or Windows can still read it
+    z = find_7z()
+    tar = None if z else find_tar()
+    if not (z or tar):
+        raise ToolError(DAMAGED % name if kind == "zip" else NO_7Z)
+    try:
         if z:
             run([z, "x", "-y", "-o" + dest, path] + ([only, "-r"] if only else []))
-        elif find_tar():
-            try:  # tar matches --include against the whole path inside the download
-                run(
-                    [find_tar(), "-x", "-f", path, "-C", dest]
-                    + (["--include", "*" + only] if only else [])
-                )
-            except RuntimeError as e:
-                raise ToolError(
-                    "%s\n(Windows could not open it: %s)" % (NO_7Z, str(e)[-300:])
-                )
-        else:
-            raise ToolError(NO_7Z)
+        else:  # tar matches --include against the whole path inside the download
+            run([tar, "-x", "-f", path, "-C", dest] + (["--include", "*" + only] if only else []))
+    except RuntimeError as e:
+        if re.search(r"password|passphrase|encrypted", str(e), re.I):
+            raise ToolError(PASSWORD % name)
+        if tar and kind != "zip" and "Not found in archive" not in str(e):
+            raise ToolError("%s\n(Windows could not open it: %s)" % (NO_7Z, str(e)[-300:]))
+        if "Not found in archive" not in str(e):  # tar's word for 'nothing in it is named like only'
+            raise ToolError(DAMAGED % name)
+
+
+def unpack(path, dest, only=None, log=lambda m: None, depth=0):
+    """zip / 7z / rar -> extracted into dest; a folder is used as it is. only: e.g. '*.archive' to extract just those
+    files. No .archive file in it but more downloads (a zip in a zip): those are unpacked too, each into a folder with
+    its own name. -> the folder to look in."""
+    if os.path.isdir(path):
+        root = path
     else:
-        raise ToolError(
-            "%s is not a zip, 7z, rar, folder or .archive." % os.path.basename(path)
-        )
-    return dest
+        kind = file_kind(path)
+        if not kind:
+            known = path.lower().endswith((".zip", ".7z", ".rar", ".archive"))
+            raise ToolError(
+                DAMAGED % os.path.basename(path)
+                if known
+                else "%s is not a zip, 7z, rar, folder or .archive." % os.path.basename(path)
+            )
+        _extract(path, dest, only, kind)
+        root = dest
+    every = lambda: [os.path.join(dp, f) for dp, _, fs in os.walk(root) for f in fs]
+    if depth >= 3 or any(f.lower().endswith(".archive") for f in every()):
+        return root
+    if only and root == dest:  # the downloads inside were not unpacked with the pattern
+        _extract(path, dest, None, kind)
+    inner = sorted(f for f in every() if f.lower().endswith((".zip", ".7z", ".rar")))
+    wrong = None
+    for f in inner:
+        to = os.path.join(dest, "in%d" % depth, os.path.splitext(os.path.basename(f))[0].strip(" ."))
+        while os.path.exists(to):
+            to += "_"
+        try:
+            unpack(f, to, only, log, depth + 1)
+        except ToolError as e:  # a password on one of them must not cost the others
+            if stopped():
+                raise
+            wrong = wrong or e
+            log("%s inside %s could not be opened: %s" % (os.path.basename(f), os.path.basename(path), e))
+    if wrong and not glob.glob(os.path.join(glob.escape(dest), "**", "*.archive"), recursive=True):
+        raise wrong
+    return dest if inner else root
 
 
 def pick_variants(arcs, game, log):
@@ -1247,11 +1435,11 @@ def prepare_input(path, dest, log, src="vanilla", game=None):
     (the body the outfit is made for), else the vanilla one. Warns when the chosen files look made for another body.
     Several colour versions of the same clothes -> one (pick_variants)."""
     os.makedirs(dest, exist_ok=True)
-    if not os.path.isdir(path) and path.lower().endswith(".archive"):
+    if not os.path.isdir(path) and path.lower().endswith(".archive") and file_kind(path) in ("archive", None):
         shutil.copy(path, dest)
         variant_warning([shown_name(path)], log, src)
         return [os.path.join(dest, os.path.basename(path))]
-    root = unpack(path, dest)
+    root = unpack(path, dest, log=log)
     arcs = sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True))
     if not arcs:
         raise ToolError("No .archive file found in %s." % os.path.basename(path))
@@ -1445,7 +1633,10 @@ def _copy(src, dst):
 
 def _inside(path, folder):
     a, b = (os.path.normcase(os.path.abspath(x)) for x in (path, folder))
-    return a != b and os.path.commonpath([a, b]) == b
+    try:
+        return a != b and os.path.commonpath([a, b]) == b
+    except ValueError:  # two drives
+        return False
 
 
 def _entry(dst, game, kind, outfit):
@@ -1952,7 +2143,7 @@ def run_batch(
                         break
                     put_in = install(refit_files(res), game, log, shown)
                     if missing:
-                        root = inp if os.path.isdir(inp) else os.path.join(work, "in")
+                        root = inp if all(_inside(a, inp) for a in arcs) else os.path.join(work, "in")
                         n = install_original(
                             original_plan(root, arcs), game, log, shown
                         )

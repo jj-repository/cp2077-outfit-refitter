@@ -507,6 +507,87 @@ def check_outcomes(core, refit, gui):
         shutil.rmtree(t, ignore_errors=True)
 
 
+# a.archive (b"RDAR" + b"deflate64 " * 2000) packed by 7-Zip: with Deflate64, and with a password
+ZIP64 = (
+    "UEsDBBUAAAAJAGG4lV0CtMrHewAAACROAAAJAAAAYS5hcmNoaXZl5cYxCQAgEADAKoYQd8EE30DwnRztjz28my5Gj5X7zJutFn78+PHjx48fP3"
+    "78+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHj980eUEsB"
+    "Aj8AFQAAAAkAYbiVXQK0ysd7AAAAJE4AAAkAJAAAAAAAAAAgAAAAAAAAAGEuYXJjaGl2ZQoAIAAAAAAAAQAYAO/d3QuXkd0BAAAAAAAAAAAAAA"
+    "AAAAAAAFBLBQYAAAAAAQABAFsAAACiAAAAAAA="
+)
+ZIP_PASSWORD = (
+    "UEsDBBQAAQAIAGG4lV0CtMrHWAAAACROAAAJAAAAYS5hcmNoaXZlTI+T8XJ/gzRs6WMkfNQvN9GXnyyu99Uu2CD3DmKDe8jxc09hBFqnJYAIwg"
+    "M3YJJu9h6o2aG7crSb3c1jPX0YjF+/2S60vCYnJJWJgqMiByhPsFfu5GvKt1BLAQI/ABQAAQAIAGG4lV0CtMrHWAAAACROAAAJACQAAAAAAAAA"
+    "IAAAAAAAAABhLmFyY2hpdmUKACAAAAAAAAEAGADv3d0Ll5HdAQAAAAAAAAAAAAAAAAAAAABQSwUGAAAAAAEAAQBbAAAAfwAAAAAA"
+)
+
+
+def check_unpack(core):
+    """Downloads that are not a plain zip: Deflate64, a zip in a zip, a wrong ending, damaged, a password. With 7-Zip
+    and without it."""
+    import base64
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_unpack_ä ")
+    real = core.find_7z
+    body = b"RDAR" + b"deflate64 " * 2000
+    try:
+        p = lambda n: os.path.join(t, n)
+
+        def write(n, data):
+            os.makedirs(os.path.dirname(p(n)), exist_ok=True)
+            with open(p(n), "wb") as f:
+                f.write(data)
+            return p(n)
+
+        def packed(n, files):
+            os.makedirs(os.path.dirname(p(n)), exist_ok=True)
+            with zipfile.ZipFile(p(n), "w") as z:
+                for k, v in files.items():
+                    z.writestr(k, v)
+            return p(n)
+
+        d64 = write("Dress.zip", base64.b64decode(ZIP64))
+        locked = write("Locked.zip", base64.b64decode(ZIP_PASSWORD))
+        cut = write("Cut.zip", base64.b64decode(ZIP64)[:150])
+        with zipfile.ZipFile(packed("Bad crc.zip", {"a.archive": body})) as z:
+            at = z.infolist()[0].header_offset + 200
+        data = bytearray(open(p("Bad crc.zip"), "rb").read())
+        data[at] ^= 255
+        crc = write("Bad crc.zip", data)
+        text = write("Text.zip", b"<html>please log in</html>")
+        bare = write("Bare.zip", body)
+        vanilla = packed("x\\v.zip", {"archive/pc/mod/d.archive": body})
+        ebb = packed("x\\e.zip", {"archive/pc/mod/d.archive": b"RDARx"})
+        both = {"Vanilla.zip": open(vanilla, "rb").read(), "EBB.zip": open(ebb, "rb").read()}
+        nested = packed("Nested.zip", both)
+        for n, v in both.items():
+            write("Folder\\" + n, v)
+        before = sorted(os.listdir(p("Folder")))
+        write("s\\d.archive", body)
+        core.run([core.find_tar(), "-a", "-c", "-f", p("w.7z"), "-C", p("s"), "d.archive"])
+        os.replace(p("w.7z"), p("Really 7z.zip"))
+        for k, find in enumerate((real, lambda: None)):
+            core.find_7z = find
+            for i, src in enumerate((d64, nested, p("Folder"), bare, p("Really 7z.zip"))):
+                try:
+                    got = core.prepare_input(src, p("o%d%d" % (k, i)), lambda m: None)
+                except Exception as e:
+                    raise AssertionError("%s: %r" % (os.path.basename(src), e))
+                assert len(got) == 1 and open(got[0], "rb").read() == body, (src, got)
+                assert os.path.normcase(p("Folder")) not in os.path.normcase(got[0]), "unpacked into the user's folder"
+            for i, (src, say) in enumerate(((locked, "password"), (cut, "damaged"), (crc, "damaged"), (text, "damaged"))):
+                try:
+                    core.prepare_input(src, p("b%d%d" % (k, i)), lambda m: None)
+                    assert False, src
+                except core.ToolError as e:
+                    assert say in str(e), (src, str(e))
+                except Exception as e:
+                    raise AssertionError("%s: %r" % (os.path.basename(src), e))
+        assert sorted(os.listdir(p("Folder"))) == before, "the user's folder was changed"
+    finally:
+        core.find_7z = real
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3758,6 +3839,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL result per outfit: %s" % (e,))
         fails.append("outcomes")
+    try:
+        check_unpack(core)
+        log("Deflate64, zip in a zip, wrong endings, damaged and locked downloads OK")
+    except (AssertionError, core.ToolError, RuntimeError, OSError) as e:
+        log("FAIL unusual downloads: %s" % (e,))
+        fails.append("unpack")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")
