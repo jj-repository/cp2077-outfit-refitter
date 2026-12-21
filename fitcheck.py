@@ -136,6 +136,36 @@ def run(src, tgt, female=True):
             % (len(tat), np.percentile(ht, 1), np.median(ht), (ht < 0).sum(), len(ht)),
         )
 
+    # 2c. coarse garment (2.1 in game: Maniekk Pt5 pants and the twist top on Lush): a shell 1.5 mm over the thighs
+    #     whose triangles are 2-3 cm big (the thigh skin clustered in 2.5 cm cells) has its corners over the skin and
+    #     its middles inside the curved body; after the fit no triangle interior may be inside (fit2.face_floors)
+    subs = [k for n, k in R.surface_uv(src)[2] if n in ("t0_000_pwa_base__full", "t0_000_pma_base__full")]
+    thigh = max(subs, key=lambda k: ((_part(src, k)[0][:, 1] > 0.6) & (_part(src, k)[0][:, 1] < 0.85)).sum())
+    Pt, Nt, Ft = _part(src, thigh)
+    keep = (Pt[Ft][:, :, 1] > 0.6).all(1) & (Pt[Ft][:, :, 1] < 0.85).all(1)
+    _, cl = np.unique(np.floor(Pt / 0.025).astype(np.int64), axis=0, return_inverse=True)
+    cl = cl.ravel()
+    Fk = cl[Ft[keep]]
+    Fk = np.unique(Fk[(Fk[:, 0] != Fk[:, 1]) & (Fk[:, 1] != Fk[:, 2]) & (Fk[:, 0] != Fk[:, 2])], axis=0)
+    used, Fk = np.unique(Fk, return_inverse=True)
+    Fk = Fk.reshape(-1, 3)
+    cnt = np.bincount(cl, minlength=cl.max() + 1)[used]
+    C = np.column_stack([np.bincount(cl, Pt[:, d], minlength=cl.max() + 1)[used] / cnt for d in range(3)])
+    _, q, n = fit2.height(C, src)[:3]
+    C = q + n * 0.0015
+    Sb = np.array([(1, 1, 1), (2, 1, 1), (1, 2, 1), (1, 1, 2)], float)
+    Sb /= Sb.sum(1, keepdims=True)
+    samp = lambda X: np.einsum("sk,fkd->fsd", Sb, X[Fk]).reshape(-1, 3)
+    was = fit2.height(samp(C), src)[0] > 0
+    (Qk,), _ = fit2.fit([C], [Fk], src, tgt)
+    hk = fit2.height(samp(Qk), tgt)[0] * mm
+    add(
+        "coarse garment: triangle middles clear the skin",
+        (hk[was] < 0).sum() == 0,
+        "shell 1.5 mm over the thighs, %d triangles of 2.5 cm: middles inside %d of %d (were over the source skin), "
+        "lowest %.2f mm" % (len(Fk), (hk[was] < 0).sum(), was.sum(), hk[was].min()),
+    )
+
     # 2b. sliding solve: the garment evens out its own stretch along the skin (a pattern keeps its look)
     def uneven(Q):
         e = lambda X: np.stack([np.linalg.norm(X[Fc[:, a]] - X[Fc[:, b]], axis=1) for a, b in ((0, 1), (1, 2), (2, 0))], 1)

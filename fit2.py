@@ -53,11 +53,25 @@ INK_FACING = 0.5  # the layer's and the skin's directions away from the body agr
 # the nearest layer part is across a valley
 INK_STACK = 0.003  # m: garment vertices whose skin feet are this close rise together over the decal layer (ink_lift)
 INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
+FACE_MIN = 0.0005  # m: the least height of a triangle's interior over a shown body shape (face_floors)
 
 
 def base(spec):
     """The body spec without its 'extra' geometry: the surface the correspondence works on."""
     return ";".join(p for p in spec.split(";") if not R.spec_opts(p)[3])
+
+
+def with_legs(shown, tgt):
+    """The shapes `shown` plus the lower legs the game shows on body tgt (refit.leg_shapes), each once, and each
+    'extra' part of a spec (the nipple patch) a shape of its own: as one surface the nearest of two overlapping shapes
+    hides the other (the base game's nipple patch sits up to 5 cm inside Lush's breast: a garment 3 cm inside the
+    breast measured 3 cm over the patch)."""
+    out = []
+    for s in list(shown) + R.leg_shapes(tgt):
+        for p in [base(s)] + [p for p in s.split(";") if R.spec_opts(p)[3]]:
+            if p and p not in out:
+                out.append(p)
+    return out
 
 
 def _unit(v):
@@ -756,6 +770,42 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
     return hit
 
 
+# barycentric sample points of a triangle: the level-4 grid without its corners (the corners are the vertices), and
+# the centre
+_FS = np.array([(i, j, 4 - i - j) for i in range(5) for j in range(5 - i)], float) / 4
+_FS = np.vstack([_FS[(_FS == 1).sum(1) == 0], [(1 / 3, 1 / 3, 1 / 3)]])
+
+
+def face_floors(Y, Fw, shown, want, cand, hs0):
+    """Extra height per vertex of Y so that no triangle's interior dips into a shown body shape: a coarse triangle
+    across a curved body (a thigh, the chest) has its corners over the skin and its middle inside. cand: candidate
+    triangles (rows of Fw), hs0: their sample points' heights over the source skin as authored (_FS order). A sample
+    must end at least min(FACE_MIN, its corners' floor, its own authored height) over the skin; samples the author
+    had inside the body are left alone. The deficit is shared by the corners by their barycentric weights (the least
+    lift of the corners that raises the point by it) -> per vertex the floor that asks (its lowest height over the
+    shapes + the most any of its samples asks; 0 where none asks: added to its height, not to `want`).
+    Per shape only triangles that can dip in are sampled: lowest corner under a quarter of the longest edge (a chord
+    of length L sags L^2 / 8R into a body of radius R: up to L / 4 for R >= L / 2) + FACE_MIN."""
+    up, hm = np.zeros(len(Y)), np.full(len(Y), np.inf)
+    if not len(cand):
+        return up
+    T = Fw[cand]
+    L = np.max([np.linalg.norm(Y[T[:, k]] - Y[T[:, (k + 1) % 3]], axis=1) for k in range(3)], axis=0)
+    fl = np.minimum(np.minimum(np.einsum("sk,fk->fs", _FS, want[T]), FACE_MIN), hs0)
+    share = _FS / (_FS**2).sum(1, keepdims=True)  # (samples, 3)
+    for s in shown:
+        hv = height(Y, s)[0]
+        hm = np.minimum(hm, hv)
+        c = np.nonzero(hv[T].min(1) < 0.25 * L + FACE_MIN)[0]
+        if not len(c):
+            continue
+        h, _, _, rim = height(np.einsum("sk,fkd->fsd", _FS, Y[T[c]]).reshape(-1, 3), s)
+        d = np.where((hs0[c] > 0) & ~rim.reshape(len(c), -1), fl[c] - h.reshape(len(c), -1), 0.0)
+        need = (d[:, :, None] * share[None]).max(1)  # (triangles, 3)
+        np.maximum.at(up, T[c].ravel(), need.ravel())
+    return np.where(up > 5e-5, hm + up, 0.0)
+
+
 def no_turn(Y, O, Fw, A, Nx=None):
     """Damp the move O of Y where it would turn a triangle of Fw over (O in place): around such a triangle (its vertices
     and their neighbours) the move is halved, 3 times, then dropped there (the crease rule of chest_room). Nx: the
@@ -1078,7 +1128,13 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # a garment with visible vertices inside the body as authored was made for a body that shrinks under it: on
     # a body that doesn't, everything below 1 mm is raised; any other garment keeps its author's heights
     relied = ((hvis > -0.0005) & (h0 < -0.0002)).mean() > 0.002
-    want, vis = floors(h0, hvis, MINVIS if relied else MINOWN)
+    # the lower legs the game shows (refit.leg_shapes) are shapes of their own: the floors count from the nearest of
+    # the full body and the source's legs (a vertex inside the source's legs was hidden: it stays hidden), and the
+    # target's legs are cleared too (with_legs)
+    shown, judge = with_legs(shown or [tgt], tgt), with_legs(judge, tgt) if judge else None
+    hl = np.min([height(X, s)[0] for s in R.leg_shapes(src)] + [np.full(len(X), np.inf)], axis=0)
+    h0f = np.minimum(h0, hl)
+    want, vis = floors(h0f, np.minimum(hvis, hl), MINVIS if relied else MINOWN)
     # a vertex the game showed although it is inside the body as authored (the body was crushed under the garment)
     # goes straight to its least height over the target skin: never a negative height onto a visible surface
     up = vis & (h0 < want)
@@ -1158,8 +1214,25 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
     whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
 
+    # face-level clearance (face_floors): candidate triangles = all corners visible and over the source skin, close
+    # enough to it for their interior to dip in (lowest corner under half the longest edge + 3 mm); their sample
+    # points' authored heights over the source skin, once
+    fcand, fhs0 = np.zeros(0, np.int64), None
+    if len(E):
+        Fw = inv[F]
+        Lm = np.max([np.linalg.norm(X[Fw[:, k]] - X[Fw[:, (k + 1) % 3]], axis=1) for k in range(3)], axis=0)
+        fcand = np.nonzero(vis[Fw].all(1) & (h0f[Fw] > 0).all(1) & (h0f[Fw].min(1) < 0.5 * Lm + 0.003))[0]
+        if len(fcand):
+            fhs0 = np.min([height(np.einsum("sk,fkd->fsd", _FS, X[Fw[fcand]]).reshape(-1, 3), s)[0] for s in [bs] + R.leg_shapes(src)], axis=0)
+            fhs0 = fhs0.reshape(len(fcand), len(_FS))
+
     def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
         h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        for _ in range(3):  # triangle interiors too: their corners rise until no face dips into the body
+            up = face_floors(Y, inv[F], shown or [tgt], want, fcand, fhs0)
+            if not np.any(up > want):
+                break
+            h |= clear(Y, A, shown or [tgt], np.maximum(want, up), vis, lab, rig)
         if ink:
             ink_lift(Y, A, ink, bt, wi, vis, whole, lab, rig, inv[F] if len(E) else None, X, shown or [tgt])
         return h
@@ -1225,7 +1298,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         shifted=bool(pieces),
         squashed=sq,
         weight=weight[inv],
-        h0=np.split(h0[inv], cut),
+        h0=np.split(h0f[inv], cut),
         attached=held,
         followed=followed,
     )
