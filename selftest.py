@@ -439,6 +439,140 @@ def check_damaged_list(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def fake_batch(core, refit, t, tag="angel"):
+    """core.run_batch without WolvenKit and body shapes, on a fake game in t: a "refit" is a text file with the words
+    of the outfit's file, and two refits replace the same files when they share a word. -> run(files, install, log)"""
+    game, out = os.path.join(t, "game"), os.path.join(t, "out")
+    os.makedirs(os.path.join(game, "bin", "x64"), exist_ok=True)
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(game, "bin", "x64", "Cyberpunk2077.exe"), "w").close()
+
+    class Words:
+        def __init__(self, path):
+            self.names = []
+            self.words = set(open(path).read().split())
+
+        def hashes(self):
+            return self.words
+
+    def refit_mod(arcs, name, work, out, src, tgt, *a, **k):
+        p = os.path.join(out, "!!!%sRefit_%s.archive" % (tgt.capitalize(), name))
+        with open(p, "w") as f:
+            f.write(" ".join(open(a).read() for a in arcs))
+        return p
+
+    def run(files, install, log):
+        keep = core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod
+        core.setup, core.rdar.Rdar, core.rig_mods = (lambda *a, **k: (None, {})), Words, (lambda g: [])
+        refit.refit_mod = refit_mod
+        try:
+            return core.run_batch(files, tag, game, out, log, do_install=install)
+        finally:
+            core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
+
+    return run, game, out
+
+
+def check_outfit_names(core, refit):
+    """Which refits are of the same outfit: an update replaces the older refit (old and new Nexus names, a browser's
+    ' (1)', refits installed by 2.1), two mods with the same file name and two files of one mod stay apart."""
+    n = core.outfit_name
+    new = "Dress 35404 %s 2026-%s-30T18-54Z %s.zip"
+    v1, v2 = new % ("1.0", "10", "abc"), new % ("1.1", "11", "x9Z")
+    for a, b, same in (
+        (v1, v2, True),
+        (v1, "Dress-35404-1-0-1700000000.zip", True),  # the same file, both name styles
+        ("Red_Dress-35404-1-0-1700000000.zip", v1.replace("Dress", "Red Dress"), True),
+        ("Dress-123-1-0-1700000000.zip", "Dress-123-1-0-1700000000 (1).zip", True),
+        ("Dress-123-1-0-1700000000.zip", "Dress-123-1-1-1800000000(1).zip", True),
+        ("Dress V1.0.5 123 43 2026-10-30T18-54Z a.zip", "Dress V1.0.6 123 44 2026-11-30T18-54Z b.zip", True),
+        ("Dress 35404 1.0 beta 2026-10-30T18-54Z a.zip", v2, True),
+        ("Main File-1234-1-0-1700000000.zip", "Main File-5678-1-0-1700000000.zip", False),
+        ("Main File 1234 1.0 2026-10-30T18-54Z a.zip", "Main File 5678 1.0 2026-10-30T18-54Z a.zip", False),
+        ("Dress (1).zip", "Dress [1].zip", False),
+        (v1, v1.replace("Dress", "Dress Red"), False),  # main + optional file of one mod
+        (v1.replace("Dress", "Dress 1"), v1.replace("Dress", "Dress 2"), False),
+        ("Dress-2-1234-1-0-1700000000.zip", "Dress-2-5678-1-0-1700000000.zip", False),
+        ("x" * 70 + "a-123-1-0-1700000000.zip", "x" * 70 + "b-123-1-0-1700000000.zip", False),
+    ):
+        assert (n(a).lower() == n(b).lower()) == same, (a, n(a), b, n(b))
+        assert (core.outfit_id(core.shown_name(a)) == core.outfit_id(core.shown_name(b))) == same, (a, b)
+    t = tempfile.mkdtemp(prefix="outfitrefit_names_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+
+        def outfit(name, words, folder="in"):
+            p = os.path.join(t, folder, name.replace(".zip", ".archive"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(words)
+            return p
+
+        refits = lambda d: sorted(f for f in os.listdir(d) if "Refit_" in f)
+        # what 2.1 left behind: its files, and its installed.json (names taken from the 2.1 code)
+        long = "A very long outfit name with many words and one more optional part-77-%s.zip"
+        old = [
+            ("!!!AngelRefit_Dress_35404_1_0_2026_10_30T18_54Z_abc.archive", v1[:-4]),
+            ("!!!AngelRefit_Main_File.archive", "Main File-1234-1-0-1700000000"),
+            (
+                "!!!AngelRefit_A_very_long_outfit_name_with_many_words_and_one_more_eb69565.archive",
+                (long % "1-0-1700000000")[:-4],
+            ),
+            ("!!!AngelRefit_Other.archive", "Other"),
+        ]
+        for d in (md, out):
+            for f, _ in old:
+                with open(os.path.join(d, f), "w") as h:
+                    h.write("old_" + f)
+        core._save_installed(
+            [core._entry(os.path.join(md, f), game, "refit", o) for f, o in old]
+        )
+        msgs = []
+        run(
+            [
+                outfit(v2, "dress"),
+                outfit("Main File-5678-1-0-1700000000.zip", "five"),
+                outfit(long % "1-1-1800000000", "long"),
+            ],
+            True,
+            msgs.append,
+        )
+        got = refits(md)
+        assert "!!!AngelRefit_Dress_35404.archive" in got and old[0][0] not in got, (got, msgs)
+        assert old[0][0] not in refits(out), (refits(out), msgs)
+        assert old[1][0] in got and "!!!AngelRefit_Main_File_5678.archive" in got, (got, msgs)
+        assert old[2][0] not in got and old[3][0] in got and len(got) == 5, (got, msgs)
+        run([outfit("Main File-1234-1-1-1800000000.zip", "one")], True, msgs.append)
+        got = refits(md)
+        assert old[1][0] not in got and "!!!AngelRefit_Main_File_1234.archive" in got, (got, msgs)
+        assert "!!!AngelRefit_Main_File_5678.archive" in got, (got, msgs)
+        # one list with an old and a new version (either order), and the same download twice: the newest, once
+        msgs = []
+        twice = [
+            outfit(v2, "newest"),
+            outfit(v1, "older"),
+            outfit(v2.replace(".zip", " (1).zip"), "newest"),
+        ]
+        res = run(twice, True, msgs.append)
+        assert [bool(r[1]) for r in res] == [True, False, False], (res, msgs)
+        with open(os.path.join(md, "!!!AngelRefit_Dress_35404.archive")) as f:
+            assert f.read() == "newest", msgs
+        # two outfits of the same name from elsewhere (no mod id): both stay; a new version of one replaces it
+        run([outfit("Top.zip", "topA", "a"), outfit("Top.zip", "topB", "b")], True, msgs.append)
+        got = [f for f in refits(md) if "Top" in f]
+        assert len(got) == 2, (got, msgs)
+        # everything can be taken out again, also what 2.1 installed
+        core.uninstall(core.installed(), msgs.append)
+        assert refits(md) == [] and core.installed() == [], (refits(md), msgs)
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_tar(core):
     """Without 7-Zip, .7z downloads are opened with Windows' tar (only the asked files when 'only' is given), and
     game_root() finds the game folder from a folder one level off."""
@@ -3409,6 +3543,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL damaged uninstall list is kept and named: %s" % (e,))
         fails.append("damaged list")
+    try:
+        check_outfit_names(core, __import__("refit"))
+        log("updated outfits replace their older refit, same-named mods stay apart OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL updated outfits replace their older refit, same-named mods stay apart: %s" % (e,))
+        fails.append("outfit names")
     try:
         check_tar(core)
         log(".7z without 7-Zip (Windows tar), game folder one level off OK")

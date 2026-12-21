@@ -341,6 +341,14 @@ def check_game(game, out_dir, outfits, refits, lines):
                 for t in core.bodies()["bodies"]
                 for pre in ("", "!!!")
             ]
+            # installed under another name (an older version of the tool)
+            + [
+                e["file"]
+                for e in core.installed()
+                if core.outfit_id(e.get("outfit")) == core.outfit_id(core.shown_name(inp))
+                and e["file"].lower().endswith(".archive")
+                and e.get("kind") == "refit"
+            ]
         )
         hits = [n for n in names if n.lower() in found]
         if hits:
