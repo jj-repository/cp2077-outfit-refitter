@@ -588,6 +588,52 @@ def check_unpack(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_patches(core):
+    """A patch or add-on in a download is no colour version of the outfit: both are refit. Real versions still give
+    one. 'Flat Boots' and 'Angel Wings' beside a vanilla dress are pieces of the outfit, not another body's version."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_patch_")
+    real = core.rdar.Rdar
+
+    class Words:  # an "archive" is a text file with its mesh names
+        def __init__(self, path):
+            self.names = [w + ".mesh" for w in open(path).read().split()]
+
+        def hashes(self):
+            return {core.rdar.fnv(n) for n in self.names}
+
+    core.rdar.Rdar = Words
+    try:
+
+        def pick(files, installed=()):
+            d = tempfile.mkdtemp(dir=t)
+            for n, words in files.items():
+                p = os.path.join(d, "in", n)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write(words)
+            md = core.mod_dir(d)
+            os.makedirs(md)
+            for n in installed:
+                open(os.path.join(md, n), "w").close()
+            got = core.prepare_input(os.path.join(d, "in"), os.path.join(d, "x"), lambda m: None, "vanilla", d)
+            return sorted(os.path.basename(a) for a in got)
+
+        dress, patch = "top skirt belt", "belt"
+        both = {"Dress.archive": dress, "A_Patch.archive": patch}
+        assert pick(both) == ["A_Patch.archive", "Dress.archive"], pick(both)
+        assert pick(both, ["Dress.archive"]) == ["Dress.archive"]
+        assert pick(both, both) == ["A_Patch.archive", "Dress.archive"]
+        colours = {"Red.archive": dress, "Blue.archive": dress, "Green.archive": dress + " bow"}
+        assert pick(colours) == ["Blue.archive"] and pick(colours, ["Red.archive"]) == ["Red.archive"]
+        pieces = {"Dress Vanilla.archive": dress, "Flat Boots.archive": "boots", "Angel Wings.archive": "wings"}
+        assert pick(pieces) == sorted(pieces), pick(pieces)
+        bodies = {"Dress Vanilla.archive": dress, "Dress - Hyst EBB.archive": "top_ebb", "RB fix.archive": dress}
+        assert pick(bodies) == ["Dress Vanilla.archive"], pick(bodies)
+    finally:
+        core.rdar.Rdar = real
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3845,6 +3891,12 @@ def main(a):
     except (AssertionError, core.ToolError, RuntimeError, OSError) as e:
         log("FAIL unusual downloads: %s" % (e,))
         fails.append("unpack")
+    try:
+        check_patches(core)
+        log("patches and add-ons in a download are refit too OK")
+    except AssertionError as e:
+        log("FAIL patches and add-ons: %s" % (e,))
+        fails.append("patches")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")

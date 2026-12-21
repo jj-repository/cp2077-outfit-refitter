@@ -1369,20 +1369,23 @@ def unpack(path, dest, only=None, log=lambda m: None, depth=0):
     return dest if inner else root
 
 
+def mesh_ids(a):
+    """The hashes of an archive's meshes (of every file when it has no name list); empty when it can't be read."""
+    try:
+        r = rdar.Rdar(a)
+        return {rdar.fnv(n) for n in r.names if n.lower().endswith(".mesh")} or r.hashes()
+    except Exception:
+        return set()
+
+
 def pick_variants(arcs, game, log):
-    """Archives holding the same meshes are alternatives (colour / FOMOD options); the game loads only one of them.
-    -> arcs with one per such group: the one in the game (the first in load order if several), else the first by
-    name. Refitting every colour is pointless: their refits replace the same files, so again only one would show."""
-
-    def mesh_ids(a):
-        try:
-            r = rdar.Rdar(a)
-            ids = {rdar.fnv(n) for n in r.names if n.lower().endswith(".mesh")}
-            return ids or r.hashes()  # no name list (old packing): every file
-        except Exception:
-            return set()
-
+    """Archives holding (nearly) the same meshes are alternatives (colour / FOMOD options); the game loads only one of
+    them. -> arcs with one per such group: the one in the game (the first in load order if several), else the first by
+    name. Refitting every colour is pointless: their refits replace the same files, so again only one would show.
+    An archive that shares only a few meshes with another one (a patch, an add-on) is no version of it: both are
+    refit, unless only one of them is in the game."""
     ids = {a: mesh_ids(a) for a in arcs}
+    version = lambda a, b: len(ids[a] & ids[b]) >= 0.75 * max(len(ids[a]), len(ids[b]))
     groups = []
     for a in arcs:
         g = next((g for g in groups if any(ids[a] & ids[b] for b in g)), None)
@@ -1409,12 +1412,19 @@ def pick_variants(arcs, game, log):
             if len(gs + mains) == len(g):
                 continue
             g = [a for a in g if a not in gs and a not in mains]
-        inst = [a for a in g if name(a) in have]
-        pick = min(
-            inst or g, key=name
-        )  # archives load by name; the first one loaded wins
-        keep.add(pick)
-        if len(g) > 1:
+        kinds = []
+        for a in g:
+            k = next((k for k in kinds if any(version(a, b) for b in k)), None)
+            k.append(a) if k else kinds.append([a])
+        picks = []
+        for g in kinds:
+            inst = [a for a in g if name(a) in have]
+            pick = min(
+                inst or g, key=name
+            )  # archives load by name; the first one loaded wins
+            picks.append(pick)
+            if len(g) == 1:
+                continue
             log(
                 "This download has %d versions of the same clothes (%s); the game shows only one. Refitting %s, %s."
                 % (
@@ -1426,6 +1436,22 @@ def pick_variants(arcs, game, log):
                     else "the first one. For another one, install that one first, or pick its .archive file",
                 )
             )
+        inst = [a for a in picks if name(a) in have]
+        if inst and len(inst) < len(picks):
+            log(
+                "Skipping %s: it changes some of the same pieces as %s, and only that is in your game."
+                % (
+                    ", ".join(os.path.basename(a) for a in picks if a not in inst),
+                    ", ".join(os.path.basename(a) for a in inst),
+                )
+            )
+        elif len(picks) > 1:
+            log(
+                "%s change some of the same pieces (a patch or add-on); all of them are refit. Where two hold the same "
+                "piece, the game shows the one of the first by name."
+                % ", ".join(os.path.basename(a) for a in sorted(picks, key=name))
+            )
+        keep.update(inst or picks)
     return [a for a in arcs if a in keep]
 
 
@@ -1443,7 +1469,9 @@ def prepare_input(path, dest, log, src="vanilla", game=None):
     arcs = sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True))
     if not arcs:
         raise ToolError("No .archive file found in %s." % os.path.basename(path))
-    chosen = pick_variants(choose_archives(arcs, root, log, src), game, log)
+    ids = {a: mesh_ids(a) for a in arcs}
+    shares = lambda a, b: bool(ids[a] & ids[b])
+    chosen = pick_variants(choose_archives(arcs, root, log, src, shares), game, log)
     # the chosen files' own paths say more than the download's name, so they are looked at first
     variant_warning(
         [os.path.relpath(a, root) for a in chosen] + [shown_name(path)], log, src
@@ -1507,9 +1535,18 @@ def variant_warning(texts, log, src="vanilla"):
         )
 
 
-def choose_archives(arcs, root, log, src="vanilla"):
+def _plain_stem(path):
+    """An archive's name without the words that only say which body it is for: 'Dress_EBB' = 'Dress - Vanilla'."""
+    words = set("vanilla hyst body version refit big small boobs bigboobs smallboobs".split())
+    words |= {w for b, d in bodies()["bodies"].items() for h in d.get("hints", [b]) for w in re.split(r"\W+", h.lower())}
+    s = re.split(r"[\W_]+", os.path.splitext(os.path.basename(path))[0].lower())
+    return "".join(w for w in s if w not in words and not VARIANT_BODY.fullmatch(w))
+
+
+def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False):
     """The .archive files to use out of a download's (paths under root, sorted). Several body versions -> the one
-    for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list)."""
+    for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list); shares: do
+    two of them hold a same mesh? (when the files can be read)"""
     arcs = sorted(arcs)
     want = hint_rx(src)
     others = [hint_rx(t) for t in bodies()["bodies"] if t != src]
@@ -1553,7 +1590,19 @@ def choose_archives(arcs, root, log, src="vanilla"):
             or any(hint_rx(t).search(s) for t in bodies()["bodies"] if t != "vanilla")
         )
     if any(want.search(r) for r in rels.values()):
-        drop = [a for a, r in rels.items() if other_body(r) and not want.search(r)]
+        mine = [a for a, r in rels.items() if want.search(r)]
+        # a body word only in the file's own name can be an ordinary word ('Flat Boots', 'Angel Wings'): it is another
+        # body's version when the file is otherwise named like a wanted one or holds the same meshes
+        drop = [
+            a
+            for a, r in rels.items()
+            if other_body(r)
+            and not want.search(r)
+            and (
+                other_body(os.path.dirname(r))
+                or any(_plain_stem(a) == _plain_stem(b) or shares(a, b) for b in mine)
+            )
+        ]
         for a in drop:
             log(
                 "Skipping %s (a version for another body; the %s one is used)."
