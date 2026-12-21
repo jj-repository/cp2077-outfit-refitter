@@ -1503,7 +1503,8 @@ def refit_files(archive):
 
 
 def install(files, game, log, outfit=""):
-    r"""Copy refits into archive\pc\mod and add them to the uninstall list."""
+    r"""Copy refits into archive\pc\mod and add them to the uninstall list. -> True, or False when they were held
+    back (the log says why)."""
     lst = installed(log)
     mine = {_key(e) for e in lst}
     now = {
@@ -1532,7 +1533,7 @@ def install(files, game, log, outfit=""):
             % (name, ", ".join(foreign))
         )
     if foreign:
-        return
+        return False
     name, mod = outfit_id(outfit)
     arch = next((f for f in files if f.lower().endswith(".archive")), files[-1])
 
@@ -1577,6 +1578,7 @@ def install(files, game, log, outfit=""):
             )
             uninstall(old, log, locked=True)
             lst = installed(log)
+    return True
 
 
 def archives_in_game(game):
@@ -1790,6 +1792,24 @@ def setup(
 MISSING_TEXT = "The original outfit '%s' is not in your game yet. Install it too — the refit only works together with it."
 
 
+def outcome(r):
+    """One line of run_batch's results -> (kind, detail), what the player is told at the end. kind: 'done', 'partly'
+    (detail: which pieces are missing), 'failed' (why), 'nothing', 'left out' (why), 'stopped'."""
+    _, res, msg, _ = r
+    head, _, rest = msg.partition(": ")
+    if msg == "ok" or head == "warning":
+        return "done", ""
+    if msg == "stopped":
+        return "stopped", ""
+    if head == "incomplete":
+        return "partly", rest
+    if msg == "nothing to refit":
+        return "nothing", ""
+    if head == "left out" or msg.startswith("refit together with "):
+        return "left out", rest or msg
+    return "failed", (rest if head == "nothing could be refit" else msg).strip().split("\n")[0]
+
+
 def run_batch(
     inputs,
     tag,
@@ -1924,12 +1944,13 @@ def run_batch(
                         z.write(f, "archive/pc/mod/" + os.path.basename(f))
                 os.replace(zp + ".part", zp)
                 log("Zip for Vortex / Mod Organizer 2: %s" % os.path.basename(zp))
+            put_in = not (res and do_install)
             if res and do_install:
                 with INSTALL_LOCK, _install_errors(log, res):
                     if cancel.is_set():
                         log("Stopped before installing.")
                         break
-                    install(refit_files(res), game, log, shown)
+                    put_in = install(refit_files(res), game, log, shown)
                     if missing:
                         root = inp if os.path.isdir(inp) else os.path.join(work, "in")
                         n = install_original(
@@ -1950,6 +1971,8 @@ def run_batch(
                         log("Original outfit already installed — kept as is")
             elif missing:
                 log(MISSING_TEXT % shown)
+            if not put_in:
+                left_out.append("the refit is made but not installed into the game (the log says why)")
             msg = "ok" if res else "nothing to refit"
             if not res and refit.GS_ADDON.search(shown):
                 log(

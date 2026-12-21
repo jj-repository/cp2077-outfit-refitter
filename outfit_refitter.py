@@ -53,7 +53,11 @@ def cli_refit(a):
         pasties_shift=core.pasties_value(True, opt(a, "--pasties-shift", "0")),
         butt_room=core.chest_room_value(True, opt(a, "--butt-room", "0")),
     )
-    return 0 if all(r[2] in ("ok", "nothing to refit") or r[2].startswith("warning: ") for r in res) else 1
+    print("\nResult for each outfit:")
+    for r in res:
+        kind, why = core.outcome(r)
+        print("  %s: %s%s" % (kind, core.shown_name(r[0]), " - " + why if why else ""))
+    return 0 if all(core.outcome(r)[0] in ("done", "nothing", "left out") for r in res) else 1
 
 
 def main():

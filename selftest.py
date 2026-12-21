@@ -447,6 +447,66 @@ def check_stop(core, refit):
         refit.surface = keep
 
 
+def check_outcomes(core, refit, gui):
+    """The result per outfit at the end: done, partly done with the piece's name, failed with the reason, nothing to
+    refit, left out; a refit that could not go into the game is not a plain 'done'."""
+    import queue
+
+    cases = {
+        "ok": "done",
+        "warning: x": "done",
+        "incomplete: a": "partly",
+        "nothing to refit": "nothing",
+        "nothing could be refit: a": "failed",
+        "Something: went wrong": "failed",
+        "stopped": "stopped",
+        "refit together with X": "left out",
+    }
+    for msg, kind in cases.items():
+        assert core.outcome(("x", None, msg, False))[0] == kind, (msg, core.outcome(("x", None, msg, False)))
+    got = refit.failed_pieces([("a", "WolvenKit can't read this mesh"), ("b", "not clothing"), ("c", "could not be refit (x)")])
+    assert [s for s, _ in got] == ["a", "c"], got
+    t = tempfile.mkdtemp(prefix="outfitrefit_end_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+        files = []
+        for n in ("Good", "Taken", "Bad"):
+            files.append(os.path.join(t, n + ".archive"))
+            with open(files[-1], "w") as f:
+                f.write(n)
+        open(os.path.join(md, "!!!AngelRefit_Taken.archive"), "w").close()  # not made by this tool
+        real = core.prepare_input
+
+        def prepare(path, *a, **k):
+            if "Bad" in path:
+                raise core.ToolError("this one is broken")
+            return real(path, *a, **k)
+
+        core.prepare_input = prepare
+        try:
+            res = run(files, True, lambda m: None)
+        finally:
+            core.prepare_input = real
+        assert [core.outcome(r)[0] for r in res] == ["done", "partly", "failed"], res
+        q, batch = queue.Queue(), core.run_batch
+        core.run_batch = lambda *a, **k: res
+        try:
+            gui.App.work(q, files, "angel", game, out, True, {}, None, None, "vanilla", False, False, False)
+        finally:
+            core.run_batch = batch
+        lines = [m for k, m in list(q.queue) if k == "log"]
+        assert "Done: Good" in lines, lines
+        assert any(m.startswith("Partly done: Taken") and "not installed" in m for m in lines), lines
+        assert "Failed: Bad: this one is broken" in lines, lines
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3446,15 +3506,15 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
             st = gui.drive(
                 opt(a, "--gui-extra-lone"), "eve", out, log, game=game, body_files=barch
             )
-            for m in [m for m in st["log"] if "INCOMPLETE" in m or "not complete" in m]:
+            for m in [m for m in st["log"] if "INCOMPLETE" in m or "Partly done" in m]:
                 log("    | " + m[:300])
             check(
                 "incomplete: the log says the refit is INCOMPLETE and why",
                 any("This refit is INCOMPLETE" in m and ".xl" in m for m in st["log"]),
             )
             check(
-                "incomplete: the summary names the outfit as not complete",
-                any("is not complete:" in m for m in st["log"]),
+                "incomplete: the summary names the outfit as partly done",
+                any(m.startswith("Partly done: ") for m in st["log"]),
             )
             got = sorted(os.listdir(out)) if os.path.isdir(out) else []
             check(
@@ -3692,6 +3752,12 @@ def main(a):
     except (AssertionError, core.ToolError) as e:
         log("FAIL 'Stop' during a fit: %s" % (e,))
         fails.append("stop")
+    try:
+        check_outcomes(core, __import__("refit"), __import__("gui"))
+        log("result per outfit at the end (done / partly / failed) OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL result per outfit: %s" % (e,))
+        fails.append("outcomes")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")

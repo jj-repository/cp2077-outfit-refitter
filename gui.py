@@ -683,7 +683,8 @@ class App:
         )
 
     def log(self, msg):
-        err = msg.startswith(ERROR_LINES + tuple(T(x) for x in ERROR_LINES))
+        ends = ("Partly done: %s. Not everything worked: %s", "Failed: %s: %s")  # of the result per outfit
+        err = msg.startswith(ERROR_LINES + tuple(T(x).split("%s")[0] for x in ERROR_LINES + ends))
         self.rec("error" if err else "log", msg)
         self.log_box["state"] = "normal"
         self.log_box.insert("end", msg + "\n")
@@ -1269,12 +1270,22 @@ class App:
                         "<game>\\archive\\pc\\mod (or tick 'Install'). Without its .xl a refit crashes the game."
                     )
                 )
+            put(T("Result for each outfit:"))
             for r in res:
-                if r[2].startswith(("incomplete: ", "nothing could be refit: ")):
-                    put(
-                        T("%s is not complete: %s")
-                        % (core.shown_name(r[0]), r[2].split(": ", 1)[1])
-                    )
+                kind, why = core.outcome(r)
+                name = core.shown_name(r[0])
+                if kind == "done":
+                    put(T("Done: %s") % name)
+                elif kind == "partly":
+                    put(T("Partly done: %s. Not everything worked: %s") % (name, why))
+                elif kind == "nothing":
+                    put(T("Nothing to refit: %s") % name)
+                elif kind == "left out":
+                    put(T("Left out: %s (%s)") % (name, why))
+                elif kind == "stopped":
+                    put(T("Stopped: %s") % name)
+                else:
+                    put(T("Failed: %s: %s") % (name, why))
                 if r[2].startswith("warning: "):
                     put(
                         T("Warning, %s: %s")

@@ -2540,6 +2540,15 @@ def attach_soft(runs, log):
 GS_ADDON = re.compile(r"garment[ _-]?support|(^|[^a-z])gs([^a-z]|$)", re.I)
 
 
+def failed_pieces(skipped):
+    """The skipped meshes that should have been refit but could not be (the others are left alone on purpose)."""
+    return [
+        (s, w)
+        for s, w in skipped
+        if any(k in w for k in ("WolvenKit", "rebuilt", "safely", "could not be refit"))
+    ]
+
+
 def gs_data(archive, path):
     """Does mesh `path` in `archive` carry GarmentSupport data (the squashed shape of a garment-support mesh)?"""
     try:
@@ -2608,7 +2617,8 @@ def refit_mod(
     butt_room=0,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
-    incomplete: a list that gets a line for every part that was left out although it belongs to the refit (its
+    incomplete: a list that gets a line for every part that was left out although it belongs to the refit (it could
+    not be read, refit or written, or its
     materials come from an .xl file the tool could not get at): the refit then works but is not the whole outfit.
     origin: files whose surroundings hold the outfit's r6\\tweaks .yaml (default arcs), for the garment layers.
     replace_own: also refit {body} parts the mod already has a target-body version of, and replace that version
@@ -3084,15 +3094,14 @@ def refit_mod(
         )
     for s, why in skipped:
         log("  skipped %s: %s" % (os.path.basename(s), why))
+    failed = failed_pieces(skipped)
     if not done:
-        if any(
-            k in w
-            for _, w in skipped
-            for k in ("WolvenKit", "rebuilt", "safely", "could not be refit")
-        ):
+        if failed:
             raise ToolError("none of the meshes could be refit (see the list above).")
         log("Nothing needed a refit.")
         return None
+    if incomplete is not None:
+        incomplete.extend("%s keeps its old shape: %s" % (os.path.basename(s), why) for s, why in failed)
     static = any(
         s == t or t in meshes for s, t in done
     )  # an existing path is replaced: load first
