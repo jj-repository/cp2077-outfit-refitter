@@ -555,6 +555,13 @@ class App:
                 "up inside the skin of the standing body. Unticked or 0.0 = the normal fit.",
             ),
             (
+                o5b,
+                "Only if the butt still pokes through (or the clothing sits too loose there) after a refit: tick"
+                " it, pick a value and refit again. Plus = looser, minus = tighter than the tool's normal fit. "
+                "Only the clothing over the butt changes. Tighter can clip when V moves. Unticked or 0.0 = the "
+                "normal fit.",
+            ),
+            (
                 o6,
                 "Only for pasties and other small pieces that sit on the breast: if they sit too high or too low "
                 "after a refit, tick it, pick how far to move them (plus = up, minus = down) and refit again. "
@@ -1211,6 +1218,15 @@ class App:
                 self.out_dir(),
             ),
         )
+        if self.inst.get() and core.mo2_instance():
+            self.log(
+                T(
+                    "You seem to use Mod Organizer 2, and 'Install into the game' is ticked: the refit goes into the"
+                    " real game folder, where Mod Organizer 2 doesn't see it, and the original outfit may be copied "
+                    "there too. Better: untick 'Install', tick 'Also pack each refit into its own zip' and add that "
+                    "zip to Mod Organizer 2."
+                )
+            )
         self.busy = True
         self.go.config(text=T("Stop"))
         self.prog["value"] = 0

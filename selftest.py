@@ -702,6 +702,92 @@ def check_small_screen(core, gui):
         core.DATA = data
 
 
+def check_small_notes(core):
+    """Said in the log: two body archives in the game, tattoos and scars that can't be read, Mod Organizer 2. A body
+    shape read before an update of the tool added a mesh is read again. Work folders of a closed tool are removed."""
+    import subprocess
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_notes_")
+    keep = {n: getattr(core, n) for n in ("DATA", "bodies", "run", "ensure_nipples", "vanilla_sources", "body_meshes")}
+    local = os.environ.get("LOCALAPPDATA")
+    rd, core.rdar.Rdar = core.rdar.Rdar, lambda p: type("R", (), {"hashes": lambda s: {core.rdar.fnv("body.mesh")}})()
+    said = []
+    try:
+        core.DATA = os.path.join(t, "data")
+        cfg = core.bodies()
+        core.body_meshes = lambda tag: ["body.mesh", "a", "b"]
+        md = core.mod_dir(os.path.join(t, "game"))
+        os.makedirs(md)
+        pat = cfg["bodies"]["angel"]["archives"][0]
+        for n in ("1", "2"):
+            with open(os.path.join(md, pat.replace("*", n) if "*" in pat else pat), "w") as f:
+                f.write(n)
+        if "*" in pat:
+            try:
+                core.body_source(os.path.join(t, "game"), "angel", None, said.append)
+            except TypeError:
+                raise AssertionError("two body archives in the game: not said")
+            assert said and "2 files" in said[0], said
+
+        # a cached body shape
+        d = core.cage_dir("vanilla")
+        os.makedirs(d)
+        for n in "abc":
+            open(os.path.join(d, n + ".glb"), "w").close()
+        src = os.path.join(t, "x.archive")
+        open(src, "w").close()
+        core.vanilla_sources = lambda game: [src]
+        core.ensure_nipples = lambda *a: None
+        with open(os.path.join(d, "source.txt"), "w", encoding="utf-8") as f:
+            f.write(core._stamp([src]))
+        shapes = cfg["bodies"]["vanilla"].get("shapes")
+        if shapes:
+            open(os.path.join(d, "shapes.txt"), "w").close()
+
+        def fails(*a, **k):
+            raise RuntimeError("WolvenKit: no")
+
+        core.run = fails
+        said.clear()
+        got = core.ensure_cages("vanilla", [src], t, "wk", said.append)
+        assert got.count(".glb") == 3 and any("tattoo" in m for m in said), said
+        cfg["bodies"]["vanilla"]["extra_meshes"] = ["back.mesh"]
+        core.bodies = lambda: cfg
+        said.clear()
+        try:
+            core.ensure_cages("vanilla", [src], t, "wk", said.append)
+        except RuntimeError:
+            pass
+        assert any("Reading the" in m for m in said), "a new extra mesh is not read"
+
+        # work folders
+        core.clean_old_work()
+        p = subprocess.Popen([sys.executable, "-c", ""] if not getattr(sys, "frozen", False) else ["cmd", "/c", "exit"])
+        p.wait()
+        pid = p.pid
+        del p
+        w = os.path.join(core.DATA, "work")
+        for n in ("job_p%d_x" % pid, "job_p%d_x" % os.getpid(), "job_old"):
+            os.makedirs(os.path.join(w, n))
+        core.clean_old_work()
+        assert sorted(os.listdir(w)) == sorted(["job_old", "job_p%d_x" % os.getpid()]), os.listdir(w)
+
+        os.environ["LOCALAPPDATA"] = t
+        assert core.mo2_instance() is None
+        for inst, g in (("Sky", "Skyrim"), ("CP", "Cyberpunk 2077")):
+            os.makedirs(os.path.join(t, "ModOrganizer", inst))
+            with open(os.path.join(t, "ModOrganizer", inst, "ModOrganizer.ini"), "w") as f:
+                f.write("[General]\ngameName=%s\n" % g)
+        assert core.mo2_instance() == "CP"
+    finally:
+        core.rdar.Rdar = rd
+        for n, v in keep.items():
+            setattr(core, n, v)
+        if local is not None:
+            os.environ["LOCALAPPDATA"] = local
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3977,6 +4063,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL the window on a low screen: %s" % (e,))
         fails.append("small screen")
+    try:
+        check_small_notes(core)
+        log("notes about body archives, tattoos, Mod Organizer 2; old work folders OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL notes and old work folders: %s" % (e,))
+        fails.append("notes")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")

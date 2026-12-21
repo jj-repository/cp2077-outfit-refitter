@@ -104,7 +104,7 @@ need a hand-made refit. Always look at the result in game.
 6. Click **Refit**.
    - The **first time** it downloads WolvenKit (about 45 MB) and reads the body shapes from your game.
      This takes a minute or two and only happens once.
-   - After that, each outfit takes from a few seconds to a minute.
+   - After that, each outfit usually takes from a few seconds to a few minutes. Big outfits with many pieces can take 10 minutes or more.
 7. Start the game and look at the outfit.
 
 The results are saved in `Documents\Outfit Refitter` (or the folder you picked). Click **Open output folder** to see them.

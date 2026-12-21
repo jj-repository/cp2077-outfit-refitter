@@ -615,8 +615,21 @@ def body_meshes(tag):
     return bodies()["meshes_male" if male_body(tag) else "meshes"]
 
 
-def find_body_archive(game, tag):
-    """The installed body mod's .archive that replaces the vanilla body meshes of its sex."""
+def mo2_instance():
+    """The name of a Mod Organizer 2 instance for Cyberpunk on this PC, or None. (A portable one is not found.)"""
+    top = os.path.join(glob.escape(os.environ.get("LOCALAPPDATA", "")), "ModOrganizer", "*", "ModOrganizer.ini")
+    for ini in sorted(glob.glob(top)):
+        try:
+            with open(ini, encoding="utf-8", errors="replace") as f:
+                if re.search(r"^gameName=.*cyberpunk", f.read(), re.I | re.M):
+                    return os.path.basename(os.path.dirname(ini))
+        except OSError:
+            pass
+    return None
+
+
+def find_body_archive(game, tag, log=lambda m: None):
+    """The installed body mod's .archive that replaces the vanilla body meshes of its sex. log hears about several."""
     cfg = bodies()
     want = rdar.fnv(body_meshes(tag)[0])
     md = mod_dir(game)
@@ -634,7 +647,14 @@ def find_body_archive(game, tag):
                 Exception
             ):  # a broken or cut-off archive (struct.error too) is just not the body
                 pass
-    return max(hits, key=os.path.getsize) if hits else None
+    pick = max(hits, key=os.path.getsize) if hits else None
+    if len(hits) > 1:
+        log(
+            "Your game has %d files with a %s body (%s). The shape is read from %s, the game shows the first one by "
+            "name. If the refit doesn't fit, take the one you don't use out of the game."
+            % (len(hits), body_name(tag), ", ".join(os.path.basename(h) for h in hits), os.path.basename(pick))
+        )
+    return pick
 
 
 def is_part(path, tag):
@@ -761,7 +781,7 @@ def ensure_nipples(d, game, wk, key=None):
     od = os.path.join(d, "nipples")
     if not m or glob.glob(os.path.join(od, "*.glb")):
         return
-    tmp = tempfile.mkdtemp(prefix="nip_", dir=_work_root())
+    tmp = _work_dir("nip")
     try:
         for s in vanilla_sources(game):
             run([wk, "unbundle", s, "-o", tmp, "-r", "^" + re.escape(m) + "$"], game)
@@ -773,7 +793,7 @@ def ensure_nipples(d, game, wk, key=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def ensure_decals(d, key, sources, game, wk):
+def ensure_decals(d, key, sources, game, wk, log):
     """V's tattoo and scar decal layers the game shows over body key (bodies.json 'decals', 'decals_male'), as glbs in
     the 'decals' folder of cage folder d: the body mod's own versions (read from sources[0], its archive or download),
     the base game's where it ships none (the game shows those on it). Each is its .morphtarget (what V's .ent shows)
@@ -786,7 +806,7 @@ def ensure_decals(d, key, sources, game, wk):
     if not names:
         return
     kinds = (".morphtarget", ".mesh")
-    tmp = tempfile.mkdtemp(prefix="ink_", dir=_work_root())
+    tmp = _work_dir("ink")
     try:
         ub = os.path.join(tmp, "x")
         rx = lambda ns: "^(" + "|".join(re.escape(n + k) for n in ns for k in kinds) + ")$"
@@ -802,7 +822,7 @@ def ensure_decals(d, key, sources, game, wk):
                 run([wk, "unbundle", s, "-o", ub, "-r", rx(rest)], game)
         shutil.rmtree(od, ignore_errors=True)
         os.makedirs(od)
-        got = []
+        got, bad = [], []
         for n in names:
             for k in kinds:
                 p = os.path.join(ub, n + k)
@@ -811,15 +831,28 @@ def ensure_decals(d, key, sources, game, wk):
                 try:
                     run([wk, "export", p, "-o", od, "-gp", game], game)
                     got.append("%s %s\n" % ("own" if n in own else "game", os.path.basename(n + k)))
+                    bad = [b for b in bad if b != n]
                     break
                 except RuntimeError:  # e.g. 'JOINTS_0 out of bounds' on a mod's morph target: its .mesh instead
+                    bad.append(n)
                     for g in glob.glob(os.path.join(od, glob.escape(os.path.basename(n + k)) + "*.glb")):
                         os.remove(g)
+        if bad:
+            log(NO_DECALS % body_name(key))
         open(od + ".txt", "w", encoding="utf-8").write("".join(got))
     except (RuntimeError, OSError, ToolError):
+        if stopped():
+            raise
+        log(NO_DECALS % body_name(key))
         shutil.rmtree(od, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+NO_DECALS = (
+    "V's tattoos and scars could not be read for the %s body. The refit goes on; where clothing sits very close, a "
+    "tattoo or scar may show through it."
+)
 
 
 def ensure_cages(key, sources, game, wk, log):
@@ -827,7 +860,8 @@ def ensure_cages(key, sources, game, wk, log):
     content folder, or the user's body mod: an installed .archive or a picked download). Re-extracted when the source
     file changes."""
     d = cage_dir(key)
-    stamp = _stamp(sources)
+    extra = bodies()["bodies"][key].get("extra_meshes", [])
+    stamp = _stamp(sources) + "".join("\n" + m for m in extra)  # an update of the tool may add meshes to read
     glbs = sorted(glob.glob(os.path.join(d, "*.glb")))
     shapes = bodies()["bodies"][key].get("shapes", {})
     try:
@@ -837,7 +871,7 @@ def ensure_cages(key, sources, game, wk, log):
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
         ):
             ensure_nipples(d, game, wk, key)
-            ensure_decals(d, key, sources, game, wk)
+            ensure_decals(d, key, sources, game, wk, log)
             return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except (OSError, ValueError):
         pass
@@ -849,10 +883,9 @@ def ensure_cages(key, sources, game, wk, log):
     import refit
 
     refit.forget_bodies()  # the same file names get the new shape: drop what was cached from the old one
-    tmp = tempfile.mkdtemp(prefix="cage_", dir=_work_root())
+    tmp = _work_dir("cage")
     try:
         meshes = body_meshes(key)
-        extra = bodies()["bodies"][key].get("extra_meshes", [])
         rx = (
             "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values()) + extra) + ")$"
         )
@@ -912,7 +945,7 @@ def ensure_cages(key, sources, game, wk, log):
                 os.makedirs(os.path.join(d, "extra"), exist_ok=True)
                 run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
         ensure_nipples(d, game, wk, key)
-        ensure_decals(d, key, sources, game, wk)
+        ensure_decals(d, key, sources, game, wk, log)
         return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except Exception:
         shutil.rmtree(d, ignore_errors=True)
@@ -1009,12 +1042,35 @@ def _work_root():
     return d
 
 
+def _work_dir(what):
+    """A new temporary folder that carries this program's process id, see clean_old_work()."""
+    return tempfile.mkdtemp(prefix="%s_p%d_" % (what, os.getpid()), dir=_work_root())
+
+
+def _running(pid):
+    """Is there a process with this id?"""
+    import ctypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() == 5  # there, but not ours to look at
+    try:
+        code = ctypes.c_ulong()
+        return bool(k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))) and code.value == 259
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
 def clean_old_work():
-    """Remove temporary folders left behind when the tool was closed during a refit (older than 12 hours,
-    so a second running copy of the tool keeps its own)."""
+    """Remove temporary folders left behind when the tool was closed during a refit: those of a copy of the tool that
+    is not running any more, and any older than 12 hours (a second running copy keeps its own)."""
     for p in glob.glob(os.path.join(_work_root(), "*_*")):
         try:
-            if time.time() - os.path.getmtime(p) > 12 * 3600:
+            m = re.match(r"[a-z]+_p(\d+)_", os.path.basename(p))
+            gone = m and not os.environ.get("BODYREFIT_KEEP_WORK") and not _running(int(m.group(1)))
+            if gone or time.time() - os.path.getmtime(p) > 12 * 3600:
                 shutil.rmtree(p, ignore_errors=True)
         except OSError:
             pass
@@ -2003,7 +2059,7 @@ def uninstall(entries, log, locked=False, game=None):
 # ---------------- the whole job ----------------
 
 
-def body_source(game, tag, body_files=None):
+def body_source(game, tag, body_files=None, log=lambda m: None):
     """Where a body's shape is read from: [the game's content folder] for vanilla, else [the body file the user picked
     (an .archive or a download), or the body mod's .archive installed in the game]. None = not found."""
     if bodies()["bodies"][tag].get("game"):
@@ -2011,7 +2067,7 @@ def body_source(game, tag, body_files=None):
     p = (body_files or {}).get(tag)
     if p and os.path.exists(p):
         return [p] + find_parts(game, tag)
-    p = find_body_archive(game, tag)
+    p = find_body_archive(game, tag, log)
     return [p] + find_parts(game, tag) if p else None
 
 
@@ -2036,7 +2092,7 @@ def setup(
         )
     ensure_oodle(game)
     wk = ensure_wolvenkit(log, progress, wk_existing)
-    found = {t: body_source(game, t, body_files) for t in (src, tgt)}
+    found = {t: body_source(game, t, body_files, log) for t in (src, tgt)}
     if not found[tgt]:
         raise ToolError(
             "%s is not installed in the game (archive\\pc\\mod). Install the body mod first (%s), "
@@ -2170,7 +2226,7 @@ def run_batch(
         used.add(name.lower())
         log("")
         log("=== %s ===" % os.path.basename(inp))
-        work = tempfile.mkdtemp(prefix="job_", dir=_work_root())
+        work = _work_dir("job")
         try:
             arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
             extra = [a for a, m in addon.items() if m == inp]

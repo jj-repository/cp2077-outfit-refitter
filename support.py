@@ -484,7 +484,7 @@ def pc_lines(game, out, L):
     L.append(
         "Mod Organizer 2: %s"
         % (
-            "installed (its mods are not in the game folder)"
+            "installed (its mods are not in the game folder), Cyberpunk instance: %s" % (core.mo2_instance() or "none found")
             if os.path.isdir(
                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "ModOrganizer")
             )
