@@ -316,14 +316,26 @@ def bind(X, spec, k=32):
     return out
 
 
+_KEPT = {}  # height's last answers, (spec, number of points) -> [points, h, q, n, rim]; emptied by every fit
+
+
 def height(X, spec):
     """refit.skin_height with the open rims of the body shape handled: -> (height, skin point, direction away from
-    the skin, on the rim). Past a rim (the neck opening) the distance has no sign: it counts as above the skin."""
-    h, q, n, fv, bu = R.skin_height(X, spec, faces=True)
-    rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
-    flip = rim & (h < 0)
-    h[flip], n[flip] = -h[flip], -n[flip]
-    return h, q, n, rim
+    the skin, on the rim). Past a rim (the neck opening) the distance has no sign: it counts as above the skin.
+    Points that did not move since the last call for this shape keep their answer (a fit asks for the same garment
+    against every shown shape dozens of times while it moves a few vertices)."""
+    k = _KEPT.get((spec, len(X)))
+    if k is None:
+        k = _KEPT[spec, len(X)] = [np.full((len(X), 3), np.nan), np.zeros(len(X)), np.zeros((len(X), 3)), np.zeros((len(X), 3)), np.zeros(len(X), bool)]
+    m = np.nonzero((k[0] != X).any(1))[0]
+    if len(m):
+        h, q, n, fv, bu = R.skin_height(X[m], spec, faces=True)
+        rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
+        flip = rim & (h < 0)
+        h[flip], n[flip] = -h[flip], -n[flip]
+        for a, v in zip(k, (X[m], h, q, n, rim)):
+            a[m] = v
+    return tuple(a.copy() for a in k[1:])
 
 
 def rotate(v, a, b):
@@ -776,7 +788,7 @@ _FS = np.array([(i, j, 4 - i - j) for i in range(5) for j in range(5 - i)], floa
 _FS = np.vstack([_FS[(_FS == 1).sum(1) == 0], [(1 / 3, 1 / 3, 1 / 3)]])
 
 
-def face_floors(Y, Fw, shown, want, cand, hs0):
+def face_floors(Y, Fw, shown, want, cand, hs0, kept):
     """Extra height per vertex of Y so that no triangle's interior dips into a shown body shape: a coarse triangle
     across a curved body (a thigh, the chest) has its corners over the skin and its middle inside. cand: candidate
     triangles (rows of Fw), hs0: their sample points' heights over the source skin as authored (_FS order). A sample
@@ -785,7 +797,9 @@ def face_floors(Y, Fw, shown, want, cand, hs0):
     lift of the corners that raises the point by it) -> per vertex the floor that asks (its lowest height over the
     shapes + the most any of its samples asks; 0 where none asks: added to its height, not to `want`).
     Per shape only triangles that can dip in are sampled: lowest corner under a quarter of the longest edge (a chord
-    of length L sags L^2 / 8R into a body of radius R: up to L / 4 for R >= L / 2) + FACE_MIN."""
+    of length L sags L^2 / 8R into a body of radius R: up to L / 4 for R >= L / 2) + FACE_MIN.
+    kept: a dict of the fit: per shape the triangles' corners and sample heights when last sampled (only triangles that
+    moved since are sampled again)."""
     up, hm = np.zeros(len(Y)), np.full(len(Y), np.inf)
     if not len(cand):
         return up
@@ -799,8 +813,15 @@ def face_floors(Y, Fw, shown, want, cand, hs0):
         c = np.nonzero(hv[T].min(1) < 0.25 * L + FACE_MIN)[0]
         if not len(c):
             continue
-        h, _, _, rim = height(np.einsum("sk,fkd->fsd", _FS, Y[T[c]]).reshape(-1, 3), s)
-        d = np.where((hs0[c] > 0) & ~rim.reshape(len(c), -1), fl[c] - h.reshape(len(c), -1), 0.0)
+        if s not in kept:
+            kept[s] = np.full((len(T), 3, 3), np.nan), np.zeros((len(T), len(_FS)))
+        at, hk = kept[s]
+        new = c[(at[c] != Y[T[c]]).any((1, 2))]
+        if len(new):
+            h, _, _, rim = height(np.einsum("sk,fkd->fsd", _FS, Y[T[new]]).reshape(-1, 3), s)
+            _KEPT.pop((s, len(h)), None)  # sample points: kept here, per triangle
+            at[new], hk[new] = Y[T[new]], np.where(rim, 1.0, h).reshape(len(new), -1)
+        d = np.where(hs0[c] > 0, fl[c] - hk[c], 0.0)
         need = (d[:, :, None] * share[None]).max(1)  # (triangles, 3)
         np.maximum.at(up, T[c].ravel(), need.ravel())
     return np.where(up > 5e-5, hm + up, 0.0)
@@ -1120,6 +1141,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
+    _KEPT.clear()
     cut = np.cumsum([len(P) for P in Ps])[:-1]
     X0 = np.vstack(Ps)
     F = None
@@ -1225,7 +1247,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # face-level clearance (face_floors): candidate triangles = all corners visible and over the source skin, close
     # enough to it for their interior to dip in (lowest corner under half the longest edge + 3 mm); their sample
     # points' authored heights over the source skin, once
-    fcand, fhs0 = np.zeros(0, np.int64), None
+    fcand, fhs0, fkept = np.zeros(0, np.int64), None, {}
     if len(E):
         Fw = inv[F]
         Lm = np.max([np.linalg.norm(X[Fw[:, k]] - X[Fw[:, (k + 1) % 3]], axis=1) for k in range(3)], axis=0)
@@ -1237,7 +1259,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
         h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
         for _ in range(3):  # triangle interiors too: their corners rise until no face dips into the body
-            up = face_floors(Y, inv[F], shown or [tgt], want, fcand, fhs0)
+            up = face_floors(Y, inv[F], shown or [tgt], want, fcand, fhs0, fkept)
             if not np.any(up > want):
                 break
             h |= clear(Y, A, shown or [tgt], np.maximum(want, up), vis, lab, rig)
