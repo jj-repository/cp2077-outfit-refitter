@@ -558,9 +558,9 @@ def check_rigid(refit):
 
 
 def check_hull(refit):
-    """Cyber shells (bodies.json 'shells', fit2.shell_height): a skin with two ribs 30 mm over it, 30 mm apart. A garment
-    point 2 mm over the skin between the ribs is above the body shape but under the ribs' hull; a body without
-    shells has no hull there."""
+    """Cyber shells (bodies.json 'shells', refit.make_hull): a skin with two ribs 30 mm over it, 30 mm apart, and a
+    flat vanilla shape shrink-wrapped onto it. A garment point 2 mm over the skin between the ribs is above the body
+    shape but under the ribs' hull; with no shells the hull is the skin."""
     import numpy as np
 
     def glb(path, parts):  # parts: [(positions, normals, triangles)] -> one glb, a LOD 1 submesh each
@@ -601,16 +601,18 @@ def check_hull(refit):
         o = len(ribs[0][0])
         ribs = (np.vstack([r[0] for r in ribs]), np.vstack([r[1] for r in ribs]), np.vstack([ribs[0][2], ribs[1][2] + o]))
         glb(os.path.join(d, "base.glb"), [grid(-0.08, 0.08, -0.08, 0.08, 0.0, 33), ribs])
+        glb(os.path.join(d, "van.glb"), [grid(-0.08, 0.08, -0.08, 0.08, 0.0, 33)])
         import fit2
 
         X = np.array([[0.0, 0.0, 0.002]])
-        for name, shells, want in (("plain", {}, 1.0), ("body", {"body": [1]}, -0.028)):
-            spec = os.path.join(d, name + ".glb")
-            shutil.copy(os.path.join(d, "base.glb"), spec)
-            fit2.shell_data(spec, shells, {})
-            h0, h1 = fit2.height(X, spec)[0][0], fit2.height(X, spec + "|shells")[0][0]
-            assert h0 > 0.001 and abs(h1 - want) < 0.001, "%s: %.1f mm over the body, %.1f mm over the hull" % (
-                name, h0 * 1e3, h1 * 1e3)
+        body = os.path.join(d, "base.glb")
+        for name, shells, want in (("plain", {}, 0.0), ("ribs", {"base": [1]}, 0.03)):
+            out = os.path.join(d, name)
+            refit.make_hull(body, os.path.join(d, "van.glb"), shells, {"base": "van"}, out)
+            H = refit.surface(os.path.join(out, "van.glb"))[0]
+            z = H[np.argmin(np.abs(H[:, :2]).sum(1)), 2]  # the hull between the ribs
+            assert fit2.height(X, body)[0][0] > 0.001 and abs(z - want) < 0.001, "%s: hull %.1f mm over the skin" % (
+                name, z * 1e3)
     finally:
         shutil.rmtree(d, ignore_errors=True)
 
