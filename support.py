@@ -659,7 +659,9 @@ def build(session, settings, game, out, outfits, refits):
         )
 
     def install_list():
-        lst = core.installed()
+        lst = core.installed(L.append)
+        if core.bad_list():
+            L.append("a damaged list was put aside: %s" % core.bad_list())
         if not lst:
             L.append("nothing")
         for e in lst:

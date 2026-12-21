@@ -626,6 +626,10 @@ class App:
             box["text"] = T("Outfits to refit (zip / 7z / rar / folder / .archive)")
         self.add(files, "added from the command line")
         self.show_body()
+        try:
+            core.installed(self.log)  # a damaged list is named right away
+        except OSError as e:
+            self.log(core.explain(e) or str(e))
         if not core.is_game_dir(self.game.get()):
             self.log(
                 T(
@@ -1007,9 +1011,19 @@ class App:
         os.startfile(self.out_dir())
 
     def uninstall(self):
-        items = core.installed()
+        items = core.installed(self.log)
         if not items:
-            self.msg("info", T("This tool has not put anything into your game."))
+            self.msg(
+                "info",
+                T(
+                    "The list of what this tool put into your game was damaged, so there is nothing to show here. It is "
+                    "kept as %s. Remove the refits by hand from <game>\\archive\\pc\\mod: they are named like "
+                    "AngelRefit_... or !!!AngelRefit_..."
+                )
+                % core.bad_list()
+                if core.bad_list()
+                else T("This tool has not put anything into your game."),
+            )
             return None
         w = tk.Toplevel(self.root)
         w.title(T("Installed by Outfit Refitter"))

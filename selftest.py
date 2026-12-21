@@ -323,7 +323,7 @@ def check_install_rules(core):
         assert "AngelRefit_N_1_0_1700000000.archive" not in [
             e["file"] for e in core.installed()
         ], msgs
-        assert core.outfit_name("N-123-1-1-1800000000.zip") == "N"
+        assert core.outfit_name("N-123-1-1-1800000000.zip") == "N_123"
         # a dropped mod layout folder is named by the outfit, not "archive" (two outfits replaced each other)
         assert core.outfit_name(os.path.join("Dress A", "archive")) == "Dress_A"
         assert (
@@ -397,6 +397,43 @@ def check_install_rules(core):
         assert "Windows did not let" in core.explain(PermissionError(13, "x", "f"))
         assert "disk is full" in core.explain(OSError(28, "x", "f"))
         assert core.explain(ValueError()) is None
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_damaged_list(core):
+    """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
+    that can't be opened stops the install instead of being written over."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_bad_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        game = os.path.join(t, "game")
+        os.makedirs(core.mod_dir(game))
+        src = os.path.join(t, "AngelRefit_New.archive")
+        open(src, "w").write("x")
+        whole = json.dumps([{"file": "a", "folder": game}, {"file": "b", "folder": game}])
+        for text in (whole[:-20], "", "{}", "[1]"):
+            shutil.rmtree(core.mod_dir(game))
+            os.makedirs(core.mod_dir(game))
+            shutil.rmtree(core.DATA, ignore_errors=True)
+            os.makedirs(core.DATA)
+            p = os.path.join(core.DATA, "installed.json")
+            open(p, "w").write(text)
+            msgs = []
+            core.install([src], game, msgs.append, "New")
+            bad = [f for f in os.listdir(core.DATA) if f.endswith(".bad")]
+            assert len(bad) == 1 and open(os.path.join(core.DATA, bad[0])).read() == text, (text, bad)
+            assert any("damaged" in m and bad[0] in m for m in msgs), msgs
+            assert len(core.installed()) == 1
+        os.remove(p)
+        os.mkdir(p)  # can't be opened
+        try:
+            core.installed()
+            assert False, "a list that can't be read counted as empty"
+        except OSError:
+            pass
     finally:
         core.DATA = data
         shutil.rmtree(t, ignore_errors=True)
@@ -3366,6 +3403,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL install / uninstall rules: %s" % (e,))
         fails.append("install rules")
+    try:
+        check_damaged_list(core)
+        log("damaged uninstall list is kept and named OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL damaged uninstall list is kept and named: %s" % (e,))
+        fails.append("damaged list")
     try:
         check_tar(core)
         log(".7z without 7-Zip (Windows tar), game folder one level off OK")

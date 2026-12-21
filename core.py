@@ -1242,11 +1242,35 @@ def _installed_path():
     return os.path.join(DATA, "installed.json")
 
 
-def installed():
+BAD_LIST = (
+    "The list of what this tool installed into your game was damaged and could not be read. It is kept as %s. Files "
+    "installed before today are still in the game but not in the list any more: remove them by hand from "
+    "<game>\\archive\\pc\\mod (refits are named like AngelRefit_... or !!!AngelRefit_...)."
+)
+
+
+def bad_list():
+    """Path of the damaged uninstall list that was put aside, None if there is none."""
+    return next(iter(sorted(glob.glob(glob.escape(_installed_path()[:-5]) + "*.bad"), reverse=True)), None)
+
+
+def installed(log=lambda m: None):
+    """The uninstall list. A damaged one is put aside (.bad) and named in the log, never quietly replaced; one that
+    can't be opened right now raises, so nothing overwrites it."""
+    p = _installed_path()
     try:
-        return json.load(open(_installed_path(), encoding="utf-8"))
-    except (OSError, ValueError):
+        with open(p, encoding="utf-8") as f:
+            lst = json.load(f)
+        if isinstance(lst, list) and all(isinstance(e, dict) and "file" in e and "folder" in e for e in lst):
+            return lst
+    except FileNotFoundError:
         return []
+    except ValueError:  # cut short, or not text
+        pass
+    bad = p[:-5] + time.strftime("_%Y-%m-%d_%H%M%S") + ".bad"
+    os.replace(p, bad)
+    log(BAD_LIST % bad)
+    return []
 
 
 def _save_installed(lst):
@@ -1254,6 +1278,8 @@ def _save_installed(lst):
     tmp = _installed_path() + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(lst, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())  # on the disk before the old list goes: a power cut leaves one of the two whole
     os.replace(tmp, _installed_path())
 
 
@@ -1330,7 +1356,7 @@ def refit_files(archive):
 
 def install(files, game, log, outfit=""):
     r"""Copy refits into archive\pc\mod and add them to the uninstall list."""
-    lst = installed()
+    lst = installed(log)
     mine = {_key(e) for e in lst}
     now = {
         os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
@@ -1391,7 +1417,7 @@ def install(files, game, log, outfit=""):
                 "Taking out the older refit of this outfit, it would win over the new one:"
             )
             uninstall(old, log, locked=True)
-            lst = installed()
+            lst = installed(log)
 
 
 def archives_in_game(game):
@@ -1468,7 +1494,7 @@ def install_original(plan, game, log, outfit=""):
     """Copy the original outfit into the game and add it to the uninstall list. Skips archives that are already
     somewhere in the mod folder and never overwrites a different file. -> number of files copied."""
     have = archives_in_game(game)
-    lst = installed()
+    lst = installed(log)
     n = 0
     for src, rel in plan:
         dst = os.path.normpath(os.path.join(game, rel))
@@ -1503,11 +1529,11 @@ def uninstall(entries, log, locked=False, game=None):
                 k[:-8] + ".xl" if k.endswith(".archive") else k[:-3] + ".archive"
             )
             pair = {swap(_key(e)) for e in entries if e.get("kind") == "refit"}
-            more = [e for e in installed() if _key(e) in pair and e not in entries]
+            more = [e for e in installed(log) if _key(e) in pair and e not in entries]
             return uninstall(entries + more, log, True, game)
     gone = {_key(e) for e in entries}
     keep = []
-    for e in installed():
+    for e in installed(log):
         if _key(e) not in gone:
             keep.append(e)
             continue
@@ -1640,6 +1666,8 @@ def run_batch(
     cancel = cancel or threading.Event()
     _JOB.cancel = cancel
     clean_old_work()
+    if do_install:
+        installed(log)  # a damaged list is named before anything is refit
     wk, cages = setup(game, src, tag, log, progress, body_files, wk_existing)
     log("Refitting from %s to %s." % (body_name(src), body_name(tag)))
     if not bodies()["bodies"][tag].get("game"):
