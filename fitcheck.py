@@ -674,4 +674,10 @@ def run(src, tgt, female=True):
             "suit 2.5 mm over the skin: %d of %d vertices over the target's tattoo layer closer than over the base "
             "game's (- 0.2 mm), lowest %.2f mm over it" % (low.sum(), on.sum(), hi[on].min() * mm if on.any() else 0.0),
         )
+        # ... and however often one fit lifts (clear, unfold, follow, attach), no vertex rises more than INK_MOVE in all
+        Y, rise = Qi.copy(), np.zeros_like(Qi)
+        for _ in range(2):
+            fit2.ink_lift(Y, None, ink, fit2.base(tgt), np.full(len(Y), 0.02), np.ones(len(Y), bool), True, rise=rise)
+        up = np.linalg.norm(Y - Qi, axis=1).max()
+        add("lifts over the tattoo layer add up to at most INK_MOVE", 0.5 * fit2.INK_MOVE < up <= fit2.INK_MOVE + 1e-6, "%.2f mm in two lifts" % (up * mm))
     return out
