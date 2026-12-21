@@ -407,8 +407,9 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   Siren, Ishtar). Every visible vertex keeps its original gap over the base game's layer over the target's: up to
   `fit2.INK_GAP` (2 mm), at least `INK_MIN` (0.6 mm; below it on a gentle slope so stacked parts keep their order). The
   lift goes along the skin's normal and every vertex over the same skin spot rises as much (`INK_STACK`). Left out:
-  the layer across a valley (crotch, butt cleft), the chest zone (the layer follows the creator's breast size
-  there), layer parts more than `INK_FAR` (6 mm) off the skin (Ishtar's back: up to 19 mm), lifts of more than
+  the layer across a valley (crotch, butt cleft), layer parts more than `INK_FAR` (6 mm) off the skin (Ishtar ships
+  the vanilla body's layer shape: 10-54 mm inside its torso, 20-56 mm out at the upper back and below the
+  collarbones), lifts of more than
   `INK_MOVE` (4 mm, also the most any vertex rises in all), lifts that would turn a triangle over (`fit2.no_turn`,
   against its current or its original facing; damped by the same share for the whole stack: EBB's Kriostech crotch
   went to 5.5x stretch), and meshes with V's skin material (`refit.skin_mesh`: the fishnet stockings' thighs, which the tattoos

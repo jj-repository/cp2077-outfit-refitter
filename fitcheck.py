@@ -665,7 +665,7 @@ def run(src, tgt, female=True):
         S, Fs = Pb[ids] + Nb[ids] * 0.0025, inv.reshape(-1, 3)
         (Qi,), _ = fit2.fit([S], [Fs], src, tgt, ink=ink)
         hi, qi = fit2.height(Qi, ink)[:2]
-        on = (fit2.height(qi, fit2.base(tgt))[0] <= fit2.INK_FAR) & (fit2.chest_zone(qi, tgt) == 0) & (np.abs(hi) < 0.02)
+        on = (fit2.height(qi, fit2.base(tgt))[0] <= fit2.INK_FAR) & (np.abs(hi) < 0.02)
         h0i = fit2.height(S, fit2.base(src))[0] - fit2.TATTOO
         low = on & (hi < np.minimum(h0i, fit2.INK_GAP) - 0.0002)
         add(
