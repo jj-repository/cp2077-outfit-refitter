@@ -1026,6 +1026,10 @@ def refit_glb(
     anchor: (points, moves) of a hard part of the same outfit the mesh touches (fit2.attach).
     -> (vertices, pushed out of the skin, lifted over inner layers, [(LOD, new positions)], vertices that got the
     body's weights, primitives whose garment support was refit)."""
+    # a body that bends elsewhere than the game's (bodies.json 'weights_differ') needs its own weights on the clothes: a
+    # suit 1 mm over Ishtar's butt went 1-3 mm under it with every 10 degrees the spine turns, and that body doesn't
+    # shrink under clothes (no GarmentSupport key), so the skin showed (in game 2026-12, option off)
+    weights = weights or bool(body_opt(tgt, "weights_differ"))
     d, j, b = load(gar)
     prims = [(lod_of(m.get("name")), pr) for m in j["meshes"] for pr in m["primitives"]]
     gsk = {  # primitive id -> index of its GarmentSupport morph target
