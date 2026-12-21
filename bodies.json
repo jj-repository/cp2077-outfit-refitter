@@ -3,7 +3,7 @@
   "_help_body_words": "body_words = name endings (regular expressions) that mean a mesh is made for another body or chest size than the ones above: other body mods' ArchiveXL {body} names and chest sizes. With every body's key and 'xl' name they make refit.BODY_SUFFIX: such a mesh is never refit as clothing.",
   "_help_parts": "parts = file-name patterns of another mod's .archive that adds this body's arms (Solo: the separate Solo Arms mod). Read from the same download / folder as the body archive, or from the installed mods; body meshes neither has come from the game.",
   "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
-  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log).",
+  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities).",
   "_help_extra": "extra_meshes = more meshes of the body mod that are part of the skin the game shows (Songbird: its upper back is in the seamfix mesh); read into the body shape with the full body.",
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
   "meshes": [
@@ -19,6 +19,23 @@
   "nipples_male": "base\\characters\\common\\player_base_bodies\\player_man_average\\genitals\\i0_000_pma_base__nipple.mesh",
   "_help_sex": "sex: \"m\" = a male V body: its shape is read from 'meshes_male' / 'nipples_male' instead of 'meshes' / 'nipples'; source and target must be the same V.",
   "nipples": "base\\characters\\common\\player_base_bodies\\player_female_average\\genitals\\i0_000_pwa_base__nipple.mesh",
+  "_help_decals": "decals / decals_male = V's tattoo and scar layers (character creator): thin shells over the skin, drawn as decals, so the ink draws through a garment that comes closer to them than it was to the base game's (1.0 mm over the vanilla skin). Each is read as its .morphtarget (what V's .ent shows; the chest part follows the creator's breast size), else its .mesh (WolvenKit can't export some mods' morph targets), from the body mod (its own versions; else the game's, which the game shows on it) into the shape folder's 'decals' (core.ensure_decals, fit2.fit ink): a garment keeps its gap over them (fit2.INK_MIN .. INK_GAP, fit2.ink_lift). The layer across a valley is left out; unless the body has the switch 'decals', also layer parts more than INK_FAR off the skin and the chest.",
+  "decals": [
+    "base\\characters\\common\\player_base_bodies\\player_female_average\\tattoos\\tx_000_pwa_base__full_tattoo_01",
+    "base\\characters\\common\\player_base_bodies\\player_female_average\\tattoos\\tx_000_pwa_base__full_tattoo_02",
+    "base\\characters\\common\\player_base_bodies\\player_female_average\\tattoos\\tx_000_pwa_base__full_tattoo_03",
+    "base\\characters\\common\\player_base_bodies\\player_female_average\\tattoos\\tx_000_pwa_base__full_tattoo_04",
+    "base\\characters\\common\\player_base_bodies\\player_female_average\\tattoos\\tx_000_pwa_base__full_tattoo_05",
+    "base\\characters\\common\\player_base_bodies\\player_female_average\\scars\\t0_000_pwa_base__scars"
+  ],
+  "decals_male": [
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\tattoos\\tx_000_pma_base__full_tattoo_01",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\tattoos\\tx_000_pma_base__full_tattoo_02",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\tattoos\\tx_000_pma_base__full_tattoo_03",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\tattoos\\tx_000_pma_base__full_tattoo_04",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\tattoos\\tx_000_pma_base__full_tattoo_05",
+    "base\\characters\\common\\player_base_bodies\\player_man_average\\scars\\t0_000_pma_base__scars"
+  ],
   "bodies": {
     "vanilla": {
       "name": "Vanilla (normal body)",
@@ -168,6 +185,7 @@
       "archives": ["*Songbird_2.0*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/12898",
       "hints": ["songbird", "song2"],
+      "decals": true,
       "match": "nearest",
       "weights_differ": true,
       "extra_meshes": ["base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full_seamfix.mesh"],
@@ -179,6 +197,7 @@
       "archives": ["*Lush_Body*.archive", "*Lion_LUSH*.archive", "*SoLush*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/4901",
       "hints": ["lush", "solush"],
+      "decals": true,
       "match": "nearest",
       "weights_differ": true,
       "known_limits": ["height kept, stacked layers in order", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "fit report"]
@@ -189,6 +208,7 @@
       "archives": ["*Solo_Ultimate*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/6944",
       "hints": ["solo ultimate", "solo_ultimate"],
+      "decals": true,
       "weld_seams": true,
       "known_limits": ["correspondence keeps the bone weights (chest)", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers"]
     },

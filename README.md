@@ -268,7 +268,11 @@ the WolvenKit team or Nexus Mods.
      LegsMiddle). Item → meshes: `entityName` → the ArchiveXL factory `.csv` → `.ent` → every `.ent` / `.app` it
      refers to → meshes (`{gender}` = `w`, `{body}` = the source body). Layer order = Equipment-EX's
      `garmentOffset`. Torso slots are layered among themselves, legs among themselves (a top can be tucked in or
-     worn over the trousers, so torso vs legs is left alone), Body slots with both. Garments are refit inner first;
+     worn over the trousers, so inner / middle tops vs legs are left alone), Body slots with both, and outer torso
+     garments (TorsoOuter / TorsoAux: coats, jackets) over every legs garment (2.1.1: the Pt28 skirt came through the
+     coat's back on EBB + RB, the skirt following the bigger butt further out than the coat's loose hem). Items that
+     share one `.app` get only the meshes of the appearance their `.ent` names (2.1.1: before, the shared `.app` gave
+     every item every mesh, so no mesh had a slot and nothing was layered). Garments are refit inner first;
      each outer vertex is lifted along the target body's normal to 1 mm above the highest inner-layer vertex over
      the same skin spot (at least 3 inner vertices whose foot point on the skin is within 6 mm; up to 4 passes; same
      LOD). Meshes without a known slot, or claimed by items with different slots (one `.app` shared by several
@@ -374,7 +378,11 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   result + the author's squash turned as the skin under it turned, scaled with the garment's own stretch, shortened
   where it would fold more than the author's or go below the body as it shows crushed. Triangles turned between rest
   and squashed shape: Shoulder twist top 167 (original 352, 1.9 engine 783), Polly Dress 691 (1,567 / 1,913).
-- **Layers**: an outer layer's lift over the inner layers is spread over its mesh (`refit.layer_push_mesh`).
+- **Layers**: an outer layer's lift over the inner layers is spread over its mesh (`refit.layer_push_mesh`). Its own
+  stacked parts over one skin spot (shell, lining, hood) can rise by the same amount (`refit.stack_lift`, 2.1.1):
+  that push is kept only when it turns fewer triangles + flips fewer stacked layers than the plain one (Pt28
+  coat on EBB + RB: 110 -> 18 flips; the Pt5 jacket on Angel keeps the plain push, stack lift would turn 1152
+  triangles instead of 223).
 - **The body as the game shows it**: heights are measured over the source body as authored, visibility over the body
   as shown (crushed by its GarmentSupport key where the garment's cap paint is black). A vertex the game showed
   never gets a negative height on the target (floor 0.5-1 mm, `fit2.floors`); hidden parts stay hidden. The
@@ -389,6 +397,25 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
 - **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
   which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
   `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.
+- **Decals** (`core.ensure_decals`, `refit.decal_layer`, `fit2.ink_lift`, bodies.json `decals` / `decals_male`,
+  per-body switch `decals`): V's five body tattoos and her scars (character creator) are thin shells over the skin,
+  drawn as decals: the ink draws through a garment that comes closer to them than it was to the base game's (1.0 mm
+  over the vanilla skin). Each is read once into the shape folder (`decals\`, `decals.txt` says own / game): the body
+  mod's own (Hyst EBB: 0.5-3.5 mm over its legs, Angel up to 5 mm, Siren up to 3.7 mm at the lower belly), else the
+  game's, which the game then shows on it (over Solo Ultimate up to 13 mm out, sunk into Elegy); as its
+  `.morphtarget` (what V's .ent shows), else its `.mesh` (WolvenKit can't export the morph targets of Angel, EVE,
+  Siren, Ishtar). Every visible vertex keeps its original gap over the base game's layer over the target's: up to
+  `fit2.INK_GAP` (2 mm), at least `INK_MIN` (0.6 mm; below it on a gentle slope so stacked parts keep their order). The
+  lift goes along the skin's normal and every vertex over the same skin spot rises as much (`INK_STACK`). Left out:
+  the layer across a valley (crotch, butt cleft), the chest zone (the layer follows the creator's breast size
+  there), layer parts more than `INK_FAR` (6 mm) off the skin (Ishtar's back: up to 19 mm), lifts of more than
+  `INK_MOVE` (4 mm, also the most any vertex rises in all), lifts that would turn a triangle over (`fit2.no_turn`,
+  against its current or its original facing; damped by the same share for the whole stack: EBB's Kriostech crotch
+  went to 5.5x stretch), and meshes with V's skin material (`refit.skin_mesh`: the fishnet stockings' thighs, which the tattoos
+  go over). With the switch `decals` (Lush, Solo Ultimate, Songbird 2.0: their layers stand far out of the body and
+  poke through clothes) only the valley rule applies. In game (2026-12-07) the Kriostech bodysuit showed the leg
+  tattoos through it on EBB / Solo, the belly tattoo on Siren, and the fishnet stocking band showed them in jagged
+  streaks on Angel / EVE.
 - **Adjust room at the chest** (option, off by default; `fit2.chest_room`, `--chest-room`): -2.0 .. +6.0 mm in 0.5 mm
   steps. Every vertex over the chest zone (within 9 cm of a breast tip, fading out to 14 cm) moves that much further
   from (or closer to) the skin, all layers and the squashed shape alike; outside the zone nothing moves. Tighter stops

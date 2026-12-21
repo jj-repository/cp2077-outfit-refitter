@@ -410,7 +410,11 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
     """layer_push() for the primitives of one LOD of one mesh (Qs: [positions], changed in place; Fs: [triangles]),
     with the lifts spread over the mesh: a vertex that must rise over the inner layer takes its neighbours along
     (LAYER_SPREAD: 90 % per ring, 16 rings; coincident vertices welded), so the outer layer is not dented vertex by vertex and
-    fewer triangles turn over. Every vertex still ends at least `gap` over the inner layer. -> vertices lifted."""
+    fewer triangles turn over. Every vertex still ends at least `gap` over the inner layer.
+    With STACK_LIFT the push is also made with the garment's stacked parts rising together (stack_lift) and that one
+    is kept when it turns fewer triangles + flips fewer stacked layers together (lift_damage) than the plain push:
+    Pt28 coat over its skirt and top on EBB + RB 110 -> 18 flips; Pt5 jacket on Angel keeps the plain push (stack
+    lift: 223 -> 1152 turned triangles). -> vertices lifted."""
     import fit2
 
     if inner is None or not len(inner):
@@ -423,36 +427,82 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
     cut = np.cumsum([len(Q) for Q in Qs])[:-1]
     X0 = np.vstack(Qs)
     F = np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
-    X, inv, E = fit2.weld(X0, F)
-    A = fit2.laplacian(len(X), E)[1] if len(E) else None
+    Xw, inv, E = fit2.weld(X0, F)
+    A = fit2.laplacian(len(Xw), E)[1] if len(E) else None
     deg = (
         np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
     )
-    lifted = np.zeros(len(X), bool)
-    for _ in range(
-        4
-    ):  # a lifted vertex can land over another skin spot: again until nothing moves
-        ho, fo, n = skin_height(X, tgt)
-        need = np.zeros(len(X))
-        for i, L in enumerate(ftree.query_ball_point(fo, reach)):
-            if len(L) >= 3 and abs(ho[i]) < 0.06:
-                need[i] = hi[L].max() + gap - ho[i]
-        m = need > 1e-6
-        if not m.any():
-            break
-        req = np.zeros_like(X)
-        req[m] = n[m] * need[m][:, None]
-        O = req.copy()
-        if A is not None:
-            for _ in range(LAYER_SPREAD[0]):
-                S = LAYER_SPREAD[1] * (A @ O) / deg
-                own = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
-                O = np.where(own[:, None], req, S)
-        X += O
-        lifted |= m
-    for Q, part in zip(Qs, np.split(X[inv], cut)):
+
+    def push(stack):
+        X = Xw.copy()
+        lifted = np.zeros(len(X), bool)
+        for _ in range(
+            4
+        ):  # a lifted vertex can land over another skin spot: again until nothing moves
+            ho, fo, n = skin_height(X, tgt)
+            need = np.zeros(len(X))
+            for i, L in enumerate(ftree.query_ball_point(fo, reach)):
+                if len(L) >= 3 and abs(ho[i]) < 0.06:
+                    need[i] = hi[L].max() + gap - ho[i]
+            if stack and (need > 1e-6).any():
+                need = stack_lift(need, fo, ho, reach)
+            m = need > 1e-6
+            if not m.any():
+                break
+            req = np.zeros_like(X)
+            req[m] = n[m] * need[m][:, None]
+            O = req.copy()
+            if A is not None:
+                for _ in range(LAYER_SPREAD[0]):
+                    S = LAYER_SPREAD[1] * (A @ O) / deg
+                    own = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
+                    O = np.where(own[:, None], req, S)
+            X += O
+            lifted |= m
+        return X[inv], int(lifted[inv].sum())
+
+    X, nl = push(False)
+    if STACK_LIFT and nl:
+        Xs, ns = push(True)
+        d0, d1 = lift_damage(X0, X, F, tgt), lift_damage(X0, Xs, F, tgt)
+        if sum(d1) < sum(d0):
+            X, nl = Xs, ns
+    for Q, part in zip(Qs, np.split(X, cut)):
         Q[:] = part
-    return int(lifted[inv].sum())
+    return nl
+
+
+def lift_damage(X0, X1, F, tgt):
+    """(triangles turned, stacked vertex pairs whose height order over the skin turned (as fit2.report's layer flips))
+    by moving a garment from X0 to X1."""
+    n0 = np.cross(X0[F[:, 1]] - X0[F[:, 0]], X0[F[:, 2]] - X0[F[:, 0]])
+    n1 = np.cross(X1[F[:, 1]] - X1[F[:, 0]], X1[F[:, 2]] - X1[F[:, 0]])
+    h0, h1 = skin_height(X0, tgt)[0], skin_height(X1, tgt)[0]
+    cl = np.nonzero(np.abs(h0) < 0.02)[0]
+    order = 0
+    if len(cl) > 9:
+        d, nb = cKDTree(X0[cl]).query(X0[cl], k=9, distance_upper_bound=0.002)
+        i, j = np.repeat(np.arange(len(cl)), 8), nb[:, 1:].ravel()
+        k = (d[:, 1:].ravel() < np.inf) & (i < j)
+        a, b = cl[i[k]], cl[j[k]]
+        d0, d1 = h0[a] - h0[b], h1[a] - h1[b]
+        order = int(((np.abs(d0) > 0.0003) & (d0 * d1 < 0)).sum())
+    return int(((n0 * n1).sum(1) < 0).sum()), order
+
+
+def stack_lift(need, foot, h, reach):
+    """The lift each vertex needs over the inner layers, raised to the largest one among the vertices of the same
+    garment over the same skin spot (feet within `reach`, all within 6 cm of the skin): the garment's own stacked
+    parts (shell, lining, collar, pockets) rise together and keep their order. -> new need."""
+    out = need.copy()
+    near = np.nonzero(np.abs(h) < 0.06)[0]
+    k = np.nonzero((need > 1e-6) & (np.abs(h) < 0.06))[0]
+    if not len(k):
+        return out
+    for i, L in zip(k, cKDTree(foot[near]).query_ball_point(foot[k], reach)):
+        idx = near[L]
+        out[idx] = np.maximum(out[idx], need[i])
+    return out
 
 
 def closest_on_triangles(X, A, B, C):
@@ -762,6 +812,7 @@ LAYER_SPREAD = (
     16,
     0.9,
 )  # rings of neighbours / share passed on per ring (Pt5 jacket: 561 -> 493 turned triangles)
+STACK_LIFT = True  # an outer garment's stacked parts over one skin spot rise together (stack_lift)
 LAYER_MESH = True  # spread the lift over inner layers over the mesh (layer_push_mesh); False: vertex by vertex
 
 
@@ -813,7 +864,7 @@ def crush_zone(spec):
 
 
 def refit_lods(
-    parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None, anchor=None, judge=None
+    parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None, anchor=None, judge=None, ink=True
 ):
     """Fit 2.0 for the parts of one mesh: parts = [dict(lod, P, F (triangles or None), cap (red channel of the
     garment-support cap paint per vertex, or None), sig (skin weight rows or None))]. Parts of one LOD are solved
@@ -822,6 +873,7 @@ def refit_lods(
     in the same fit (fit2.squashed). Whether the mesh slides along the skin is decided once, for its first LOD.
     notes: a list that gets 'shifted' (a small chest piece was moved), 'slide: too big' (sliding skipped).
     anchor: (points, moves) of a hard part of the outfit this mesh must stay on (fit2.attach).
+    ink: keep the garment over the target's tattoo / scar decal layer (decal_layer); False for a skin mesh.
     -> ([new positions], lifted out of the skin, lifted over the inner layers, [rotation per vertex], rigid parts,
     [original height over the source skin per vertex], [squashed positions or None per part])."""
     import fit2
@@ -859,6 +911,7 @@ def refit_lods(
             slide_ok,
             anchor,
             judge,
+            decal_layer(tgt) if ink else None,
         )
         if notes is not None and info.get("attached") and lod == min(p["lod"] for p in parts):
             notes.append(("attached", info["attached"]))
@@ -955,6 +1008,7 @@ def refit_glb(
     stats=None,
     extra=0.0,
     shift=0.0,
+    ink=True,
     anchor=None,
     judge=None,
 ):
@@ -966,6 +1020,7 @@ def refit_glb(
     refit too: its delta is made again from the refit squashed shape, fit to the target body as it shows crushed.
     shown: target body shapes the rest shape must clear (default: tgt and `also`).
     extra: 'Adjust room at the chest' in m (fit2.chest_room; the squashed shape gets the same lift), fit 2.0 only.
+    ink: clear the target's tattoo / scar decal layer (refit_lods).
     stats: a dict that gets the fit report (fit2.report) of the highest LOD, 'hard' (share of its vertices in parts
     that move as one stiff piece) and 'attached' (vertices held to a hard part, see anchor).
     anchor: (points, moves) of a hard part of the same outfit the mesh touches (fit2.attach).
@@ -1028,7 +1083,7 @@ def refit_glb(
             full[i]["delta"] = read(d, j, b, ti)
         notes = []
         Qs, inside, lifted, rots, rigid, h0s, sqs = refit_lods(
-            full, src, tgt, inner, shown, extra, shift, notes, anchor, judge
+            full, src, tgt, inner, shown, extra, shift, notes, anchor, judge, ink
         )
         if stats is not None:
             stats["attached"] = sum(n for x, n in (y for y in notes if isinstance(y, tuple)) if x == "attached")
@@ -2025,7 +2080,11 @@ def recover_names(src, arcs):
 
 # ArchiveXL / Equipment-EX outfit slots that are clothing layers: (group, garmentOffset = the game's layer order,
 # from Equipment-EX's slot list). Torso garments are layered among themselves, legs among themselves (a top can be
-# tucked in or worn over the trousers, so torso vs legs is left alone), full-body garments with both.
+# tucked in or worn over the trousers, so inner / middle tops vs legs are left alone), full-body garments with both.
+# Outer torso garments (coats, jackets) are worn over every legs garment: a skirt left out of the coat's layering
+# pokes through the coat's back where a bigger butt moves the skirt out further than the coat's loose hem
+# (pt28 coat over its skirt, vanilla -> EBB + RB, in game in crouch).
+OVER_LEGS = ("TorsoOuter", "TorsoAux")
 LAYER_SLOTS = {
     "TorsoUnder": ("torso", 120000),
     "TorsoInner": ("torso", 150000),
@@ -2108,8 +2167,8 @@ def garment_slots(src, js, items, sx, wk, game, g="w"):
     r"""{mesh path (as in src, source body's member for {body} meshes): outfit slot} for the meshes of the outfit's
     clothing records `items`: record entityName -> the ArchiveXL factory .csv's .ent -> every .ent / .app it refers to
     (serialized JSON in js, mirroring src) -> meshes. A mesh claimed by records with different slots gets none.
-    ponytail: one .app shared by several items gives all of them all its meshes (-> no slot, no layer push); add
-    appearance-name matching if such outfits need it."""
+    From an .ent to an .app only the appearances the .ent names are followed (one .app shared by an outfit's coat,
+    skirt and top: each item gets its own meshes); an .app without such an appearance gives all it refers to."""
     if not items:
         return {}
     names = {}
@@ -2132,36 +2191,68 @@ def garment_slots(src, js, items, sx, wk, game, g="w"):
         for r in rows:
             if len(r) >= 2 and str(r[1]).lower().endswith(".ent"):
                 names[str(r[0]).lower()] = norm_path(str(r[1]))
-    refs = {}
+    refs, uses, looks = {}, {}, {}
     for f in glob.glob(os.path.join(js, "**", "*.json"), recursive=True):
         rel = os.path.relpath(f, js)
         if not rel.lower().startswith("_csv"):
             text = open(f, encoding="utf-8", errors="ignore").read()
-            refs[rel[:-5].lower()] = {norm_path(m) for m in DEPOT_REF.findall(text)}
+            key = rel[:-5].lower()
+            refs[key] = {norm_path(m) for m in DEPOT_REF.findall(text)}
+            uses[key], looks[key] = app_names(text)
     claims = {}
     for rx, slot in items:
         for name, root in names.items():
             if not rx.fullmatch(name):
                 continue
-            seen, todo = set(), [root]
+            seen, todo = set(), [(root, None)]
             while todo:
-                n = todo.pop()
-                if n in seen:
+                n, want = todo.pop()
+                if (n, want) in seen:
                     continue
-                seen.add(n)
-                for r in refs.get(n, ()):
+                seen.add((n, want))
+                got = [looks.get(n, {}).get(a) for a in want or ()]
+                got = [x for x in got if x is not None]
+                for r in set().union(*got) if got else refs.get(n, ()):
                     if r.endswith(".mesh"):
                         m = r.replace("{gender}", g).replace("{body}", sx)
                         claims.setdefault(m, set()).add(slot)
                     else:
-                        todo.append(r)
+                        todo.append((r, uses.get(n, {}).get(r)))
     return {m: s.pop() for m, s in claims.items() if len(s) == 1}
 
 
+def app_names(text):
+    """From one serialized .ent / .app JSON: ({.app path: frozenset of the appearance names the .ent takes from it},
+    {appearance name in this .app: {paths it refers to}})."""
+    try:
+        root = json.loads(text)["Data"]["RootChunk"]
+    except (ValueError, KeyError, TypeError):
+        return {}, {}
+    uses, looks = {}, {}
+    for a in root.get("appearances") or []:
+        if not isinstance(a, dict):
+            continue
+        d = a.get("Data") if isinstance(a.get("Data"), dict) else a
+        name = str((d.get("name") or {}).get("$value", ""))
+        res = ((d.get("appearanceResource") or {}).get("DepotPath") or {}).get("$value")
+        # .ent: this appearance is appearanceName (else its own name) of .app res
+        if res:
+            an = str((d.get("appearanceName") or {}).get("$value", ""))
+            uses.setdefault(norm_path(res), set()).add(
+                name if an in ("", "None") else an
+            )
+        elif name:  # .app: what this appearance refers to
+            looks[name] = {norm_path(m) for m in DEPOT_REF.findall(json.dumps(d))}
+    return {k: frozenset(v) for k, v in uses.items()}, looks
+
+
 def under(a, b):
-    """True when a garment in slot a is worn under one in slot b (same group or a full-body garment, lower layer)."""
+    """True when a garment in slot a is worn under one in slot b (lower layer and the same group, a full-body
+    garment, or legs under an outer torso garment)."""
     (ga, ra), (gb, rb) = LAYER_SLOTS[a], LAYER_SLOTS[b]
-    return ra < rb and (ga == gb or "body" in (ga, gb))
+    return ra < rb and (
+        ga == gb or "body" in (ga, gb) or (ga == "legs" and b in OVER_LEGS)
+    )
 
 
 def inner_layers(slot, worn):
@@ -2212,6 +2303,34 @@ def with_nipples(cage, key):
         )
     )
     return cage + ";" + g[0] + "|extra" if g else cage
+
+
+def skin_mesh(path):
+    """True for a mesh with V's skin material (base\\characters\\common\\skin\\ in its local materials): a body part an
+    outfit shows instead of the body's own (the fishnet stockings' thighs, swapped in by a visual tag). V's tattoos
+    go over it, so it doesn't clear them (ink=False). ponytail: any skin material counts; a garment with a skin part would also
+    keep its old fit under the tattoos."""
+    try:
+        head, segs = rdar.loose_mesh(path)
+        mat = mesh_facts(head)[2]
+        return mat is not None and b"common\\skin\\" in rdar.seg_raw(*segs[mat]).lower()
+    except Exception:
+        return False
+
+
+def decal_layer(cage):
+    """V's tattoo and scar decal layers the game shows on the body whose shape is `cage` (the 'decals' folder of its
+    cage, core.ensure_decals), as one 'extra' spec, or None. Where a garment comes closer to them than it was to the
+    base game's (1.0 mm over the vanilla skin), the ink draws through it (Kriostech bodysuit on Hyst EBB, Solo, Siren;
+    fishnet stocking band on Angel / EVE: in game 2026-12)."""
+    g = sorted(
+        glob.glob(
+            os.path.join(
+                os.path.dirname(spec_opts(cage.split(";")[0])[0]), "decals", "*.glb"
+            )
+        )
+    )
+    return ";".join(p + "|extra" for p in g) or None
 
 
 SHAPE_TAG = re.compile(r"\bhyst_boobs_[a-z]+\b")
@@ -2804,6 +2923,7 @@ def refit_mod(
         inner = inner_layers(slots.get(s), worn)
         # fit 2.0: which chest the game shows under this garment
         shown, red_cap, role, judge = None, False, None, None
+        skin = skin_mesh(meshes[s])
         if ENGINE == 2:
             role = chest_role(slots.get(s), pts, c_src)
             nip = lambda c: with_nipples(c, tgt)
@@ -2843,6 +2963,7 @@ def refit_mod(
                     shown,
                     room,
                     pasties_shift / 1000.0,
+                    ink=not skin,
                 )[:3]
             else:
                 Qs, pushed, lifted = refit_parts(parts, c_src, c_tgt, inner, also)
@@ -2888,6 +3009,7 @@ def refit_mod(
                 stats,
                 room,
                 pasties_shift / 1000.0,
+                not skin,
                 judge=judge,
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
@@ -2898,7 +3020,7 @@ def refit_mod(
                 os.remove(tglb)
             continue
         glbs[t] = (g2, tglb)
-        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, pasties_shift / 1000.0), stats, judge)
+        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, pasties_shift / 1000.0, not skin), stats, judge)
         log(
             "  %s: %d vertices moved, %d pushed out of the skin%s%s"
             % (

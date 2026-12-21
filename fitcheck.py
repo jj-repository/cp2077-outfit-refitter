@@ -1,6 +1,9 @@
 """Self-test of the fit 2.0 geometry: one measurable check per fix, on garments made from the body shapes themselves
 (no outfit and no WolvenKit needed). run(src cage, tgt cage) -> [(check, passed, numbers)]."""
 
+import glob
+import os
+
 import numpy as np
 
 import fit2
@@ -115,6 +118,23 @@ def run(src, tgt, female=True):
         "height over the target: 1 %% %.2f, median %.2f, 99 %% %.2f mm"
         % tuple(np.percentile(hs, [1, 50, 99])),
     )
+
+    # 2a. tattoos (2.1: fishnet stocking band streaky on Angel / EVE): V's tattoo / scar layers sit up to 5 mm over the
+    #     skin (the game's own at 1 mm); a second skin at 1 mm over the thighs, fit to the surfaces the refit clears
+    #     (refit.with_nipples, refit.decal_layer), ends over them, not in them
+    tat = sorted(glob.glob(os.path.join(os.path.dirname(R.spec_opts(tgt.split(";")[0])[0]), "decals", "*.glb")))
+    if tat:
+        subs = [k for n, k in R.surface_uv(src)[2] if n in ("t0_000_pwa_base__full", "t0_000_pma_base__full")]
+        thigh = max(subs, key=lambda k: ((_part(src, k)[0][:, 1] > 0.7) & (_part(src, k)[0][:, 1] < 0.9)).sum())
+        Pt, Nt, Ft = _part(src, thigh)
+        (Qt,), _ = fit2.fit([Pt + Nt * 0.001], [Ft], src, tgt, shown=[R.with_nipples(tgt, None)], ink=R.decal_layer(tgt))
+        ht = fit2.height(Qt, ";".join([tgt] + [g + "|extra" for g in tat]))[0] * mm
+        add(
+            "second skin clears the tattoos",
+            np.percentile(ht, 1) > 0.5 and (ht < 0).sum() == 0,
+            "thighs at 1 mm, height over skin + %d decal layers: 1 %% %.2f, median %.2f mm, inside %d of %d"
+            % (len(tat), np.percentile(ht, 1), np.median(ht), (ht < 0).sum(), len(ht)),
+        )
 
     # 2b. sliding solve: the garment evens out its own stretch along the skin (a pattern keeps its look)
     def uneven(Q):
@@ -633,4 +653,25 @@ def run(src, tgt, female=True):
         and r["flips"] < 0.01 * len(Fc),
         fit2.report_text(dict(r, rigid=0)),
     )
+    # 9. the character creator's tattoo layers are decals: a skin-tight suit (2.5 mm over the source skin, 1.5 mm over the
+    # base game's layer) keeps that gap over the target's own layer (Hyst EBB's floats up to 3.5 mm over its calves)
+    ink = R.decal_layer(tgt)
+    if ink:
+        Pb, Nb, Fb, _ = R.surface(fit2.base(src))
+        _, pb, kb = R.surface_uv(fit2.base(src))
+        body = [i for i, (n, _) in enumerate(kb) if n in ("t0_000_pwa_base__full", "t0_000_pma_base__full")]
+        fb = Fb[np.isin(pb[Fb[:, 0]], body)]
+        ids, inv = np.unique(fb, return_inverse=True)
+        S, Fs = Pb[ids] + Nb[ids] * 0.0025, inv.reshape(-1, 3)
+        (Qi,), _ = fit2.fit([S], [Fs], src, tgt, ink=ink)
+        hi, qi = fit2.height(Qi, ink)[:2]
+        on = (fit2.height(qi, fit2.base(tgt))[0] <= fit2.INK_FAR) & (fit2.chest_zone(qi, tgt) == 0) & (np.abs(hi) < 0.02)
+        h0i = fit2.height(S, fit2.base(src))[0] - fit2.TATTOO
+        low = on & (hi < np.minimum(h0i, fit2.INK_GAP) - 0.0002)
+        add(
+            "tattoo layer (decal) stays covered",
+            low.sum() <= 0.002 * on.sum(),
+            "suit 2.5 mm over the skin: %d of %d vertices over the target's tattoo layer closer than over the base "
+            "game's (- 0.2 mm), lowest %.2f mm over it" % (low.sum(), on.sum(), hi[on].min() * mm if on.any() else 0.0),
+        )
     return out

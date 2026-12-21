@@ -725,6 +725,55 @@ def ensure_nipples(d, game, wk, key=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def ensure_decals(d, key, sources, game, wk):
+    """V's tattoo and scar decal layers the game shows over body key (bodies.json 'decals', 'decals_male'), as glbs in
+    the 'decals' folder of cage folder d: the body mod's own versions (read from sources[0], its archive or download),
+    the base game's where it ships none (the game shows those on it). Each is its .morphtarget (what V's .ent shows)
+    or, where WolvenKit can't export that (Angel, Siren, Ishtar), its .mesh. Read once ('decals.txt': own / game per
+    layer); without them (WolvenKit fails) the fit goes on without that surface and tries again next time."""
+    od = os.path.join(d, "decals")
+    if os.path.isfile(od + ".txt"):
+        return
+    names = bodies().get("decals_male" if male_body(key) else "decals", [])
+    if not names:
+        return
+    kinds = (".morphtarget", ".mesh")
+    tmp = tempfile.mkdtemp(prefix="ink_", dir=_work_root())
+    try:
+        ub = os.path.join(tmp, "x")
+        rx = lambda ns: "^(" + "|".join(re.escape(n + k) for n in ns for k in kinds) + ")$"
+        has = lambda n: any(os.path.isfile(os.path.join(ub, n + k)) for k in kinds)
+        own = []
+        if not bodies()["bodies"][key].get("game"):
+            s = body_archive_in(sources[0], os.path.join(tmp, "dl"), key)
+            run([wk, "unbundle", s, "-o", ub, "-r", rx(names)], game)
+            own = [n for n in names if has(n)]
+        rest = [n for n in names if n not in own]
+        if rest:
+            for s in vanilla_sources(game):
+                run([wk, "unbundle", s, "-o", ub, "-r", rx(rest)], game)
+        shutil.rmtree(od, ignore_errors=True)
+        os.makedirs(od)
+        got = []
+        for n in names:
+            for k in kinds:
+                p = os.path.join(ub, n + k)
+                if not os.path.isfile(p):
+                    continue
+                try:
+                    run([wk, "export", p, "-o", od, "-gp", game], game)
+                    got.append("%s %s\n" % ("own" if n in own else "game", os.path.basename(n + k)))
+                    break
+                except RuntimeError:  # e.g. 'JOINTS_0 out of bounds' on a mod's morph target: its .mesh instead
+                    for g in glob.glob(os.path.join(od, glob.escape(os.path.basename(n + k)) + "*.glb")):
+                        os.remove(g)
+        open(od + ".txt", "w", encoding="utf-8").write("".join(got))
+    except (RuntimeError, OSError, ToolError):
+        shutil.rmtree(od, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def ensure_cages(key, sources, game, wk, log):
     """Body shape glbs for body tag key in cage_dir(key), extracted with WolvenKit from sources (the base game's
     content folder, or the user's body mod: an installed .archive or a picked download). Re-extracted when the source
@@ -740,6 +789,7 @@ def ensure_cages(key, sources, game, wk, log):
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
         ):
             ensure_nipples(d, game, wk, key)
+            ensure_decals(d, key, sources, game, wk)
             return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except (OSError, ValueError):
         pass
@@ -814,6 +864,7 @@ def ensure_cages(key, sources, game, wk, log):
                 os.makedirs(os.path.join(d, "extra"), exist_ok=True)
                 run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
         ensure_nipples(d, game, wk, key)
+        ensure_decals(d, key, sources, game, wk)
         return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except Exception:
         shutil.rmtree(d, ignore_errors=True)

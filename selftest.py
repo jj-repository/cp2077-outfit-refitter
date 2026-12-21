@@ -557,6 +557,64 @@ def check_rigid(refit):
     assert refit.rigid(*one) and refit.rigid(*two) and not refit.rigid(*cloth)
 
 
+def check_layer_order(refit):
+    """Garment layers of an outfit whose items share one .app (Pt28: coat, skirt, top): each item gets only the meshes
+    of the .app appearance its .ent names; the coat is layered over the skirt; an outer garment's own stacked parts
+    over one skin spot rise together (stack_lift)."""
+    import json
+    import numpy as np
+
+    ent = lambda app, look: json.dumps(
+        {
+            "Data": {
+                "RootChunk": {
+                    "appearances": [
+                        {
+                            "name": {"$value": look},
+                            "appearanceName": {"$value": "None"},
+                            "appearanceResource": {"DepotPath": {"$value": app}},
+                        }
+                    ]
+                }
+            }
+        }
+    )
+    part = lambda e: {"partsValues": [{"resource": {"DepotPath": {"$value": e}}}]}
+    app = json.dumps(
+        {
+            "Data": {
+                "RootChunk": {
+                    "appearances": [
+                        {"Data": dict(name={"$value": "coat_"}, **part("x/coat.ent"))},
+                        {
+                            "Data": dict(
+                                name={"$value": "skirt_"}, **part("x/skirt.ent")
+                            )
+                        },
+                    ]
+                }
+            }
+        }
+    )
+    n = refit.norm_path
+    uses, _ = refit.app_names(ent("x/all.app", "coat_"))
+    assert uses == {n("x/all.app"): frozenset({"coat_"})}, uses
+    _, looks = refit.app_names(app)
+    assert looks == {"coat_": {n("x/coat.ent")}, "skirt_": {n("x/skirt.ent")}}, looks
+    assert refit.under("LegsMiddle", "TorsoOuter") and refit.under(
+        "LegsOuter", "TorsoAux"
+    )
+    assert not refit.under("LegsMiddle", "TorsoMiddle") and not refit.under(
+        "TorsoInner", "LegsMiddle"
+    )
+    assert not refit.under("TorsoOuter", "LegsMiddle")
+    foot = np.array([[0, 0, 0], [0.001, 0, 0], [0.05, 0, 0]], float)
+    need = refit.stack_lift(
+        np.array([0.002, 0.0, 0.0]), foot, np.array([0.01, 0.02, 0.01]), 0.006
+    )
+    assert np.allclose(need, [0.002, 0.002, 0.0]), need
+
+
 def check_families(refit):
     """ArchiveXL paths with a second token (..._{body}_{feet}.mesh, Boudoir Pt24): one new target-body mesh per value
     the outfit ships for the source body, nothing replaced in place (no '!!!'), the _flat member not dropped, the other
@@ -3278,6 +3336,14 @@ def main(a):
     except AssertionError as e:
         log("FAIL rigid parts: %s" % (e,))
         fails.append("rigid")
+    try:
+        check_layer_order(__import__("refit"))
+        log(
+            "garment layers: shared .app split by appearance, coat over skirt, stacked parts rise together OK"
+        )
+    except AssertionError as e:
+        log("FAIL garment layers: %s" % (e,))
+        fails.append("layer order")
     try:
         check_families(__import__("refit"))
         log("ArchiveXL paths with more tokens ({body}_{feet}) OK")

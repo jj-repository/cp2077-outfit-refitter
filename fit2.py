@@ -39,6 +39,20 @@ FOLLOW_GAP = 0.008  # m: a small piece follows only when the fit pulled it this 
 # backpack chest buckle 14 mm, a jacket's chest badge 4.5 mm that the author's refit leaves as 2.0 does)
 STRETCH_OK = 1.3  # x: an edge stretch the guard accepts anyway (authors' own refits reach 1.36x; fitcheck allows 1.6x)
 ATTACH, ATTACH_FADE = 0.004, 0.05  # m: a vertex this close to a hard part of the outfit stays on it; the hold fades over about this length
+TATTOO = 0.001  # m: the base game's body tattoo layers over the vanilla skin (5 meshes: 0.94 - 1.04 mm)
+INK_GAP = 0.002  # m: a garment keeps its original gap over the decal layer up to this much (a decal draws through a
+# garment that comes closer: Kriostech bodysuit, original 0.5 % of its surface under the layer, refit on EBB 5-12 %)
+INK_MIN = 0.0006  # m: ... and at least this much (a garment the author had at or under the layer: the fishnet stocking
+# band at 1 mm showed Angel's / EVE's tattoos through it in jagged streaks). Not more: at 1 mm the floor lifted the hems
+# of tight tops (Maniekk Pt5 top1 on EVE: stretch 1.9 -> 3.5x, top 2.2 -> 2.9x; at 0.6 mm 2.4x / 2.6x); fitcheck 2a
+# wants more than 0.5 mm
+INK_SIDE = 0.003  # m: a vertex this close to the layer's rim (the layer's direction across the skin's) is measured by
+# heights over the skin instead (beside a patch edge it was left under the layer: fitcheck 2a on Angel)
+INK_FAR = 0.006  # m: decal layer parts further off the target skin are not cleared (Ishtar's back: up to 19 mm)
+INK_FACING = 0.5  # the layer's and the skin's directions away from the body agree at least this much (cos), else
+# the nearest layer part is across a valley
+INK_STACK = 0.003  # m: garment vertices whose skin feet are this close rise together over the decal layer (ink_lift)
+INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
 
 
 def base(spec):
@@ -742,6 +756,102 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
     return hit
 
 
+def no_turn(Y, O, Fw, A, Nx=None):
+    """Damp the move O of Y where it would turn a triangle of Fw over (O in place): around such a triangle (its vertices
+    and their neighbours) the move is halved, 3 times, then dropped there (the crease rule of chest_room). Nx: the
+    triangles' original normals: a triangle the fit already rotated far (a fold) must not turn against those either."""
+    if Fw is None or A is None or not len(Fw):
+        return O
+    n0 = np.cross(Y[Fw[:, 1]] - Y[Fw[:, 0]], Y[Fw[:, 2]] - Y[Fw[:, 0]])
+    for r in range(10):
+        Z = Y + O
+        n1 = np.cross(Z[Fw[:, 1]] - Z[Fw[:, 0]], Z[Fw[:, 2]] - Z[Fw[:, 0]])
+        new = (n0 * n1).sum(1) < 0
+        if Nx is not None:
+            new |= ((Nx * n1).sum(1) < 0) & ((Nx * n0).sum(1) >= 0)
+        if not new.any():
+            break
+        m = np.zeros(len(Y))
+        m[Fw[new].ravel()] = 1
+        m = np.maximum(m, (A @ m > 0).astype(float))
+        O *= (1 - (0.5 if r < 3 else 1.0) * m)[:, None]
+    return O
+
+
+def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None, X=None, shown=None):
+    """Lift vertices of Y (in place) that are lower than `want` over the decal layer `ink`, along the skin normal; every
+    vertex of the garment over the same skin spot (feet within INK_STACK; `free` ones) rises as much, so the garment's
+    own stacked parts (lining, shell, seams) keep their order; spread over the mesh neighbours as in clear. Along the
+    skin's normal, not the layer's: a lift along the layer's at a patch edge or in a valley drove EVE's Kriostech
+    bodysuit crotch into turned triangles that the unfold then dragged 19 - 23 mm (stretch 3.5 -> 5.0x).
+    Not followed (decided anew each pass, as the garment moves): the layer across a valley (crotch, butt cleft: its
+    nearest part is on the other side); unless `whole` (the body's switch 'decals'), also layer parts far off the skin
+    (broken ones), the chest, where the layer follows the character creator's breast size (a morph), and lifts too big
+    to be this layer's. Fw (welded triangles): where a lift would turn a triangle over, it is damped there (no_turn):
+    the crotch of a bodysuit hugging the skin (EBB, Angel) turned, and the unfold dragged it to 5.5x stretch."""
+
+    def low():  # -> (how much each vertex is below its want, layer point, layer direction, skin foot, skin height,
+        # skin direction)
+        hi, qi, ni = height(Y, ink)[:3]
+        hs, fo, ns = height(Y, bt)[:3]
+        hq = height(qi, bt)[0]
+        side = (ni * ns).sum(1) < INK_FACING
+        dq = np.linalg.norm(Y - qi, axis=1)
+        rim = side & (dq < INK_SIDE)
+        hi = np.where(rim, hs - hq, hi)
+        ok = free & (want > -0.5) & (dq < 0.06) & (~side | rim)
+        if not whole:
+            ok &= (hq <= INK_FAR) & (chest_zone(qi, bt) == 0) & (hi >= want - INK_MOVE)
+        qi, ni = np.where(rim[:, None], Y - ns * hi[:, None], qi), np.where(rim[:, None], ns, ni)
+        return np.where(ok, want - hi, 0.0).clip(0), qi, ni, fo, hs, ns
+
+    def held(O, fo, hs):  # O damped where it would turn a triangle, by the same share for the whole stack
+        # in all at most INK_MOVE per vertex: a stack lifted pass after pass by an inner part that stays under the
+        # layer (Maniekk Pt5 pants' waistband on EBB: a seam stack 7 mm up, stretch 3.3x)
+        D = Y + O - Y0
+        L = np.linalg.norm(D, axis=1)
+        O = np.where((L > INK_MOVE)[:, None], Y0 + D * (INK_MOVE / np.maximum(L, 1e-9))[:, None] - Y, O)
+        # a lift never takes a vertex closer to a shown shape (where the base shape's nearest skin is another part than
+        # the shown one's: Kriostech on Lush, a back vertex went 24 mm into the body)
+        for sh in shown or [bt]:
+            O[height(Y + O, sh)[0] < height(Y, sh)[0] - 0.0001] = 0
+        O0 = O.copy()
+        mag = np.linalg.norm(O0, axis=1)
+        d = np.where(mag > 1e-9, 1 - np.linalg.norm(no_turn(Y, O, Fw, A, Nx), axis=1) / np.maximum(mag, 1e-9), 0.0)
+        return O0 * (1 - R.stack_lift(d.clip(0, 1), fo, hs, INK_STACK))[:, None]
+
+    Y0 = Y.copy()
+    Nx = None if X is None or Fw is None else np.cross(X[Fw[:, 1]] - X[Fw[:, 0]], X[Fw[:, 2]] - X[Fw[:, 0]])
+
+    for _ in range(3):
+        need, _, _, fo, hs, ns = low()
+        if not (need > 5e-5).any():
+            return
+        need = np.where(free, R.stack_lift(need, fo, hs, INK_STACK), 0.0)
+        req = ns * need[:, None]
+        O = req.copy()
+        if A is not None:
+            deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
+            for _ in range(4):
+                S = 0.6 * (A @ O) / deg
+                keep = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
+                O = np.where(keep[:, None], req, S)
+            O[~free] = 0
+        for c in rigid:
+            k = lab == c
+            if (need[k] > 0).any():
+                O[k] = req[k][np.linalg.norm(req[k], axis=1).argmax()]
+        Y += held(O, fo, hs)
+    for _ in range(2):  # what the spread-out passes left too low (a curved layer): straight up, vertex by vertex
+        need, qi, ni, fo, hs = low()[:5]
+        m = need > 5e-5
+        for c in rigid:
+            m[lab == c] = False
+        O = np.zeros_like(Y)
+        O[m] = qi[m] + ni[m] * want[m, None] - Y[m]
+        Y += held(O, fo, hs)
+
+
 # ---------------- one LOD of one mesh ----------------
 
 
@@ -935,7 +1045,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
     return Ys
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None):
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None, ink=None):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
@@ -947,6 +1057,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     mesh slides (slide + fold guard); True / False = as decided for another LOD of the same mesh.
     anchor: (points, their moves) of a hard part of the same outfit (attach): vertices touching it move with it.
     judge: the body shapes the guard of follow / attach measures against (default: shown).
+    ink: V's tattoo / scar decal layers shown on the target (refit.decal_layer) or None: every vertex keeps its original
+    gap over the base game's layer (TATTOO over the source skin; INK_MIN .. INK_GAP) over them too.
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
@@ -1039,7 +1151,20 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 Y[k] = Yr
                 keep.append(c)
         rig = keep
-    hit = clear(Y, A, shown or [tgt], want, vis, lab, rig)
+    # the tattoo / scar layers are decals: the ink draws through a garment closer to them than to the base game's own
+    # (as floors: a little more for a higher vertex, so stacked layers keep their order)
+    g = h0 - TATTOO
+    # (below INK_MIN a gentler slope, not one flat floor: a garment's own stacked parts keep their order)
+    wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
+    whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
+
+    def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
+        h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        if ink:
+            ink_lift(Y, A, ink, bt, wi, vis, whole, lab, rig, inv[F] if len(E) else None, X, shown or [tgt])
+        return h
+
+    hit = clr()
     # ... and never at the price of clipping: a rigid part that still has visible vertices inside a shown shape
     # gets the soft fit after all
     back = []
@@ -1050,9 +1175,9 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             back.append(c)
     if back:
         rig = [c for c in rig if c not in back]
-        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        hit |= clr()
     if len(E) and unfold(X, Y, inv[F], A, weight):  # the lift can fold a triangle too: iron out, lift again
-        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        hit |= clr()
     # small pieces back onto what they sit on, straps onto the hard part they are fastened to; before the options,
     # which then act on the final shape as in 2.0. Undone as a whole when the garment gets worse on any fit measure
     # (guard)
@@ -1063,7 +1188,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         else 0
     )
     if followed:
-        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        hit |= clr()
         if not guard(X, Yg, Y, inv[F] if len(E) else None, h0, judge or shown or [tgt], bt):
             Y[:], hit, followed = Yg, hitg, 0
     held = 0
@@ -1071,7 +1196,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         Yg, hitg = Y.copy(), hit.copy()
         held = attach(X, Y, E, *anchor)
         if held:
-            hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+            hit |= clr()
             if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt):
                 Y[:], hit, held = Yg, hitg, 0
     chest, butt = extra if isinstance(extra, tuple) else (extra, 0.0)
@@ -1083,7 +1208,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         shift_pieces(Y, bt, shift, pieces)
         # the piece kept its height over the plain body; every other shown shape (the bare chest, the nipple
         # patch) must be cleared at its new place too
-        hit |= clear(Y, A, shown or [tgt], want, vis, lab, rig)
+        hit |= clr()
     rot = rotations(X, Y, E)
     for c in rig:
         rot[lab == c] = kabsch(X[lab == c], Y[lab == c])[0]
