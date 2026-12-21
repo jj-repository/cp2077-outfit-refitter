@@ -461,6 +461,45 @@ def find_wk_cli(path):
     return None
 
 
+WK_DIRS = {"lib", "opus-tools", "resources", "runtimes"}  # the folders of WolvenKit's console version
+
+
+def copy_wolvenkit(src, dst):
+    """Copy WolvenKit's own files from folder src over the working copy dst. Someone may have unzipped it straight into
+    Downloads: other files there are left out. The old copy goes only once the new one is complete."""
+
+    def mine(name, is_dir):
+        low = name.lower()
+        if is_dir:  # a folder of its own ('WolvenKit.Console-9.1.1'): also folders a newer version may add
+            return low in WK_DIRS or "wolvenkit" in os.path.basename(src).lower()
+        ext = os.path.splitext(low)[1]
+        return (
+            ext in (".dll", ".so", ".dylib")
+            or low.startswith(("wolvenkit.cli.", "createdump"))
+            or low == "appsettings.json"
+        )
+
+    tmp, old = dst + "_new", dst + "_old"
+    for d in (tmp, old):
+        shutil.rmtree(d, ignore_errors=True)
+    try:
+        os.makedirs(tmp)
+        for e in os.scandir(src):
+            if mine(e.name, e.is_dir()):
+                (shutil.copytree if e.is_dir() else shutil.copy2)(e.path, os.path.join(tmp, e.name))
+        if os.path.isdir(dst):
+            os.replace(dst, old)
+        try:
+            os.replace(tmp, dst)
+        except OSError:
+            if os.path.isdir(old):
+                os.replace(old, dst)
+            raise
+    finally:
+        for d in (tmp, old):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 WK_NOT_FOUND = (
     "No WolvenKit.CLI.exe in %s.\n\nThe tool needs WolvenKit's console version (the file "
     "WolvenKit.Console-<version>.zip, unzipped). The download of the WolvenKit app may not have it. You can also leave "
@@ -478,8 +517,7 @@ def ensure_wolvenkit(log, progress=lambda f: None, existing=None, retry=True):
             raise ToolError(WK_NOT_FOUND % (existing, WK_VERSION))
         if os.path.normcase(os.path.abspath(src)) != os.path.normcase(exe):
             log("Copying your WolvenKit from %s ..." % os.path.dirname(src))
-            shutil.rmtree(os.path.dirname(exe), ignore_errors=True)
-            shutil.copytree(os.path.dirname(src), os.path.dirname(exe))
+            copy_wolvenkit(os.path.dirname(src), os.path.dirname(exe))
     if not os.path.isfile(exe):
         os.makedirs(DATA, exist_ok=True)
         zp = os.path.join(DATA, "WolvenKit.Console-%s.zip" % WK_VERSION)

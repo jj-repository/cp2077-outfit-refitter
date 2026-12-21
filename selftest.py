@@ -634,6 +634,42 @@ def check_patches(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_copy_wolvenkit(core):
+    """'WolvenKit...' takes only WolvenKit's files, and a copy that fails leaves the working one."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_wk_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    ready, core._wk_ready = core._wk_ready, lambda exe, log: exe
+    copy2 = shutil.copy2
+    try:
+        dl = os.path.join(t, "Downloads")
+        own = ["WolvenKit.CLI.exe", "WolvenKit.CLI.dll", "WolvenKit.CLI.deps.json", "WolvenKit.CLI.runtimeconfig.json"]
+        own += ["kraken.dll", "libkraken.so", os.path.join("lib", "texconv.dll"), os.path.join("Resources", "s.json")]
+        for n in own + ["film.mp4", "setup.exe", "notes.txt", os.path.join("Photos", "a.jpg")]:
+            os.makedirs(os.path.dirname(os.path.join(dl, n)), exist_ok=True)
+            open(os.path.join(dl, n), "w").write(n)
+        wk = os.path.dirname(core.wk_exe())
+        files = lambda: sorted(os.path.relpath(os.path.join(d, f), wk) for d, _, fs in os.walk(wk) for f in fs)
+        core.ensure_wolvenkit(lambda m: None, existing=dl)
+        assert files() == sorted(own + ["appsettings.json"]), files()
+
+        def broken(a, b, **k):
+            raise OSError(28, "disk full", str(b))
+
+        shutil.copy2 = broken
+        try:
+            core.ensure_wolvenkit(lambda m: None, existing=dl)
+            assert False, "a failed copy was not noticed"
+        except (OSError, shutil.Error):
+            pass
+        finally:
+            shutil.copy2 = copy2
+        assert files() == sorted(own + ["appsettings.json"]), "the working WolvenKit is gone: %s" % files()
+        assert os.listdir(core.DATA) == ["wolvenkit"], os.listdir(core.DATA)
+    finally:
+        core.DATA, core._wk_ready = data, ready
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3897,6 +3933,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL patches and add-ons: %s" % (e,))
         fails.append("patches")
+    try:
+        check_copy_wolvenkit(core)
+        log("copying your own WolvenKit takes only its files OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL copying your own WolvenKit: %s" % (e,))
+        fails.append("wolvenkit copy")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")
