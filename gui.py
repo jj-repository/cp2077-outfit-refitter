@@ -358,7 +358,7 @@ class App:
                 f, textvariable=var, values=names, state="readonly", width=22
             )
             cb.grid(row=row, column=1, sticky="w", padx=4, pady=(6, 0))
-            cb.bind("<<ComboboxSelected>>", lambda e: self.show_body())
+            cb.bind("<<ComboboxSelected>>", lambda e, r=role: self.picked_body(r))
             self.body_boxes.append(cb)
             self.button(f, "Body file...", lambda r=role: self.pick_body(r)).grid(
                 row=row, column=2, pady=(6, 0)
@@ -374,6 +374,7 @@ class App:
         self.button(f, "Change...", self.pick_out).grid(row=6, column=2, pady=(6, 0))
         f.columnconfigure(1, weight=1)
         self.guesses = {}  # outfit in the list -> body tag its name says it is made for
+        self.auto = None  # (body the tool set from a name, the user's body before that)
 
         box = ttk.LabelFrame(
             root, text=T("Outfits to refit: drop zip / 7z / rar / folder / .archive here")
@@ -626,6 +627,10 @@ class App:
             box["text"] = T("Outfits to refit (zip / 7z / rar / folder / .archive)")
         self.add(files, "added from the command line")
         self.show_body()
+        try:
+            core.installed(self.log)  # a damaged list is named right away
+        except OSError as e:
+            self.log(core.explain(e) or str(e))
         if not core.is_game_dir(self.game.get()):
             self.log(
                 T(
@@ -768,6 +773,14 @@ class App:
         leave it as it is."""
         g = core.guess_body([core.shown_name(f)])
         if not g:
+            if self.auto and self.auto[0] == self.src_tag():
+                self.log(
+                    T(
+                        "%s: its name doesn't say which body it is made for. 'Outfit made for' is on %s because of "
+                        "another outfit in the list; if this one is made for another body, refit it on its own."
+                    )
+                    % (core.shown_name(f), self.bname(self.auto[0]))
+                )
             return
         word, t = g
         if t is None:
@@ -787,6 +800,8 @@ class App:
             return
         self.guesses[f] = t
         if t != self.src_tag():
+            mine = self.auto and self.auto[0] == self.src_tag()
+            self.auto = (t, self.auto[1] if mine else self.src_tag())
             self.src.set(self.bname(t))
             self.show_body()
             self.log(
@@ -812,6 +827,30 @@ class App:
                 )
                 % ", ".join(self.bname(k) for k in sorted(kinds))
             )
+
+    def picked_body(self, role):
+        """A body picked in one of the two lists: 'Outfit made for' is the user's own choice from now on."""
+        if role == "src":
+            self.auto = None
+        self.show_body()
+
+    def unguess(self):
+        """Outfits left the list: a body that was only set for one of them must not stay for the next outfit."""
+        if not self.auto or self.auto[0] != self.src_tag():
+            return
+        left = [self.guesses[x] for x in self.lst.get(0, "end") if x in self.guesses]
+        if self.auto[0] in left:
+            return
+        before = self.auto[1]
+        self.auto = (left[-1], before) if left else None
+        self.src.set(self.bname(left[-1] if left else before))
+        self.show_body()
+        self.log(
+            T(
+                "'Outfit made for' is back on %s: the outfit it was changed for is not in the list any more."
+            )
+            % self.src.get()
+        )
 
     # ---- buttons ----
     def pick_lang(self, code):
@@ -939,6 +978,7 @@ class App:
         for i in reversed(self.lst.curselection()):
             self.rec("action", "removed outfit: %s" % self.lst.get(i))
             self.lst.delete(i)
+        self.unguess()
 
     def out_dir(self):
         return self.out.get()
@@ -1007,9 +1047,19 @@ class App:
         os.startfile(self.out_dir())
 
     def uninstall(self):
-        items = core.installed()
+        items = core.installed(self.log)
         if not items:
-            self.msg("info", T("This tool has not put anything into your game."))
+            self.msg(
+                "info",
+                T(
+                    "The list of what this tool put into your game was damaged, so there is nothing to show here. It is "
+                    "kept as %s. Remove the refits by hand from <game>\\archive\\pc\\mod: they are named like "
+                    "AngelRefit_... or !!!AngelRefit_..."
+                )
+                % core.bad_list()
+                if core.bad_list()
+                else T("This tool has not put anything into your game."),
+            )
             return None
         w = tk.Toplevel(self.root)
         w.title(T("Installed by Outfit Refitter"))

@@ -2,7 +2,7 @@ r"""Everything around the refit itself: settings, finding the game, getting Wolv
 from the user's own installed files, unpacking outfit downloads, installing/uninstalling refits.
 No widgets here: the GUI and the --selftest both call run_batch()."""
 
-import contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
+import calendar, contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
 
 import rdar
 
@@ -1026,22 +1026,109 @@ def shown_name(path):
     return re.sub(r"\.(zip|7z|rar|archive)$", "", n, flags=re.I)
 
 
-NEXUS_TAIL = re.compile(
-    r"-\d+(?:-[0-9a-z]+)*-\d{9,11}$", re.I
-)  # Nexus download: Name-<mod id>-<version>-<time>
+# A Nexus download's name: old 'Name-<mod id>-<version>-<unix time>', new 'Name <mod id> <version> <date>Z <code>'.
+# Mod ids have 3 to 6 digits; the fallbacks take what is left ('2077' is usually a part of the name, not an id).
+NEXUS_NAMES = [
+    re.compile(p, re.I)
+    for p in (
+        r"(?P<n>.+?)-(?!2077-)(?P<id>\d{3,6})(?P<v>(?:-\w+)*)-(?P<t>\d{9,11})",
+        r"(?P<n>.+?)-(?P<id>\d+)(?P<v>(?:-\w+)*)-(?P<t>\d{9,11})",
+        r"(?P<n>.+)[ _+](?P<id>\d{3,6})[ _+](?P<v>[^ _+]+)"
+        r"[ _+](?P<t>\d{4}-\d\d-\d\dT\d\d-\d\dZ)[ _+][\w-]+",
+        r"(?P<n>.+)[ _+](?P<id>\d{3,6})(?P<v>(?:[ _+][^ _+]+){0,4})"
+        r"[ _+](?P<t>\d{4}-\d\d-\d\dT\d\d-\d\dZ)[ _+][\w-]+",
+        r"(?P<n>.+)[ _+](?P<id>\d+)[ _+](?P<v>[^ _+]+)"
+        r"[ _+](?P<t>\d{4}-\d\d-\d\dT\d\d-\d\dZ)[ _+][\w-]+",
+    )
+]
+COPY_TAIL = re.compile(r" ?\(\d+\)$")  # a browser's ' (1)' for a second download of the same file
+VERSION_WORD = re.compile(r"(?<![^\W_])v?\d+(?:\.\d+)+[a-z]?(?![^\W_]|\.\d)", re.I)
 
 
-def outfit_key(shown):
-    """The outfit's name without the Nexus mod id / version / time, so an updated outfit replaces the old refit."""
-    return NEXUS_TAIL.sub("", shown or "") or shown
+def nexus_parts(shown):
+    """An outfit's name as shown -> (the file's own name, mod id, upload time). Not a Nexus download: (name, "", 0).
+    A version inside the file's name ('Dress v1.1', or the number the download gives as its version) is cut off, so
+    the next version of that file has the same name."""
+    shown = shown or ""
+    for rx in NEXUS_NAMES:
+        m = rx.fullmatch(COPY_TAIL.sub("", shown))
+        if m:
+            break
+    else:
+        return shown, "", 0
+    num = lambda t: re.sub(r"(\D+0+)+$", "", re.sub(r"[^\d]+", ".", t).strip("."))  # 'v1.0' = '1' = '1-0-0'
+    cut = VERSION_WORD.sub(
+        lambda w: "" if w[0][0] in "vV" or num(w[0]) == num(m["v"]) else w[0], m["n"]
+    ).strip(" _-.+")
+    t = m["t"]
+    t = int(t) if t.isdigit() else calendar.timegm(time.strptime(t, "%Y-%m-%dT%H-%MZ"))
+    return cut or m["n"], m["id"], t
+
+
+def outfit_id(shown):
+    """(name, mod id) that say which outfit this is, whatever its version; the mod id is "" when it is not known.
+    Nexus writes '_' as a space in its new names, so separators and upper / lower case don't count."""
+    name, mod, _ = nexus_parts(shown)
+    return re.sub(r"[\s_.+-]+", " ", name).strip().lower(), mod
 
 
 def outfit_name(path):
-    n = re.sub(r"\W+", "_", outfit_key(shown_name(path))).strip("_") or "outfit"
-    # cut long names, with a short checksum so two downloads with the same start (main + optional file) differ
-    return (
-        n if len(n) <= 60 else n[:52] + "_" + hashlib.sha1(n.encode()).hexdigest()[:7]
-    )
+    """The outfit's part of its refit's file name: the same for every version of it, different for every other
+    outfit (the mod id is in it, two mods both have a 'Main File')."""
+    shown = shown_name(path)
+    name, mod, _ = nexus_parts(shown)
+    n = re.sub(r"\W+", "_", name).strip("_") or "outfit"
+    key = outfit_id(shown)[0]
+    # cut long names, with a short checksum so two downloads with the same start (main + optional file) differ; the
+    # checksum also keeps 'Dress (1)' and 'Dress [1]' apart
+    if re.search(r"[^\w ]", key):
+        n = n[:52] + "_" + hashlib.sha1(key.encode()).hexdigest()[:7]
+    elif len(n) > 60:
+        n = n[:52] + "_" + hashlib.sha1(n.encode()).hexdigest()[:7]
+    return n + ("_" + mod if mod else "")
+
+
+def _same_files(a, b):
+    """Do two refit archives replace a same game file? Unreadable ones count as the same."""
+    try:
+        return bool(rdar.Rdar(a).hashes() & rdar.Rdar(b).hashes())
+    except Exception:
+        return True
+
+
+def older_downloads(inputs):
+    """{input: the newer one} for downloads of one and the same file in the list (an older version, or the same one
+    downloaded twice): they would only overwrite each other's refit."""
+    best = {}
+    for a in inputs:
+        k = outfit_id(shown_name(a))
+        when = lambda x: nexus_parts(shown_name(x))[2]
+        if k[1] and (k not in best or when(a) > when(best[k])):
+            best[k] = a
+    return {a: best[k] for a in inputs for k in [outfit_id(shown_name(a))] if k[1] and best[k] != a}
+
+
+def drop_old_output(res, shown, log):
+    """Take older refits of this outfit out of the output folder. The tool up to 2.1 kept the version of a new-style
+    Nexus name in the file name, so its refits would stay beside the new one, and the older one wins in the game."""
+    d, me = os.path.dirname(res), os.path.splitext(os.path.basename(res))[0]
+    m = re.match(r"!*([A-Za-z]+Refit_)(.+)$", me)
+    if not m or not outfit_id(shown)[1]:
+        return
+    old = re.compile(r"!*%s(_v?\d\w*)?\.(archive|xl|zip)" % re.escape(m[1] + m[2]), re.I)
+    try:
+        mine = {_key(e) for e in installed(log)}
+        for f in sorted(os.listdir(d)):
+            p = os.path.join(d, f)
+            if (
+                old.fullmatch(f)
+                and os.path.splitext(f)[0].lower() != me.lower()
+                and os.path.normcase(p) not in mine  # the output folder is the game's: install() takes it out
+            ):
+                os.remove(p)
+                log("Took the older refit of this outfit out of the output folder: %s" % f)
+    except OSError as e:  # the new refit is fine all the same
+        log("An older refit of this outfit may still be in the output folder: %s" % (explain(e) or e))
 
 
 def unpack(path, dest, only=None):
@@ -1293,11 +1380,35 @@ def _installed_path():
     return os.path.join(DATA, "installed.json")
 
 
-def installed():
+BAD_LIST = (
+    "The list of what this tool installed into your game was damaged and could not be read. It is kept as %s. Files "
+    "installed before today are still in the game but not in the list any more: remove them by hand from "
+    "<game>\\archive\\pc\\mod (refits are named like AngelRefit_... or !!!AngelRefit_...)."
+)
+
+
+def bad_list():
+    """Path of the damaged uninstall list that was put aside, None if there is none."""
+    return next(iter(sorted(glob.glob(glob.escape(_installed_path()[:-5]) + "*.bad"), reverse=True)), None)
+
+
+def installed(log=lambda m: None):
+    """The uninstall list. A damaged one is put aside (.bad) and named in the log, never quietly replaced; one that
+    can't be opened right now raises, so nothing overwrites it."""
+    p = _installed_path()
     try:
-        return json.load(open(_installed_path(), encoding="utf-8"))
-    except (OSError, ValueError):
+        with open(p, encoding="utf-8") as f:
+            lst = json.load(f)
+        if isinstance(lst, list) and all(isinstance(e, dict) and "file" in e and "folder" in e for e in lst):
+            return lst
+    except FileNotFoundError:
         return []
+    except ValueError:  # cut short, or not text
+        pass
+    bad = p[:-5] + time.strftime("_%Y-%m-%d_%H%M%S") + ".bad"
+    os.replace(p, bad)
+    log(BAD_LIST % bad)
+    return []
 
 
 def _save_installed(lst):
@@ -1305,6 +1416,8 @@ def _save_installed(lst):
     tmp = _installed_path() + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(lst, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())  # on the disk before the old list goes: a power cut leaves one of the two whole
     os.replace(tmp, _installed_path())
 
 
@@ -1381,7 +1494,7 @@ def refit_files(archive):
 
 def install(files, game, log, outfit=""):
     r"""Copy refits into archive\pc\mod and add them to the uninstall list."""
-    lst = installed()
+    lst = installed(log)
     mine = {_key(e) for e in lst}
     now = {
         os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
@@ -1410,6 +1523,17 @@ def install(files, game, log, outfit=""):
         )
     if foreign:
         return
+    name, mod = outfit_id(outfit)
+    arch = next((f for f in files if f.lower().endswith(".archive")), files[-1])
+
+    def same_outfit(e):
+        """Is list entry e a refit of this outfit? Without both mod ids the name alone can lie ('Main File'): then
+        the refits must also replace the same files."""
+        n, m = outfit_id(e.get("outfit"))
+        p = os.path.join(e["folder"], e["file"])
+        p = p[:-3] + ".archive" if p.lower().endswith(".xl") else p
+        return n == name and (m == mod if m and mod else _same_files(arch, p))
+
     for f in files:
         dst = os.path.join(mod_dir(game), os.path.basename(f))
         k = os.path.normcase(dst)
@@ -1430,7 +1554,7 @@ def install(files, game, log, outfit=""):
             for e in lst
             if e.get("kind") == "refit"
             and outfit
-            and outfit_key(e.get("outfit")) == outfit_key(outfit)
+            and same_outfit(e)
             and _key(e) not in now
             and (
                 e["file"].startswith("!")
@@ -1442,7 +1566,7 @@ def install(files, game, log, outfit=""):
                 "Taking out the older refit of this outfit, it would win over the new one:"
             )
             uninstall(old, log, locked=True)
-            lst = installed()
+            lst = installed(log)
 
 
 def archives_in_game(game):
@@ -1519,7 +1643,7 @@ def install_original(plan, game, log, outfit=""):
     """Copy the original outfit into the game and add it to the uninstall list. Skips archives that are already
     somewhere in the mod folder and never overwrites a different file. -> number of files copied."""
     have = archives_in_game(game)
-    lst = installed()
+    lst = installed(log)
     n = 0
     for src, rel in plan:
         dst = os.path.normpath(os.path.join(game, rel))
@@ -1554,11 +1678,11 @@ def uninstall(entries, log, locked=False, game=None):
                 k[:-8] + ".xl" if k.endswith(".archive") else k[:-3] + ".archive"
             )
             pair = {swap(_key(e)) for e in entries if e.get("kind") == "refit"}
-            more = [e for e in installed() if _key(e) in pair and e not in entries]
+            more = [e for e in installed(log) if _key(e) in pair and e not in entries]
             return uninstall(entries + more, log, True, game)
     gone = {_key(e) for e in entries}
     keep = []
-    for e in installed():
+    for e in installed(log):
         if _key(e) not in gone:
             keep.append(e)
             continue
@@ -1691,6 +1815,8 @@ def run_batch(
     cancel = cancel or threading.Event()
     _JOB.cancel = cancel
     clean_old_work()
+    if do_install:
+        installed(log)  # a damaged list is named before anything is refit
     wk, cages = setup(game, src, tag, log, progress, body_files, wk_existing)
     log("Refitting from %s to %s." % (body_name(src), body_name(tag)))
     if not bodies()["bodies"][tag].get("game"):
@@ -1702,11 +1828,13 @@ def run_batch(
     os.makedirs(out_dir, exist_ok=True)
     results = []
     # a Garment Support add-on dropped next to its main file's download joins that refit
-    key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_key(shown_name(p)).lower())
+    key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_id(shown_name(p))[0])
+    older = older_downloads(inputs)
+    used = set()  # output names of this batch
     addon = {}
     for a in inputs:
-        if refit.GS_ADDON.search(shown_name(a)):
-            m = [b for b in inputs if b != a and key(b) and key(a).startswith(key(b)) and not refit.GS_ADDON.search(shown_name(b))]
+        if a not in older and refit.GS_ADDON.search(shown_name(a)):
+            m = [b for b in inputs if b != a and b not in older and key(b) and key(a).startswith(key(b)) and not refit.GS_ADDON.search(shown_name(b))]
             if m:
                 addon[a] = max(m, key=lambda b: len(key(b)))
     for i, inp in enumerate(inputs):
@@ -1716,10 +1844,22 @@ def run_batch(
             log("The Garment Support add-on of %s: refit together with it (one refit)." % os.path.basename(addon[inp]))
             results.append((inp, None, "refit together with %s" % shown_name(addon[inp]), False))
             continue
+        if inp in older:
+            log("")
+            log("=== %s ===" % os.path.basename(inp))
+            log("Left out: %s in this list is the same outfit, %s." % (
+                os.path.basename(older[inp]),
+                "only newer" if nexus_parts(shown_name(older[inp]))[2] > nexus_parts(shown_name(inp))[2]
+                else "downloaded twice"))
+            results.append((inp, None, "left out: the same outfit as %s" % shown_name(older[inp]), False))
+            continue
         if cancel.is_set():
             break
         name = outfit_name(inp)
         shown = shown_name(inp)
+        if name.lower() in used:  # two downloads of the same name from other places than Nexus, in different folders
+            name += "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
+        used.add(name.lower())
         log("")
         log("=== %s ===" % os.path.basename(inp))
         work = tempfile.mkdtemp(prefix="job_", dir=_work_root())
@@ -1764,6 +1904,8 @@ def run_batch(
                         "; ".join(left_out),
                     )
                 )
+            if res:
+                drop_old_output(res, shown, log)
             missing = bool(res) and original_missing(arcs, game)
             if res and make_zip:
                 zp = os.path.splitext(res)[0] + ".zip"
