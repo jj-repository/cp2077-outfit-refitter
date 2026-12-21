@@ -28,7 +28,7 @@ MINOWN = 0.0002  # m: the same for a garment that never did (BV's own Angel past
 KEEP = 0.002  # m: a vertex the author had at least this high never ends lower than this
 PRIOR = 1e-3  # weight of the body displacement field for unconstrained vertices (vs 1 per mesh edge)
 SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, pull to the anatomical place, hold to the height (vs 1 per edge)
-SLIDE_TIE = 0.003  # m: separate pieces this close slide as one (ties)
+SLIDE_TIE, SLIDE_PART = 0.003, 0.001  # m: separate pieces this close slide as one (ties) where sliding alone parts them this much
 FILL_SMOOTH = 4  # 'fill' match: rounds of smoothing the filled displacement (corr; ELEGY: 3 leaves more coat flips, 6 folds the cleavage band)
 SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
@@ -478,7 +478,7 @@ def ties(X, E):
     return np.unique(np.sort(np.column_stack([a, b]), 1), axis=0)
 
 
-def slide(X, Y, E, he, weight, tgt):
+def slide(X, Y, E, he, weight, tgt, tied=None):
     """Let the garment slide along the skin to even out its own stretch (Y in place). Skin is not cloth: the skin of
     a bigger breast is stretched very unevenly against the smaller one's, and a garment locked to the same skin
     spots inherits that (a fishnet pattern pulled to 0.5x here and 2.4x there, where its author's own refit has
@@ -487,12 +487,14 @@ def slide(X, Y, E, he, weight, tgt):
     may move freely along the skin but stays on the plane of that height over it; a weak pull (SLIDE_ANCHOR) keeps
     every vertex near its anatomical place, so pasties stay on the nipple. Planes and rotations are renewed each
     round; at the end the held vertices go exactly back to their heights.
+    Separate pieces slide on their own; where that parts two that touch (ties) by more than SLIDE_PART, all is done again
+    with them tied (tied = the extra edges). A mesh whose pieces stay together is never tied (EBB: 0.4 mm at most).
     ponytail: one sparse solve of 3 x vertices unknowns per round; skipped above SLIDE_MAX welded vertices.
     -> False when it was skipped."""
     n = len(X)
     if not SLIDE_ROUNDS or n > SLIDE_MAX or not len(E):
         return False
-    Es = np.vstack([E, ties(X, E)])  # separate pieces that touch slide together (panel seams stay closed)
+    Es = E if tied is None else np.vstack([E, tied])
     i, j = Es[:, 0], Es[:, 1]
     L3 = sp.kron(laplacian(n, Es)[0], sp.identity(3), format="csr")
     d = X[i] - X[j]
@@ -523,6 +525,12 @@ def slide(X, Y, E, he, weight, tgt):
     N, P = planes()
     k = np.abs(N).sum(1) > 0
     Y[k] = P[k]
+    if tied is None:
+        T = ties(X, E)
+        gap = lambda Z: np.linalg.norm(Z[T[:, 0]] - Z[T[:, 1]], axis=1)
+        if (gap(Y) - gap(Y0) > SLIDE_PART).any():
+            Y[:] = Y0
+            return slide(X, Y, E, he, weight, tgt, T)
     return True
 
 

@@ -767,6 +767,17 @@ def check_slide_ties():
     T = fit2.ties(X, E)
     assert T.tolist() == [[1, 2]], T
     assert not len(fit2.ties(X[:2], E[:1])), "one piece"
+    # sliding takes the stretch out of the first piece: alone it would part from the second, tied it doesn't
+    X, E, no = X[:4], E[:2], np.zeros((0, 2), np.int64)
+    Y = X.copy()
+    Y[1:, 0] += 0.010
+    part = lambda Z: Z[2, 0] - Z[1, 0] - 0.001
+    alone, both, same = Y.copy(), Y.copy(), X.copy()
+    fit2.slide(X, alone, E, np.zeros(4), np.zeros(4), None, no)
+    fit2.slide(X, both, E, np.zeros(4), np.zeros(4), None)
+    fit2.slide(X, same, E, np.zeros(4), np.zeros(4), None)
+    assert part(alone) > 0.003 and part(both) < 0.001, (part(alone), part(both))
+    assert np.abs(same - X).max() < 1e-6, "nothing parts: nothing moves"
 
 
 def check_recover_names(rdar, refit):
