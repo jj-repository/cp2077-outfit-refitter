@@ -34,6 +34,8 @@ from core import (
     male_body,
     run,
     shape_cage,
+    stop_here,
+    stopped,
     xl_beside,
     xl_name,
 )
@@ -599,6 +601,7 @@ def skin_height(X, tgt, k=24, faces=False):
     for s in range(
         0, len(X), 20000
     ):  # in blocks: the k candidate triangles per point take memory
+        stop_here()
         x = X[s : s + 20000]
         ti = tree.query(x, k=k)[1]
         f = F[ti]
@@ -1365,6 +1368,8 @@ def repair_buffers(done, meshes, pack, glbs, work, wk, game, log, skipped, moves
             open(p, "wb").write(from_glb(meshes[s], *glbs[t], tmp, wk, game))
             assert not rdar.bad_buffers(*rdar.loose_mesh(p), meshes[s])
         except Exception as e:
+            if stopped():
+                raise
             os.remove(p)
             done.remove((s, t))
             skipped.append((s, "could not be rebuilt safely (%s)" % str(e)[:200]))
@@ -2970,6 +2975,8 @@ def refit_mod(
             try:
                 data = own_refit(own, from_glb_space(np.vstack(Qs)))
             except Exception as e:
+                if stopped():
+                    raise
                 skipped.append((s, "could not be written safely (%s)" % str(e)[:200]))
                 continue
             open(os.path.join(pack, t), "wb").write(data)
@@ -3013,6 +3020,8 @@ def refit_mod(
                 judge=judge,
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
+            if stopped():  # 'Stop' ends the whole outfit
+                raise
             skipped.append(
                 (s, "could not be refit (%s)" % (str(e) or type(e).__name__)[:200])
             )

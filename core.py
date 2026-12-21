@@ -287,8 +287,7 @@ _FLAGS = (
 
 def run(args, game=None, ok=None):
     """Run a tool hidden at low priority. ok: text that marks success even on a non-zero exit (WolvenKit import)."""
-    if getattr(_JOB, "cancel", None) and _JOB.cancel.is_set():
-        raise ToolError("Stopped.")
+    stop_here()
     env = dict(os.environ, **_ENV)
     if game:
         env["CP77_DIR"] = game
@@ -327,6 +326,17 @@ _JOB = threading.local()  # .cancel: the Event of the refit running in this thre
 TOOL_TIMEOUT = (
     30 * 60
 )  # ponytail: one WolvenKit / 7-Zip call; the biggest meshes seen take a few minutes
+
+
+def stopped():
+    """Was 'Stop' clicked (or the window closed) for the refit running in this thread?"""
+    return bool(getattr(_JOB, "cancel", None)) and _JOB.cancel.is_set()
+
+
+def stop_here():
+    """Called between the steps of a refit: ends it once 'Stop' was clicked."""
+    if stopped():
+        raise ToolError("Stopped.")
 
 
 def stop_tools():

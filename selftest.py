@@ -402,6 +402,51 @@ def check_install_rules(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_stop(core, refit):
+    """'Stop' in the middle of fitting one piece ends the fit within a step, and the outfit with it."""
+    import threading
+    import numpy as np
+
+    keep = refit.surface
+    steps, cancel = [], threading.Event()
+    try:
+        g = np.linspace(-0.2, 0.2, 60)
+        P = np.array([[x, y, 0.0] for x in g for y in g])
+        F = np.array([[i * 60 + j, i * 60 + j + 1, i * 60 + 60 + j] for i in range(59) for j in range(59)])
+        tree = refit.cKDTree(P[F].mean(1))
+
+        def surface(spec):  # a flat "body"; 'Stop' is clicked during the third step
+            steps.append(1)
+            if len(steps) == 3:
+                cancel.set()
+            return P, np.tile([0.0, 0.0, 1.0], (len(P), 1)), F, tree
+
+        refit.surface = surface
+        core._JOB.cancel = cancel
+        try:
+            for _ in range(50):
+                refit.skin_height(P + [0, 0, 0.01], "flat")
+            assert False, "the fit went on after 'Stop'"
+        except core.ToolError as e:
+            assert str(e) == "Stopped." and len(steps) == 3, (e, len(steps))
+        steps.clear()
+        cancel.clear()
+        import fit2
+
+        rim, fit2.rim_vertices = fit2.rim_vertices, lambda spec: np.zeros(len(P))
+        try:
+            for _ in range(50):
+                fit2.bind(P + [0, 0, 0.01], "flat")
+            assert False, "fit2 went on after 'Stop'"
+        except core.ToolError:
+            assert len(steps) == 3, len(steps)
+        finally:
+            fit2.rim_vertices = rim
+    finally:
+        core._JOB.cancel = None
+        refit.surface = keep
+
+
 def check_damaged_list(core):
     """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
     that can't be opened stops the install instead of being written over."""
@@ -3641,6 +3686,12 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL install / uninstall rules: %s" % (e,))
         fails.append("install rules")
+    try:
+        check_stop(core, __import__("refit"))
+        log("'Stop' ends a fit between its steps OK")
+    except (AssertionError, core.ToolError) as e:
+        log("FAIL 'Stop' during a fit: %s" % (e,))
+        fails.append("stop")
     try:
         check_damaged_list(core)
         log("damaged uninstall list is kept and named OK")
