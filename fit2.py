@@ -641,7 +641,9 @@ def attach(X, Y, E, Pa, Da):
     rhs = np.zeros_like(Y)
     rhs[m] = HARD * (X[m] + Da[k[m]] - Y[m])
     lu = spl.splu((laplacian(len(X), E)[0] + sp.diags(c + (le / ATTACH_FADE) ** 2)).tocsc())
-    Y += np.column_stack([lu.solve(rhs[:, i]) for i in range(3)])
+    D = np.column_stack([lu.solve(rhs[:, i]) for i in range(3)])
+    d = np.linalg.norm(D, axis=1)  # the tail of the fade (under 12 % of the largest move: 1 mm of 8) is no move
+    Y += D * np.where(m, 1, np.clip(d / max(d.max(), 1e-12) / 0.12 - 1, 0, 1))[:, None]
     return int(m.sum())
 
 
@@ -1398,6 +1400,14 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             ink_lift(Y, A, ink, bt, wi, vis, whole, lab, rig, inv[F] if len(E) else None, X, shown or [tgt], rise)
         return h
 
+    def clr_moved(Y0, rise0):  # -> clr after a step that moved part of the garment: the rest stays as in Y0. Lifted once more,
+        # a narrow cleavage rose a little further and turned 2 triangles: the guard undid a strap's hold for it (Ishtar)
+        m = (Y != Y0).any(1)
+        m |= np.isin(lab, [c for c in rig if m[lab == c].any()])
+        h = clr()
+        Y[~m], rise[~m] = Y0[~m], rise0[~m]
+        return h & m
+
     hit = clr()
     # ... and never at the price of clipping: a rigid part that still has visible vertices inside a shown shape
     # gets the soft fit after all
@@ -1422,7 +1432,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         else 0
     )
     if followed:
-        hit |= clr()
+        hit |= clr_moved(Yg, riseg)
         if not guard(X, Yg, Y, inv[F] if len(E) else None, h0, judge or shown or [tgt], bt):
             Y[:], hit, rise[:], followed = Yg, hitg, riseg, 0
     held = 0
@@ -1430,7 +1440,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         Yg, hitg, riseg = Y.copy(), hit.copy(), rise.copy()
         held = attach(X, Y, E, *anchor)
         if held:
-            hit |= clr()
+            hit |= clr_moved(Yg, riseg)
             if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt):
                 Y[:], hit, rise[:], held = Yg, hitg, riseg, 0
     chest, butt = extra if isinstance(extra, tuple) else (extra, 0.0)
