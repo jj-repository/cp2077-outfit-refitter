@@ -1845,14 +1845,18 @@ def _seq(n, scalar=False):
     return [n.value] if scalar and isinstance(n, yaml.ScalarNode) else []
 
 
-def _plain(n):
-    """A node as plain data, every scalar a string (ArchiveXL reads every value as text)."""
+def _plain(n, left):
+    """A node as plain data, every scalar a string (ArchiveXL reads every value as text). left: [how many nodes one file
+    may still have]: 400 bytes of repeated parts ('*a') in each other would else fill the memory."""
     import yaml
 
+    left[0] -= 1
+    if left[0] < 0:
+        raise ValueError("it repeats its parts far too often")
     if isinstance(n, yaml.SequenceNode):
-        return [_plain(x) for x in n.value]
+        return [_plain(x, left) for x in n.value]
     if isinstance(n, yaml.MappingNode):
-        return {str(_plain(k)): _plain(v) for k, v in n.value}
+        return {str(_plain(k, left)): _plain(v, left) for k, v in n.value}
     return n.value
 
 
@@ -1886,6 +1890,7 @@ def xl_info(files, log=lambda m: None):
         return info
     scopes, raw, links = {}, [], []
     for f in files:
+        left = [200000]
         try:
             res = _get(yaml.compose(xl_text(f), Loader=yaml.BaseLoader), "resource")
             got = (
@@ -1911,7 +1916,7 @@ def xl_info(files, log=lambda m: None):
                 )
             for k, v in _pairs(_get(res, "fix")):
                 if isinstance(v, yaml.MappingNode):
-                    got[3][norm_path(k)] = _plain(v)
+                    got[3][norm_path(k)] = _plain(v, left)
             pn = _get(res, "patch")
             ents = (
                 [(getattr(_get(e, "source"), "value", None), e) for e in pn.value]

@@ -193,6 +193,53 @@ def check_variants(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_hard_files(core, refit):
+    """Files that are hard to read: an .xl that repeats itself endlessly is named and passed over at once; a tattoo layer
+    that failed once is read again next time, one that always fails only three times."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_hard_")
+    keep, said = (core.run, core.vanilla_sources, core.DATA), []
+    try:
+        core.DATA = os.path.join(t, "data")
+        lines = ["a0: &a0 [x,x,x,x,x,x,x,x,x]"] + ["a%d: &a%d [%s]" % (i, i, ",".join(["*a%d" % (i - 1)] * 9)) for i in range(1, 6)]
+        few = "a: &a {names: [x, y]}\nresource:\n  fix:\n    base\\b.mesh: *a\n    base\\c.mesh: *a\n"
+        for name, text in ("bomb", "\n".join(lines) + "\nresource:\n  fix:\n    base\\x.mesh:\n      names: *a5\n"), ("few", few):
+            with open(os.path.join(t, name + ".xl"), "w") as f:
+                f.write(text)
+        info = refit.xl_info([os.path.join(t, n) for n in ("bomb.xl", "few.xl")], said.append)
+        assert info["unreadable"] == ["bomb.xl"] and "bomb.xl" in said[0], (info["unreadable"], said)
+        assert info["fix"] == {p: {"names": ["x", "y"]} for p in ("base\\b.mesh", "base\\c.mesh")}, info["fix"]
+        names, fail, calls = core.bodies()["decals"], [], []
+
+        def tool(args, game=None, ok=None):
+            if args[1] == "unbundle":
+                for n in names:
+                    p = os.path.join(args[4], n + ".morphtarget")
+                    os.makedirs(os.path.dirname(p), exist_ok=True)
+                    open(p, "w").close()
+                return
+            calls.append(1)
+            if os.path.basename(args[2]) in fail:
+                raise RuntimeError("made up")
+            open(os.path.join(args[4], os.path.basename(args[2]) + ".glb"), "w").close()
+
+        core.run, core.vanilla_sources = tool, lambda g: [t]
+        first = os.path.basename(names[0]) + ".morphtarget"
+        for always in False, True:
+            d, fail[:], calls[:] = os.path.join(t, "cage%d" % always), [first], []
+            os.makedirs(d)
+            got = []
+            for _ in range(5):
+                core.ensure_decals(d, "vanilla", [t], t, "wk", said.append)
+                got.append(len(os.listdir(os.path.join(d, "decals"))))
+                if not always:
+                    fail.clear()
+            n = len(names)
+            assert (got, len(calls)) == (([n - 1] * 5, 3 * n) if always else ([n - 1] + [n] * 4, 2 * n)), (always, got, len(calls))
+    finally:
+        core.run, core.vanilla_sources, core.DATA = keep
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_exe(core, gui):
     """What only shows in the .exe: a name with letters the codepage of a redirected output lacks doesn't stop the command
     line, and the language check needs no source files."""
@@ -5799,6 +5846,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError, UnicodeError) as e:
         log("FAIL output into a file, self-test in the .exe: %r" % (e,))
         fails.append("exe")
+    try:
+        check_hard_files(core, __import__("refit"))
+        log("an .xl that repeats itself endlessly, a tattoo layer that failed once OK")
+    except (AssertionError, OSError, RuntimeError) as e:
+        log("FAIL an .xl that repeats itself endlessly / a tattoo layer that failed once: %s" % (e,))
+        fails.append("hard files")
     try:
         check_variants(core)
         log("download-variant selection OK")

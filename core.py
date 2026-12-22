@@ -859,10 +859,15 @@ def ensure_decals(d, key, sources, game, wk, log):
     the 'decals' folder of cage folder d: the body mod's own versions (read from sources[0], its archive or download),
     the base game's where it ships none (the game shows those on it). Each is its .morphtarget (what V's .ent shows)
     or, where WolvenKit can't export that (Angel, Siren, Ishtar), its .mesh. Read once ('decals.txt': own / game per
-    layer); without them (WolvenKit fails) the fit goes on without that surface and tries again next time."""
-    od = os.path.join(d, "decals")
+    layer); without them (WolvenKit fails) the fit goes on without that surface and tries again next time. When only
+    some layers fail they are read again the next two times ('failed N'), then left: some mods' files never work."""
+    od, tries = os.path.join(d, "decals"), 0
     if os.path.isfile(od + ".txt"):
-        return
+        with open(od + ".txt", encoding="utf-8") as f:
+            m = re.search(r"^failed (\d+)", f.read(), re.M)
+        tries = int(m[1]) if m else 3
+        if tries >= 3:
+            return
     names = bodies().get("decals_male" if male_body(key) else "decals", [])
     if not names:
         return
@@ -900,12 +905,15 @@ def ensure_decals(d, key, sources, game, wk, log):
                         os.remove(g)
         if bad:
             log(NO_DECALS % body_name(key))
-        open(od + ".txt", "w", encoding="utf-8").write("".join(got))
+            got.append("failed %d\n" % (tries + 1))
+        with open(od + ".txt", "w", encoding="utf-8") as f:
+            f.write("".join(got))
     except (RuntimeError, OSError, ToolError):
         if stopped():
             raise
         log(NO_DECALS % body_name(key))
         shutil.rmtree(od, ignore_errors=True)
+        _drop(od + ".txt")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 
