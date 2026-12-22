@@ -32,7 +32,7 @@ CHEST_SHAPES = ("", "natural", "normal")  # 'Chest shape' of an outfit: automati
 
 
 def pasties_value(on, text):
-    """'Move pasties up / down' as whole mm: 0 when the box is unticked or the text is no number; else the number
+    """'Move pasties up / down' or 'sideways' as whole mm: 0 when the box is unticked or the text is no number; else the number
     rounded and kept within -30 .. +30."""
     if not on:
         return 0
@@ -2372,6 +2372,7 @@ def run_batch(
     chest="",
     pick=None,
     one_archive=False,
+    pasties_side=0,
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -2385,6 +2386,7 @@ def run_batch(
     make_zip: also pack each refit into its own zip (archive/pc/mod/...) for Vortex / Mod Organizer 2.
     chest_room: 'Adjust room at the chest' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod.
+    pasties_side: the same sideways (positive = outwards on both sides).
     butt_room: 'Adjust room at the butt' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
     chest: 'Chest shape', one of CHEST_SHAPES for all or {input: one}, see refit.refit_mod. With a choice an outfit made
     for tag isn't left out: its tops are refit to the body's other chest shape.
@@ -2515,6 +2517,7 @@ def run_batch(
                 left_out,
                 warns,
                 butt_room=butt_room,
+                pasties_side=pasties_side,
                 chest=chests.get(inp) or "",
                 other_name=other,
             )
@@ -2541,6 +2544,7 @@ def run_batch(
                 chest_room=chest_room,
                 pasties_shift=pasties_shift,
                 butt_room=butt_room,
+                pasties_side=pasties_side,
             )
             if res and stage:  # everything else happens once all are made, in _one_archive
                 os.rename(os.path.join(work, "pack"), os.path.join(stage, str(i)))
@@ -2760,11 +2764,11 @@ def refit_again(
             todo.pop((to, r["source"], pack), None)
             todo[to, r["source"], pack] = r  # two refits of one download (for two bodies): once, as the newer one was made
     groups = {}  # run_batch takes these options once for all its outfits
-    keys = ("replace_own", "copy_moves", "chest_room", "pasties_shift", "butt_room")
+    keys = ("replace_own", "copy_moves", "chest_room", "pasties_shift", "butt_room", "pasties_side")
     for (to, _, pack), r in todo.items():
         groups.setdefault((to, pack) + tuple(r.get(k) or 0 for k in keys), []).append(r)
     done = 0
-    for (to, pack, own, moves, chest_room, pasties, butt), rs in groups.items():
+    for (to, pack, own, moves, chest_room, pasties, butt, aside), rs in groups.items():
         if cancel.is_set():
             break
         each = lambda k: {p: r.get(k) for r in rs for p in _parts_of(r)}
@@ -2790,6 +2794,7 @@ def refit_again(
                 each("chest"),
                 each("pick"),
                 pack and "whole",
+                aside,
             )
         except ToolError as e:  # e.g. the body mod is not found: the others may still work
             if cancel.is_set():

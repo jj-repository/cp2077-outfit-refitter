@@ -628,6 +628,7 @@ def build(session, settings, game, out, outfits, refits):
         L.append("Room at the chest: %s" % ("%+.1f mm" % settings["chest_room"] if settings.get("chest_room") else "not adjusted"))
         L.append("Room at the butt: %s" % ("%+.1f mm" % settings["butt_room"] if settings.get("butt_room") else "not adjusted"))
         L.append("Move pasties up / down: %s" % ("%+d mm" % settings["pasties_shift"] if settings.get("pasties_shift") else "not moved"))
+        L.append("Move pasties sideways: %s" % ("%+d mm" % settings["pasties_side"] if settings.get("pasties_side") else "not moved"))
         L.append("Output folder: %s" % out)
         L.append("Game folder: %s" % game)
         wk = core.wk_exe()

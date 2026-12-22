@@ -470,6 +470,9 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   exactly as in the single refit, else nothing is written. The name says how many outfits are in it
   (`!!!AngelRefit_3_outfits_<checksum>.archive`); the same outfits give the same name. The uninstall list keeps how each
   outfit was made, so *Refit again* makes the whole file again, and only when none of its outfits fails.
+- **Move pasties sideways** (the second value of the same option; `refit.shift_aside`, `--pasties-side`): the same pieces
+  slide -30 .. +30 mm away from the body's middle, mirrored left / right, each as a rigid body at its own height; a second
+  small fit then clears the shapes the game shows there. A piece that spans both breasts is left alone.
 - **Normals and tangents** turn with the per-vertex rotation of the deformation (`fit2.rotations`).
 - **Fit report** per mesh in the log (`fit2.report`): % inside the shown body, lowest / median clearance, worst edge
   stretch, triangles turned, layer flips, rigid parts.

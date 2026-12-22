@@ -3,7 +3,7 @@ r"""Outfit Refitter: refit Cyberpunk 2077 clothing mods to the body mod you use.
 outfit_refitter.py [outfit ...]                      open the window (files dropped on the exe are pre-added)
 outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file TAG=FILE] [--install] [--out DIR]
                    [--game DIR] [--replace-own] [--copy-moves] [--zip] [--one-archive] [--chest-room MM] [--butt-room MM]
-                   [--pasties-shift MM] [--chest-shape natural|normal]
+                   [--pasties-shift MM] [--pasties-side MM] [--chest-shape natural|normal]
     --body: the body to refit to, --from: the body the outfit is made for (vanilla, angel, eve; default vanilla),
     --body-file: a body's .archive or download when it is not installed in the game,
     --replace-own: also refit parts the outfit already has a version for that body of, and replace that version,
@@ -14,6 +14,7 @@ outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file 
     --chest-room: room at the chest in mm, -2 .. +6 (positive = looser, negative = tighter; default 0),
     --butt-room: room at the butt in mm, -2 .. +6 (the same as --chest-room, around the butt),
     --pasties-shift: move pasties (small chest pieces) along the skin, -30 .. +30 mm (positive = up; default 0),
+    --pasties-side: the same sideways, on both breasts alike (positive = outwards, negative = towards the middle),
     --chest-shape: natural = fit the tops to the body's natural chest and let the game show it, normal = use the body's
     normal chest also for outfits made for another chest shape (default: what the outfit asks for). With it, --from may
     be the same body as --body: only the tops whose chest shape changes are refit.
@@ -37,7 +38,7 @@ def cli_refit(a):
     s = core.load_settings()
     game = opt(a, "--game") or s.get("game") or core.find_game()
     tag = opt(a, "--body", "angel")
-    valued = ("--game", "--body", "--out", "--from", "--body-file", "--chest-room", "--butt-room", "--pasties-shift", "--chest-shape")
+    valued = ("--game", "--body", "--out", "--from", "--body-file", "--chest-room", "--butt-room", "--pasties-shift", "--pasties-side", "--chest-shape")
     files = [
         x
         for i, x in enumerate(a)
@@ -74,6 +75,7 @@ def cli_refit(a):
         butt_room=core.chest_room_value(True, opt(a, "--butt-room", "0")),
         chest=chest,
         one_archive="--one-archive" in a,
+        pasties_side=core.pasties_value(True, opt(a, "--pasties-side", "0")),
     )
     return cli_result(core, res, game)
 

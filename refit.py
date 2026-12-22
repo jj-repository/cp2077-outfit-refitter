@@ -870,6 +870,46 @@ def crush_zone(spec):
     return _CORR[k]
 
 
+def shift_aside(Ps, Qs, Fs, info, tgt, shown, out, ink):
+    """'Move pasties sideways' for the refit positions Qs of one LOD (Ps: before the refit) and the fit2.fit info, both
+    changed in place. -> True when the mesh is a small chest piece and was moved. As 'up / down' (fit2.shift_pieces):
+    the skin point under each breast's piece walks `out` m along the surface, away from the body's middle (negative:
+    towards it), the piece follows as a rigid body and every vertex keeps its own height. Then a fit from the target body
+    to itself clears the body shapes the game shows there.
+    ponytail: a second small fit, because fit2.shift_pieces only knows up; one walk for both once fit2 takes it"""
+    import fit2
+
+    cut = np.cumsum([len(Q) for Q in Qs])[:-1]
+    Y0, bt = np.vstack(Qs), fit2.base(tgt)
+    pieces = fit2.chest_pieces(Y0, bt)
+    F = np.vstack([f + o for f, o in zip(Fs, np.r_[0, cut])]) if all(f is not None for f in Fs) else None
+    if not pieces or F is not None and any(m[F].any(1).sum() != m[F].all(1).sum() for m in pieces):
+        return False  # (one piece across both breasts: moving its halves apart would tear it)
+    Y, turn = Y0.copy(), np.tile(np.eye(3), (len(Y0), 1, 1))
+    for m in pieces:
+        way = np.array([np.sign(out * Y0[m, 0].mean()), 0.0, 0.0])
+        b = fit2.bind(Y0[m].mean(0)[None], bt)
+        p0, n0 = b["q"][0], b["n"][0]
+        p, n = p0, n0
+        for _ in range(int(round(abs(out) / 0.001))):
+            t = way - (way @ n) * n
+            b = fit2.bind((p + 0.001 * t / max(np.linalg.norm(t), 1e-6))[None], bt)
+            p, n = b["q"][0], b["n"][0]
+        k = int(m.sum())
+        _, q, nz, _ = fit2.height(fit2.rotate(Y0[m] - p0, np.tile(n0, (k, 1)), np.tile(n, (k, 1))) + p, bt)
+        Y[m] = q + nz * fit2.height(Y0[m], bt)[0][:, None]
+        turn[m] = fit2.rotate(np.eye(3), np.tile(n0, (3, 1)), np.tile(n, (3, 1))).T
+    new, more = fit2.fit(np.split(Y, cut), Fs, tgt, tgt, shown, slide_ok=False, ink=ink)
+    sq = info.get("squashed")
+    for i, (Q, t) in enumerate(zip(new, np.split(turn, cut))):
+        info["rot"][i] = more["rot"][i] @ t @ info["rot"][i]
+        info["lifted"][i] = info["lifted"][i] | more["lifted"][i]
+        if sq and sq[i] is not None:
+            sq[i] = sq[i] + Q - Qs[i]
+        Qs[i] = Q
+    return True
+
+
 def refit_lods(
     parts, src, tgt, inner=None, shown=None, extra=0.0, shift=0.0, notes=None, anchor=None, judge=None, ink=True
 ):
@@ -878,6 +918,7 @@ def refit_lods(
     together (shared seams stay closed). shown: target body shapes to clear (default [tgt]). A part may carry
     'delta': its GarmentSupport morph (squashed minus rest); the squashed shape is then made from the rest result
     in the same fit (fit2.squashed). Whether the mesh slides along the skin is decided once, for its first LOD.
+    shift: 'Move pasties up / down' in m, or (up, outwards) for 'sideways' too (shift_aside).
     notes: a list that gets 'shifted' (a small chest piece was moved), 'slide: too big' (sliding skipped).
     anchor: (points, moves) of a hard part of the outfit this mesh must stay on (fit2.attach).
     ink: keep the garment over the target's tattoo / scar decal layer (decal_layer); False for a skin mesh.
@@ -889,6 +930,7 @@ def refit_lods(
     sqs, slide_ok = [None] * len(parts), None
     pushed = lifted = rigid = 0
     bs = fit2.base(src)
+    shift, aside = shift if isinstance(shift, tuple) else (shift, 0.0)
     for lod in sorted({p["lod"] for p in parts}):
         ix = [i for i, p in enumerate(parts) if p["lod"] == lod]
         grp = [parts[i] for i in ix]
@@ -924,6 +966,8 @@ def refit_lods(
             notes.append(("attached", info["attached"]))
         if slide_ok is None and all(p.get("F") is not None for p in grp):
             slide_ok = info["slid"] is True  # the other LODs of this mesh follow
+        if aside and shift_aside([p["P"] for p in grp], Qs, [p.get("F") for p in grp], info, tgt, shown, aside, decal_layer(tgt) if ink else None):
+            info["shifted"] = True
         if notes is not None and info.get("shifted"):
             notes.append("shifted")
         if (
@@ -2894,6 +2938,7 @@ def refit_mod(
     incomplete=None,
     warnings=None,
     butt_room=0,
+    pasties_side=0,
     chest="",
     other_name="",
 ):
@@ -2910,7 +2955,8 @@ def refit_mod(
     chest_room: 'Adjust room at the chest' in mm (-2 .. +6, 0 = the normal fit): every part over the chest sits that
     much further from the skin (negative: closer, never below the hard minimum), see fit2.chest_room (fit 2.0 only).
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, positive = up): meshes that are small chest pieces
-    (fit2.chest_pieces) slide that far along the skin; the log names them (fit 2.0 only).
+    (fit2.chest_pieces) slide that far along the skin; the log names them (fit 2.0 only). pasties_side: the same
+    sideways, away from the body's middle on both sides (negative: towards it).
     butt_room: 'Adjust room at the butt' in mm (-2 .. +6), the same around the butt (fit2.chest_room with
     butt_tips).
     chest: 'Chest shape': "" = the shape the outfit's own files ask for; "natural" = tops are fit to the body's natural
@@ -2932,6 +2978,7 @@ def refit_mod(
     sx, tx = xl_name(src_body), xl_name(tgt)
     # fit2.fit's room: a plain number (the chest) as before, (chest, butt) only when the butt is adjusted
     room = (chest_room / 1000.0, butt_room / 1000.0) if butt_room else chest_room / 1000.0
+    slide_by = (pasties_shift / 1000.0, pasties_side / 1000.0)
     if butt_room:
         log("  Room at the butt: %+.1f mm" % butt_room)
     src, glbd, raw, pack = (
@@ -3304,7 +3351,7 @@ def refit_mod(
                     inner,
                     shown,
                     room,
-                    pasties_shift / 1000.0,
+                    slide_by,
                     ink=not skin,
                 )[:3]
             else:
@@ -3352,7 +3399,7 @@ def refit_mod(
                 red_cap,
                 stats,
                 room,
-                pasties_shift / 1000.0,
+                slide_by,
                 not skin,
                 judge=judge,
             )
@@ -3366,7 +3413,7 @@ def refit_mod(
                 os.remove(tglb)
             continue
         glbs[t] = (g2, tglb)
-        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, pasties_shift / 1000.0, not skin), stats, judge)
+        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, slide_by, not skin), stats, judge)
         log(
             "  %s: %d vertices moved, %d pushed out of the skin%s%s"
             % (
@@ -3388,8 +3435,12 @@ def refit_mod(
                 )
             if stats.get("shifted"):
                 log(
-                    "    a small chest piece: moved %d mm %s along the skin"
-                    % (abs(pasties_shift), "up" if pasties_shift > 0 else "down")
+                    "    a small chest piece: moved %s along the skin"
+                    % " and ".join(
+                        "%d mm %s" % (abs(v), w[v > 0])
+                        for v, w in ((pasties_shift, ("down", "up")), (pasties_side, ("inwards", "outwards")))
+                        if v
+                    )
                 )
         shutil.copy(meshes[s], os.path.join(pack, t))
         done.append((s, t))

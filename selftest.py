@@ -860,7 +860,7 @@ def fake_batch(core, refit, t, tag="angel"):
         with open(os.path.join(work, "new"), "w") as f:
             f.write(words)
         name = core.free_name(f.name, name, k["other_name"], pre, out, game)
-        run.made.append((words, src, tgt, a[6:10] + (k["butt_room"], k["chest"])))
+        run.made.append((words, src, tgt, a[6:10] + (k["butt_room"], k["pasties_side"], k["chest"])))
         for w in words.split():  # what WolvenKit packs: a file for each word
             os.makedirs(os.path.join(work, "pack", "m"), exist_ok=True)
             with open(os.path.join(work, "pack", "m", w + ".mesh"), "w") as f2:
@@ -885,6 +885,35 @@ def fake_batch(core, refit, t, tag="angel"):
 
     run.made = []  # what refit_mod got: (words, src, tgt, options)
     return run, game, out
+
+
+def check_aside(src, tgt):
+    """'Move pasties sideways': a flat patch over each breast tip goes the same way outwards / inwards on both sides, at its
+    own height; one patch across both breasts is left alone. -> text"""
+    import fit2, numpy as np, refit
+
+    P, N, F = refit.surface(src)[:3]
+    near = np.linalg.norm(P[:, None] - refit.breast_tips(src)[None], axis=2).min(1) < 0.02
+    ids, f = np.unique(F[near[F].all(1)], return_inverse=True)
+    V, f = P[ids] + N[ids] * 0.001, f.reshape(-1, 3)
+    right, said = V[:, 0] > 0, []
+
+    def fit(move, f=f):
+        notes = []
+        return refit.refit_lods([dict(lod=1, P=V, F=f)], src, tgt, shift=move, notes=notes)[0][0], "shifted" in notes
+
+    Q0 = fit(0.0)[0]
+    for mm in 6, -6:
+        Q, moved = fit((0.0, mm / 1000.0))
+        d = [(Q[s] - Q0[s]).mean(0) * 1000 * (1 if s is right else -1, 1, 1) for s in (right, ~right)]
+        dh = np.abs(fit2.height(Q, tgt)[0] - fit2.height(Q0, tgt)[0]).max() * 1000
+        said.append("%+d mm: right %+.1f, left %+.1f, height change %.2f" % (mm, d[0][0], d[1][0], dh))
+        assert moved and dh < 0.3, said
+        for v in d:
+            assert v[0] * mm > 0 and 4.5 < np.linalg.norm(v) < 7 and abs(v[0]) > 2 * abs(v[1]), said
+    join = np.vstack([f, [np.nonzero(right)[0][0], np.nonzero(~right)[0][0], np.nonzero(~right)[0][1]]])
+    assert not fit((0.0, 0.006), join)[1], "a piece across both breasts was pulled apart"
+    return "; ".join(said)
 
 
 def check_chest_shape(refit):
@@ -1326,7 +1355,7 @@ def check_versions(core, refit, gui):
         assert [m[0] for m in run.made] == ["belt dress red"], run.made
         # the worker asks the window and waits for the answer
         q, seen = __import__("queue").Queue(), {}
-        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-2]) or []
+        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-3]) or []
         th = threading.Thread(target=gui.App.work, daemon=True, args=(
             q, [names], "angel", game, out, False, {}, None, threading.Event(), made, False, False, False, 0.0, 0, 0.0, {}))
         try:
@@ -1373,7 +1402,7 @@ def check_again(core, refit, gui):
         log = lambda m: None
         dress, gone, bad = outfit("Dress.archive", "dress"), outfit("Gone.archive", "gone"), outfit("Bad.archive", "bad")
         a, b = outfit("a\\Top.archive", "topA"), outfit("b\\Top.archive", "topB")
-        run([dress], True, log, "eve", chest="natural", chest_room=2.0, butt_room=1.0, pasties_shift=7, replace_own=True)
+        run([dress], True, log, "eve", chest="natural", chest_room=2.0, butt_room=1.0, pasties_shift=7, pasties_side=-3, replace_own=True)
         run([gone, bad], True, log)
         for p in a, b, a:  # one after the other, not in one list
             run([p], True, log)
@@ -1416,8 +1445,8 @@ def check_again(core, refit, gui):
         kinds = {core.shown_name(r[0]): core.outcome(r)[0] for r in res}
         assert kinds == {"Dress": "done", "Gone": "failed", "Old": "failed", "Bad": "failed", "Top": "done"}, (kinds, msgs)
         opts = {m[0]: m[1:] for m in run.made}
-        assert opts["dress new"] == ("eve", "ebb", (True, False, 2.0, 7, 1.0, "natural")), opts
-        assert opts["topA"] == ("vanilla", "ebb", (False, False, 0.0, 0, 0.0, "")), opts
+        assert opts["dress new"] == ("eve", "ebb", (True, False, 2.0, 7, 1.0, -3, "natural")), opts
+        assert opts["topA"] == ("vanilla", "ebb", (False, False, 0.0, 0, 0.0, 0, "")), opts
         now = read()
         assert now.pop("!!!EbbRefit_Dress.archive") == "dress new" and "!!!AngelRefit_Dress.archive" not in now, now
         for n in "Gone", "Old", "Bad":
@@ -5386,6 +5415,12 @@ def main(a):
                 log("     (a known limit of %s: bodies.json 'known_limits')" % t)
             elif not ok:
                 fails.append("fit %s: %s" % (t, name))
+        if not core.male_body(t):
+            try:
+                log("OK   move pasties sideways, %s: %s" % (t, check_aside(cages[v], cages[t])))
+            except Exception as e:
+                log("FAIL move pasties sideways, %s: %r" % (t, e))
+                fails.append("pasties sideways %s" % t)
 
     if not tags and only in ("", "xl"):  # no body to read: say so loudly, never a plain PASSED (a run on a game without Angel / EVE)
         skipped.append(
