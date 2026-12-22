@@ -589,6 +589,7 @@ python outfit_refitter.py --refit "Some Outfit-ANGEL.archive" --from angel --bod
 
 `--body`: the body to refit to; `--from`: the body the outfit is made for (`vanilla`, `angel`, `eve`; default
 `vanilla`); `--body-file TAG=FILE`: a body's `.archive` or download when it is not installed in the game;
+`slimthin` (SLIM THIN, Nexus 33451: one entry for its VTK and its KS-UV download) is not offered in the window yet;
 `--replace-own`: also refit and replace the outfit's own version for that body; `--copy-moves`: clothes move with the body. Bodies with the switch `weights_differ` (Ishtar, ELEGY, Songbird, Lush) always get it.
 
 ### Building the Windows version

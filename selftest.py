@@ -1581,6 +1581,45 @@ def check_body_words(refit):
     )
 
 
+def check_slim_thin(core, refit):
+    """SLIM THIN (Nexus 33451): both downloads (VTK, KS-UV) are found as the one body, no other body takes them, its refits
+    are named _slim_thin (its .xl registers that body type), and a mesh that is only called 'slim' is still clothing."""
+    files = ["!!_MIZZYDIZZY_SLIM_THIN_BODY_VTK.archive", "005_MIZZYDIZZY_SLIM_THIN_BODY_UV.archive"]
+    real = core.rdar.Rdar
+
+    class Fake:
+        def __init__(self, path):
+            pass
+
+        def hashes(self):
+            return {real_hash}
+
+    real_hash = core.rdar.fnv(core.body_meshes("slimthin")[0])
+    game = tempfile.mkdtemp(prefix="outfitrefit_slim_")
+    core.rdar.Rdar = Fake
+    try:
+        md = core.mod_dir(game)
+        os.makedirs(md)
+        for f in files:
+            p = os.path.join(md, f)
+            open(p, "wb").close()
+            got = [t for t in core.bodies()["bodies"] if core.find_body_archive(game, t) == p]
+            assert got == ["slimthin"], (f, got)
+            os.remove(p)
+    finally:
+        core.rdar.Rdar = real
+        shutil.rmtree(game, ignore_errors=True)
+    for name in ("SLIM THIN BODY (KS-UV) 33451 4", "Some Dress - Slim_Thin", "!!!SlimthinRefit_x"):
+        assert (core.guess_body([name]) or ("", None))[1] == "slimthin", name
+    assert core.guess_body(["Slim Jeans"]) is None
+    m = ["d\\top_base_body.mesh", "d\\top_slim_thin.mesh", "e\\jeans_slim.mesh"]
+    fam = {"d\\top_{body}.mesh"}
+    jobs, _ = refit.plan_jobs(dict.fromkeys(m[:1] + m[2:], ""), fam, "base_body", core.xl_name("slimthin"))
+    assert sorted(jobs) == [(m[0], m[1]), (m[2], m[2])], jobs
+    jobs, skipped = refit.plan_jobs(dict.fromkeys(m, ""), fam, "base_body", "angel")
+    assert m[1] in {k for k, _ in skipped} and len(jobs) == 2, (jobs, skipped)
+
+
 def check_male_target(core, refit):
     """A male V target (bodies.json sex m: Gymfiend) refits the outfit's male meshes and skips its female ones, with
     ArchiveXL {gender} = m; a female target the other way round. Source and target must be the same V."""
@@ -4340,6 +4379,12 @@ def main(a):
     except AssertionError as e:
         log("FAIL meshes named for other body mods / silent skips: %s" % (e,))
         fails.append("body words")
+    try:
+        check_slim_thin(core, __import__("refit"))
+        log("SLIM THIN body: both downloads found, refits named _slim_thin OK")
+    except AssertionError as e:
+        log("FAIL SLIM THIN body: %s" % (e,))
+        fails.append("slim thin")
     try:
         check_male_target(core, __import__("refit"))
         log(

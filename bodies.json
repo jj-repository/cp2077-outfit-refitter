@@ -217,6 +217,15 @@
       "weld_seams": true,
       "known_limits": ["correspondence keeps the bone weights (chest)", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers"]
     },
+    "slimthin": {
+      "held": "not tested in game yet",
+      "name": "SLIM THIN Body (VTK / KS-UV)",
+      "xl": "slim_thin",
+      "archives": ["*SLIM_THIN_BODY*.archive"],
+      "match": "fill",
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/33451",
+      "hints": ["slim thin", "slim_thin", "slimthin"]
+    },
     "vanilla_male": {
       "held": "male V: not tested in game yet",
       "name": "Vanilla male (normal body)",
