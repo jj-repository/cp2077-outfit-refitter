@@ -3802,11 +3802,11 @@ def xl_case(core, rdar, wk, game, tags, barch, out, log, fails):
     calls, real, seen = [], refit.buffer_gate, []
     say = lambda m: (seen.append(m), log("    | " + m))
 
-    def gate(arch, src_of, patched=None):
+    def gate(arch, src_of, patched=None, *more):
         calls.append(
             (patched, real(arch, src_of, set()))
         )  # the same archive with nothing counted as patched
-        return real(arch, src_of, patched)
+        return real(arch, src_of, patched, *more)
 
     def refit_it(inp, tag, dest):
         seen[:], calls[:] = [], []
