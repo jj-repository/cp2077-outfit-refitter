@@ -774,6 +774,45 @@ def ensure_decals(d, key, sources, game, wk):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
+def ensure_legs(d, key, sources, game, wk):
+    """V's lower legs and feet as the game shows them on body key, as glbs in the 'legs' folder of cage folder d: the
+    full body's own lower legs are a stand-in, the game shows a legs mesh by the shoes worn (l0_000_pwa_base__*.mesh,
+    from the knee down). All the body mod's own (read from sources[0]), and the base game's (bodies.json 'legs') where
+    it ships none of that name: Solo Ultimate's flat legs stand up to 3.4 mm out of its full body's shins, Lush's heel
+    legs up to 7 mm, the game's flat legs up to 3.3 mm out of Siren's (Angel's own match its full body within 0.6 mm
+    above the ankle). Read once ('legs.txt': own / game per mesh); without them (WolvenKit fails) the fit goes on
+    without that surface and tries again next time."""
+    od = os.path.join(d, "legs")
+    if os.path.isfile(od + ".txt"):
+        return
+    names = [] if male_body(key) else bodies().get("legs", [])
+    tmp = tempfile.mkdtemp(prefix="legs_", dir=_work_root())
+    try:
+        ub = os.path.join(tmp, "x")
+        own = []
+        if names and not bodies()["bodies"][key].get("game"):
+            s = body_archive_in(sources[0], os.path.join(tmp, "dl"), key)
+            leg = os.path.dirname(names[0]) + "\\l0_000_pwa_base__"
+            run([wk, "unbundle", s, "-o", ub, "-r", "^" + re.escape(leg) + r"[^\\]+\.mesh$"], game)
+            own = sorted(glob.glob(os.path.join(ub, glob.escape(leg) + "*.mesh")))
+        rest = [n for n in names if os.path.basename(n).lower() not in {os.path.basename(p).lower() for p in own}]
+        if rest:
+            for s in vanilla_sources(game):
+                run([wk, "unbundle", s, "-o", ub, "-r", "^(" + "|".join(re.escape(n) for n in rest) + ")$"], game)
+        shutil.rmtree(od, ignore_errors=True)
+        got = []
+        for p, kind in [(p, "own") for p in own] + [(os.path.join(ub, n), "game") for n in rest]:
+            if os.path.isfile(p):
+                os.makedirs(od, exist_ok=True)
+                run([wk, "export", p, "-o", od, "-gp", game], game)
+                got.append("%s %s\n" % (kind, os.path.basename(p)))
+        open(od + ".txt", "w", encoding="utf-8").write("".join(got))
+    except (RuntimeError, OSError, ToolError):
+        shutil.rmtree(od, ignore_errors=True)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
 def ensure_cages(key, sources, game, wk, log):
     """Body shape glbs for body tag key in cage_dir(key), extracted with WolvenKit from sources (the base game's
     content folder, or the user's body mod: an installed .archive or a picked download). Re-extracted when the source
@@ -790,6 +829,7 @@ def ensure_cages(key, sources, game, wk, log):
         ):
             ensure_nipples(d, game, wk, key)
             ensure_decals(d, key, sources, game, wk)
+            ensure_legs(d, key, sources, game, wk)
             return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except (OSError, ValueError):
         pass
@@ -865,6 +905,7 @@ def ensure_cages(key, sources, game, wk, log):
                 run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
         ensure_nipples(d, game, wk, key)
         ensure_decals(d, key, sources, game, wk)
+        ensure_legs(d, key, sources, game, wk)
         return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except Exception:
         shutil.rmtree(d, ignore_errors=True)

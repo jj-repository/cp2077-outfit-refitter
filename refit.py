@@ -1132,7 +1132,7 @@ def refit_glb(
                     [Qs[i] for i in l1],
                     [full[i]["F"] for i in l1],
                     [h0s[i] for i in l1],
-                    shown,
+                    fit2.with_legs(shown, tgt),
                 )
             )
             stats["rigid"] = rigid
@@ -2305,6 +2305,15 @@ def with_nipples(cage, key):
         )
     )
     return cage + ";" + g[0] + "|extra" if g else cage
+
+
+def leg_shapes(cage):
+    """The lower legs / feet meshes the game shows on body shape `cage` instead of its full body's own (the 'legs'
+    folder of its cage, core.ensure_legs), one spec each: the game shows one at a time (by the shoes), so each is a
+    shape of its own; as one surface the nearest of two overlapping ones would hide the other."""
+    if not cage:
+        return []
+    return sorted(glob.glob(os.path.join(os.path.dirname(spec_opts(cage.split(";")[0])[0]), "legs", "*.glb")))
 
 
 def skin_mesh(path):
