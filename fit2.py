@@ -1366,10 +1366,14 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             fhs0 = np.min([shown_height(np.einsum("sk,fkd->fsd", _FS, X[Fw[fcand]]).reshape(-1, 3), s)[0] for s in [bs] + R.leg_shapes(src)], axis=0)
             fhs0 = fhs0.reshape(len(fcand), len(_FS))
 
+    # a body with cyber shells: over their closed hull only (the open plates have a back side: a point behind one counts
+    # as inside, and the corners rose 12 mm on Songbird's chest)
+    fsh = [s for s in shown if s.endswith("|hull")] if R.body_opt(bt, "shells") else shown or [tgt]
+
     def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
         h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
         for _ in range(3):  # triangle interiors too: their corners rise until no face dips into the body
-            up = face_floors(Y, inv[F], shown or [tgt], want, fcand, fhs0, fkept)
+            up = face_floors(Y, inv[F], fsh, want, fcand, fhs0, fkept)
             if not np.any(up > want):
                 break
             h |= clear(Y, A, shown or [tgt], np.maximum(want, up), vis, lab, rig)
