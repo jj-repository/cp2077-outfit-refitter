@@ -31,6 +31,7 @@ from core import (
     ToolError,
     bodies,
     body_name,
+    free_name,
     male_body,
     run,
     run_group,
@@ -2806,6 +2807,7 @@ def refit_mod(
     warnings=None,
     butt_room=0,
     chest="",
+    other_name="",
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
     incomplete: a list that gets a line for every part that was left out although it belongs to the refit (it could
@@ -2828,6 +2830,7 @@ def refit_mod(
     for an outfit that asks for another shape. The refit then holds the outfit's .app files with the changed tag
     (retag), and the outfit's own version for tgt is refit too. Only with a choice may src_body be tgt: just the tops
     whose shape changes are refit.
+    other_name: used instead of name when a refit called name already holds other clothes (core.free_name).
     -> path of the written refit archive, or None if nothing needed a refit.
     Raises ToolError when nothing could be refit or the final safety check fails."""
     # A body that bends elsewhere than the game's (bodies.json 'weights_differ') needs its own weights on the clothes
@@ -3363,9 +3366,8 @@ def refit_mod(
             "the safety check found broken data, so no file was written: "
             + "; ".join(bad)
         )
-    final = os.path.join(
-        out, ("!!!" if static else "") + tgt.capitalize() + "Refit_" + name + ".archive"
-    )
+    prefix = ("!!!" if static else "") + tgt.capitalize() + "Refit_"
+    final = os.path.join(out, prefix + free_name(arch, name, other_name, prefix, out, game) + ".archive")
     final_xl = xl_beside(final)
     if xl_text:  # written first: the archive is never there without it
         with open(final_xl + ".part", "w", encoding="utf-8", newline="\n") as f:

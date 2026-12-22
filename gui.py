@@ -187,6 +187,9 @@ Steps, in order
 
 8. Done. If you didn't tick Install, click 'Open output folder' and copy the .archive file(s), and the .xl file of the same name when there is one, into <game folder>\\archive\\pc\\mod. The original outfit must be in your game as well; the refit only reshapes it. The log tells you if it is missing.
 
+Refit again
+When your body mod or this tool got an update, or when you changed your body: click 'Refit again...' under the list. It shows the refits this tool put into your game; the ones you pick are made again for 'Your body mod', each with the options it had. The old refit stays in the game until the new one is ready. The tool needs the outfit's download for this, so keep it where it was. If a download is gone, or the refit was made with an older version of the tool, the list says so: add the download and refit it once.
+
 Undo
 'Uninstall...' lists what this tool put into your game: refits, and original outfits it installed because they were missing. Select what to remove. Or delete the AngelRefit_ / EveRefit_ / VanillaRefit_ / ... file from archive\\pc\\mod yourself. If a file was changed since the tool installed it (for example you installed the same mod again with a mod manager), the tool leaves it alone and tells you.
 When you refit an outfit again, for example for the other body, the new refit replaces the tool's older refit of that outfit in your game, so the old one can't win over it.
@@ -438,6 +441,7 @@ class App:
         self.button(b, "Add outfit...", self.add_files).pack(side="left")
         self.button(b, "Add folder...", self.add_folder).pack(side="left", padx=4)
         self.button(b, "Remove", self.remove_sel).pack(side="left")
+        self.button(b, "Refit again...", self.again).pack(side="right")
 
         o = ttk.Frame(root)
         o.pack(fill="x", **pad)
@@ -1253,7 +1257,6 @@ class App:
                 + T("Set 'Outfit made for' to the body the outfit was made for."),
             )
             return
-        self.save()
         self.rec(
             "action",
             "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, chest shape %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
@@ -1274,7 +1277,72 @@ class App:
                 self.out_dir(),
             ),
         )
-        if self.inst.get() and core.mo2_instance():
+        self.run(files, self.inst.get())
+
+    def again(self):
+        """'Refit again...': the refits in the game, all that can be made again picked; made for 'Your body mod' now."""
+        if self.busy:
+            self.msg("info", T("Wait until the refit is done."))
+            return None
+        items = core.installed_refits(self.game.get(), self.log)
+        if not items:
+            self.msg("info", T("No refit made by this tool is in your game. Refits show up here once the tool installed them."))
+            return None
+        w = tk.Toplevel(self.root)
+        w.title(T("Refit again"))
+        w.transient(self.root)
+        ttk.Label(
+            w,
+            text=T(
+                "For after an update of your body mod or of this tool, or when you changed your body. The refits you pick "
+                "are made again for %s, each with the options it had. The old refit stays in the game until the new one "
+                "is ready."
+            )
+            % self.body.get(),
+            wraplength=620,
+            justify="left",
+        ).pack(anchor="w", padx=8, pady=4)
+        fr = ttk.Frame(w)
+        fr.pack(fill="both", expand=True, padx=8)
+        lb = tk.Listbox(fr, selectmode="extended", width=100, height=12)
+        for a, side, fill, view in ("y", "right", "y", lb.yview), ("x", "bottom", "x", lb.xview):
+            sb = ttk.Scrollbar(fr, orient="vertical" if a == "y" else "horizontal", command=view)
+            sb.pack(side=side, fill=fill)
+            lb[a + "scrollcommand"] = sb.set
+        for i, e in enumerate(items):
+            why = core.again_problem(e)
+            text = "%s   (%s)" % (e.get("outfit") or e["file"], self.bname(e["again"]["body"]) if not why else e["date"])
+            if why:
+                text += " - " + (
+                    T("not possible: its download is gone (%s)") % why[1]
+                    if why[0] == "gone"
+                    else T("not possible yet: made with an older version of the tool. Add its download and refit it once")
+                )
+            lb.insert("end", text)
+            if why:
+                lb.itemconfig(i, foreground="#888")
+            else:
+                lb.select_set(i)
+        lb.pack(fill="both", expand=True)
+
+        def go():
+            sel = [items[i] for i in lb.curselection()]
+            w.destroy()
+            if sel and not self.busy:
+                self.rec("action", "Refit again started: %s, body %s" % (", ".join(e["file"] for e in sel), self.body.get()))
+                self.run([], True, sel)
+
+        bf = ttk.Frame(w)
+        bf.pack(fill="x", padx=8, pady=6)
+        ttk.Button(bf, text=T("Refit again"), command=go).pack(side="left")
+        ttk.Button(bf, text=T("Close"), command=w.destroy).pack(side="right")
+        w.lb, w.go = lb, go  # for the self-test
+        return w
+
+    def run(self, files, install, again=None):
+        """Start the worker: refit files, or with again (entries of core.installed_refits) those once more."""
+        self.save()
+        if install and core.mo2_instance():
             self.log(
                 T(
                     "You seem to use Mod Organizer 2, and 'Install into the game' is ticked: the refit goes into the"
@@ -1292,7 +1360,7 @@ class App:
             self.tag(),
             self.game.get(),
             self.out_dir(),
-            self.inst.get(),
+            install,
             self.body_files(),
             self.s.get("wk_existing"),  # forgotten only once a refit worked with it
             self.cancel,
@@ -1304,6 +1372,7 @@ class App:
             self.pasties_mm(),
             self.butt_mm(),
             self.chest_shapes(),
+            again,
         )
         # the worker gets only the queue and plain values, never the window objects (Tk is not thread-safe)
         self.worker = threading.Thread(
@@ -1330,10 +1399,22 @@ class App:
         pasties_shift=0,
         butt_room=0.0,
         chest="",
+        again=None,
     ):
         put = lambda m: q.put(("log", m))
         try:
-            res = core.run_batch(
+            res = core.refit_again(
+                again,
+                tag,
+                game,
+                out,
+                put,
+                lambda f: q.put(("prog", f)),
+                body_files,
+                wk_existing,
+                cancel,
+                make_zip,
+            ) if again else core.run_batch(
                 files,
                 tag,
                 game,

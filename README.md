@@ -119,6 +119,15 @@ They are named after the body they fit, like `AngelRefit_<outfit>.archive`, `!!!
 If you did not let the tool install them: copy the files into `<game folder>\archive\pc\mod`.
 The original outfit must be in your game as well. If it is missing, the log says so.
 
+## Refit again after an update
+
+Your body mod or this tool got an update, or you changed your body? Click **Refit again...** under the outfit list.
+It shows the refits the tool put into your game. The ones you pick are made again for **Your body mod**, each with the
+options it had (chest shape, room, pasties, "made for"). The old refit stays in the game until the new one is ready.
+The tool reads the outfit's download again, so keep it where it was. The list says which refits can't be made again:
+the download is gone, or the refit was made before the tool could do this (add the download and refit it once).
+Refits you only saved to the output folder are not listed.
+
 ## Removing refits
 
 Click **Uninstall...**. The list shows everything the tool put into your game:
@@ -192,7 +201,7 @@ first to see what's inside.
   writes nothing and tells you, instead of giving you a file that could crash the game.
 - **Files starting with `!!!`** replace the outfit's meshes. They load before most mods. If another mod
   also replaces the same clothing, whichever loads first wins.
-- **Re-run after updates**: if the clothing mod or your body mod gets updated, refit the outfit again.
+- **Re-run after updates**: if your body mod gets updated, use **Refit again...**; if the clothing mod gets updated, refit its new download.
 - **Known issue: tops under jackets.** A refit top worn under a jacket can poke through the jacket in small spots. The top alone is fine.
 - **Gloves and tight hands** can look a little puffy, because the tool pushes clothing slightly out of the skin.
 - **Layered outfits** (since 1.6): when an outfit has several layers, for example a top, a shirt over it and a

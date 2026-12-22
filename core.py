@@ -1270,6 +1270,19 @@ def _same_files(a, b):
         return True
 
 
+def free_name(arch, name, other, prefix, out, game):
+    """The name for the finished refit arch: name, or other when a refit called name (in the output folder, or put into
+    the game by this tool) holds other clothes: two outfits from outside Nexus can have the same file name, and their
+    refits must not overwrite each other. An update of the same outfit shares files with its old refit and keeps the
+    name."""
+    if not other:
+        return name
+    there = [os.path.join(d, prefix + name + ".archive") for d in (out, mod_dir(game))]
+    mine = {_key(e) for e in installed()}
+    there = [p for i, p in enumerate(there) if os.path.isfile(p) and (i == 0 or os.path.normcase(p) in mine)]
+    return name if all(_same_files(arch, p) for p in there) else other
+
+
 def older_downloads(inputs):
     """{input: the newer one} for downloads of one and the same file in the list (an older version, or the same one
     downloaded twice): they would only overwrite each other's refit."""
@@ -1852,8 +1865,9 @@ def _inside(path, folder):
         return False
 
 
-def _entry(dst, game, kind, outfit):
+def _entry(dst, game, kind, outfit, again=None):
     return {
+        **({"again": again} if again else {}),
         "file": os.path.basename(dst),
         "folder": os.path.dirname(dst),
         "rel": os.path.relpath(dst, game),
@@ -1906,9 +1920,9 @@ def refit_files(archive):
     return ([x] if os.path.isfile(x) else []) + [archive]
 
 
-def install(files, game, log, outfit=""):
+def install(files, game, log, outfit="", again=None):
     r"""Copy refits into archive\pc\mod and add them to the uninstall list. -> True, or False when they were held
-    back (the log says why)."""
+    back (the log says why). again: how the refit was made, kept in the list for refit_again()."""
     lst = installed(log)
     mine = {_key(e) for e in lst}
     now = {
@@ -1957,7 +1971,7 @@ def install(files, game, log, outfit=""):
         )  # output folder = the game's mod folder itself
         if not same:
             _copy(f, dst)
-        lst = [e for e in lst if _key(e) != k] + [_entry(dst, game, "refit", outfit)]
+        lst = [e for e in lst if _key(e) != k] + [_entry(dst, game, "refit", outfit, again)]
         mine.add(k)
         _save_installed(lst)
         log("Installed into the game: %s" % os.path.basename(f))
@@ -2325,8 +2339,12 @@ def run_batch(
         wk, cages = ready[src]
         name = outfit_name(inp)
         shown = shown_name(inp)
-        if name.lower() in used:  # two downloads of the same name from other places than Nexus, in different folders
-            name += "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
+        # two downloads of the same name from other places than Nexus, in different folders
+        other = name + "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
+        if name.lower() in used:
+            name = other
+        if outfit_id(shown)[1]:
+            other = ""  # the mod id in the name keeps it apart from every other outfit
         used.add(name.lower())
         log("")
         log("=== %s ===" % os.path.basename(inp))
@@ -2364,6 +2382,7 @@ def run_batch(
                 warns,
                 butt_room=butt_room,
                 chest=chests.get(inp) or "",
+                other_name=other,
             )
             if left_out:
                 log(
@@ -2389,7 +2408,19 @@ def run_batch(
                     if cancel.is_set():
                         log("Stopped before installing.")
                         break
-                    put_in = install(refit_files(res), game, log, shown)
+                    again = dict(
+                        source=os.path.abspath(inp),
+                        addons=[os.path.abspath(a) for a in extra],
+                        made=src,
+                        body=tag,
+                        chest=chests.get(inp) or "",
+                        replace_own=replace_own,
+                        copy_moves=copy_moves,
+                        chest_room=chest_room,
+                        pasties_shift=pasties_shift,
+                        butt_room=butt_room,
+                    )
+                    put_in = install(refit_files(res), game, log, shown, again)
                     if missing:
                         root = inp if all(_inside(a, inp) for a in arcs) else os.path.join(work, "in")
                         n = install_original(
@@ -2444,4 +2475,125 @@ def run_batch(
             if not os.environ.get("BODYREFIT_KEEP_WORK"):
                 shutil.rmtree(work, ignore_errors=True)
         progress((i + 1) / len(inputs))
+    return results
+
+
+# ---------------- refit again ----------------
+
+
+def installed_refits(game, log=lambda m: None):
+    """The uninstall list's refits (their .archive entries) that are still in this game, oldest first."""
+    return [
+        e
+        for e in installed(log)
+        if e.get("kind") == "refit"
+        and e["file"].lower().endswith(".archive")
+        and os.path.isfile(os.path.join(mod_dir(game), e["file"]))
+    ]
+
+
+def again_problem(e):
+    """Why the installed refit e can't be made again: ("old", "") = the list doesn't say how it was made (a version of
+    the tool before "Refit again"), ("gone", path) = its download is not there any more. None: it can."""
+    r = e.get("again")
+    if not isinstance(r, dict) or not r.get("source") or not {r.get("made"), r.get("body")} <= set(bodies()["bodies"]):
+        return "old", ""
+    return next((("gone", p) for p in _parts_of(r) if not os.path.exists(p)), None)
+
+
+def _parts_of(r):
+    """The downloads one refit was made from: the outfit, and its Garment Support add-ons."""
+    return [r["source"]] + (r.get("addons") or [])
+
+
+def refit_again(
+    entries,
+    tag,
+    game,
+    out_dir,
+    log,
+    progress=lambda f: None,
+    body_files=None,
+    wk_existing=None,
+    cancel=None,
+    make_zip=False,
+):
+    """Make installed refits (entries of installed_refits) once more, for body tag, each from its own download with the
+    options it had, and install them. A refit for the other V (tag is male, the outfit female) keeps its body.
+    The old refit stays in the game until the new one is there; one that can't be made again is named and left alone.
+    -> results like run_batch's."""
+    cancel = cancel or threading.Event()
+    results, todo = [], {}
+    for e in entries:
+        why = again_problem(e)
+        name = e.get("outfit") or e["file"]
+        if why:
+            why = (
+                "its download is not there any more (%s). The old refit stays. Put the download back, or add it to the "
+                "list from where it is now and refit it" % why[1]
+                if why[0] == "gone"
+                else "it was made before the tool could refit again. The old refit stays. Add its download to the list "
+                "and refit it once; from then on it works"
+            )
+            log("%s: %s." % (name, why))
+            results.append((name, None, why, False))
+            continue
+        r = e["again"]
+        to = tag if male_body(tag) == male_body(r["made"]) else r["body"]
+        if r["made"] == to and not (r.get("chest") and bodies()["bodies"][to].get("uncovered")):
+            why = "it is made for %s, so it needs no refit. Take its old refit out with 'Uninstall...'" % body_name(to)
+            log("%s: %s." % (name, why))
+            results.append((name, None, "left out: " + why, False))
+            continue
+        todo.pop((to, r["source"]), None)
+        todo[to, r["source"]] = r  # two refits of one download (for two bodies): once, as the newer one was made
+    groups = {}  # run_batch takes these options once for all its outfits
+    keys = ("replace_own", "copy_moves", "chest_room", "pasties_shift", "butt_room")
+    for (to, _), r in todo.items():
+        groups.setdefault((to,) + tuple(r.get(k) or 0 for k in keys), []).append(r)
+    done = 0
+    for (to, own, moves, chest_room, pasties, butt), rs in groups.items():
+        if cancel.is_set():
+            break
+        each = lambda k: {p: r.get(k) for r in rs for p in _parts_of(r)}
+        try:
+            res = run_batch(
+                list(each("made")),
+                to,
+                game,
+                out_dir,
+                log,
+                lambda f: progress((done + f * len(rs)) / len(todo)),
+                True,
+                body_files,
+                wk_existing,
+                cancel,
+                each("made"),
+                bool(own),
+                bool(moves),
+                make_zip,
+                chest_room,
+                pasties,
+                butt,
+                each("chest"),
+            )
+        except ToolError as e:  # e.g. the body mod is not found: the others may still work
+            if cancel.is_set():
+                raise
+            log("Could not refit again for %s: %s" % (body_name(to), e))
+            res = [(r["source"], None, str(e), False) for r in rs]
+        done += len(rs)
+        results += res
+        # the refits the new ones replace that install() left, e.g. the one for the body used before
+        key = lambda r: os.path.normcase(os.path.join(mod_dir(game), os.path.basename(r[1])))
+        there = {_key(e) for e in installed(log)}
+        new = {key(r): r[0] for r in res if r[1] and key(r) in there}
+        old = [
+            e
+            for e in entries
+            if e.get("again") and e["again"]["source"] in new.values() and _key(e) in there and _key(e) not in new
+        ]
+        if old:
+            log("Taking out the older refit, the new one takes its place:")
+            uninstall(old, log, game=game)
     return results
