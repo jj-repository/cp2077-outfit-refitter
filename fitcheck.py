@@ -283,7 +283,7 @@ def run(src, tgt, female=True):
     #     the target's (left behind as "hidden", it sank into Angel's shin: pt5 pants)
     P0, N0, F0 = R.surface(src)[:3]
     legs = R.leg_shapes(src)
-    f0 = F0[((P0[:, 1] > 0.15) & (P0[:, 1] < 0.45))[F0].all(1)]  # (above the ankle: fit2.one_foot)
+    f0 = F0[((P0[:, 1] > 0.15) & (P0[:, 1] < 0.45))[F0].all(1)]  # (above the ankle: fit2.on_foot)
     if legs and len(f0):
         ids, inv0 = np.unique(f0, return_inverse=True)
         C = P0[ids] + N0[ids] * 0.0002
@@ -317,12 +317,11 @@ def run(src, tgt, female=True):
     if len(R.leg_shapes(tgt)) > 1 and len(ring):
         ring_i, ring_f = np.unique(ring, return_inverse=True)
         (Qring,), _ = fit2.fit([P0[ring_i] + N0[ring_i] * 0.001], [ring_f.reshape(-1, 3)], src, tgt)
-        h_full = fit2.height(Qring, tgt)[0]
-        h_ring = min((np.minimum(h_full, fit2.height(Qring, s)[0]) * mm for s in R.leg_shapes(tgt)), key=lambda h: np.percentile(h, 95))
+        h_ring = fit2.height(Qring, tgt)[0] * mm
         add(
-            "an ankle ring is not lifted for the other foot",
-            np.percentile(h_ring, 95) < 2.3,
-            "made 1 mm over the ankle: %.2f to %.2f mm (95 %%: %.2f) over the target's and its nearest foot" % (h_ring.min(), h_ring.max(), np.percentile(h_ring, 95)),
+            "an ankle ring stays at the ankle",
+            h_ring.min() > 0 and np.percentile(h_ring, 95) < 2,
+            "made 1 mm over the ankle: %.2f to %.2f mm (95 %%: %.2f) over the target's" % (h_ring.min(), h_ring.max(), np.percentile(h_ring, 95)),
         )
 
     # 4. mesh-aware: a tube hanging from the hips (a skirt) keeps its shape - no pinch where the legs' displacement

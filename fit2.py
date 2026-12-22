@@ -62,18 +62,32 @@ INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer par
 FACE_MIN = 0.0005  # m: the least height of a triangle's interior over a shown body shape (face_floors)
 
 
+def on_foot(X, h0):
+    """Does the garment X (heights h0 over the source body) cover the foot or ankle? (Anklets have 9 % of their vertices
+    at the skin there, high heels 29, shoes 76; pants and bodysuits 0.)"""
+    return ((X[:, 1] < FOOT_TOP) & (np.abs(h0) < FAR)).mean() > 0.01
+
+
+def leg_shapes(cage, foot):
+    """refit.leg_shapes; foot: for a garment that covers the foot they count from SHIN on ('|shin'). It is made for one
+    foot, flat or high heel, and fitted to the full body's, as its author did. Cleared of both meshes, Bai Moqing's
+    anklets left their foot (0 -> 156 layer flips); measured by the base game's one mesh, the flat foot, a high heel's
+    ankle strap counted as hidden and sank into EBB's ankle."""
+    return [s + "|shin" if foot else s for s in R.leg_shapes(cage)]
+
+
 def base(spec):
     """The body spec without its 'extra' geometry: the surface the correspondence works on."""
     return ";".join(p for p in spec.split(";") if not R.spec_opts(p)[3])
 
 
-def with_legs(shown, tgt):
-    """The shapes `shown` plus the lower legs the game shows on body tgt (refit.leg_shapes), each once, and each
+def with_legs(shown, tgt, foot=False):
+    """The shapes `shown` plus the lower legs the game shows on body tgt (leg_shapes; foot: on_foot), each once, and each
     'extra' part of a spec (the nipple patch) a shape of its own: as one surface the nearest of two overlapping shapes
     hides the other (the base game's nipple patch sits up to 5 cm inside Lush's breast: a garment 3 cm inside the
     breast measured 3 cm over the patch)."""
     out = []
-    for s in list(shown) + R.leg_shapes(tgt):
+    for s in list(shown) + leg_shapes(tgt, foot):
         for p in [base(s)] + [p for p in s.split(";") if R.spec_opts(p)[3]]:
             if p and p not in out:
                 out.append(p)
@@ -341,9 +355,9 @@ def bind(X, spec, k=32):
 
 LEG_IN = 0.003  # m: a vertex up to this far inside the source's lower leg, but not inside its full body, still counts as visible
 REACH = 0.06  # m: a garment vertex further from a shown body shape is not cleared of it (clear, shown_height)
-LEG_LOW = 0.10  # m above the ground: below it a legs mesh does not count: the foot's shape goes with the shoe (flat and high-heel
-# mesh lie up to 26 mm apart below 0.14 m, 5 mm at 0.2 m, none above 0.28 m)
-FOOT_TOP = 0.14  # m: cloth at the skin below it covers the foot or ankle (one_foot)
+LEG_LOW, SHIN = 0.10, 0.28  # m above the ground: below it a legs mesh does not count: the foot's shape goes with the shoe (flat
+# and high-heel mesh lie up to 26 mm apart below 0.14 m, 5 mm at 0.2 m, none above 0.28 m); SHIN: for cloth on the foot
+FOOT_TOP = 0.14  # m: cloth at the skin below it covers the foot or ankle (on_foot)
 LEG_TOP = 0.54  # m above the ground: the legs meshes end below the knee (0.52 - 0.53); Songbird's go on to the hip
 _KEPT = {}  # height's last answers, (spec, number of points) -> [points, h, q, n, rim]; emptied by every fit
 
@@ -363,7 +377,8 @@ def height(X, spec):
         if is_legs(spec):  # (always one file)
             # above the knee a legs mesh is no body: the full one is judged there. From Songbird's hip plates a skirt 2 mm
             # over the hip counted as 54 mm inside and was pushed 69 mm out
-            rim |= (X[m, 1] > LEG_TOP) | (X[m, 1] < LEG_LOW)
+            off = (X[m, 1] > LEG_TOP) | (X[m, 1] < (SHIN if spec.endswith("|shin") else LEG_LOW))
+            h[off], rim = REACH, rim | off  # (nothing there, however near the mesh runs)
         flip = rim & (h < 0)
         h[flip], n[flip] = -h[flip], -n[flip]
         for a, v in zip(k, (X[m], h, q, n, rim)):
@@ -374,17 +389,6 @@ def height(X, spec):
 def is_legs(spec):
     """True for one of the lower-leg meshes of a body (refit.leg_shapes)."""
     return os.path.basename(os.path.dirname(spec.split("|")[0])) == "legs"
-
-
-def one_foot(shown, Y, vis):
-    """`shown` for a garment that covers the foot (shoes, anklets): it is made for one foot, flat or high heel, and the
-    game shows one of them: of the legs meshes only the one it lies in least (on a tie the first: flat).
-    Cleared of both, Bai Moqing's anklets left the flat foot they fit for the heel's (0 -> 156 layer flips)."""
-    legs = [s for s in shown if is_legs(s)]
-    if len(legs) < 2:
-        return shown
-    deep = [np.where(vis, -shown_height(Y, s)[0], 0).clip(0).sum() for s in legs]
-    return [s for s in shown if s not in legs or s == legs[int(np.argmin(deep))]]
 
 
 def shown_height(X, spec):
@@ -1295,8 +1299,9 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # the full body and the source's legs (a vertex deep inside the source's legs was hidden: it stays hidden), and the
     # target's legs are cleared too (with_legs). A garment made on the full body lies up to 2 mm inside the game's leg
     # (pt5 pants, 134 vertices of a shin fold): hidden, they stayed behind in Angel's skin beside their lifted neighbours
-    shown, judge = with_legs(shown or [tgt], tgt), with_legs(judge, tgt) if judge else None
-    hs = [shown_height(X, s) for s in R.leg_shapes(src)]
+    foot = on_foot(X, h0)
+    shown, judge = with_legs(shown or [tgt], tgt, foot), with_legs(judge, tgt, foot) if judge else None
+    hs = [shown_height(X, s) for s in leg_shapes(src, foot)]
     hl = np.min([h[0] for h in hs] + [np.full(len(X), np.inf)], axis=0)
     # ... and the other way round: a vertex a little inside the full body but not inside the leg the game shows there is
     # seen (pt5 pants, a dent in the shin 0.5 - 0.8 mm inside the full body, up to 0.7 mm inside the leg: it stayed behind, a notch with skin in it)
@@ -1392,10 +1397,6 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     lift = ink and (whole or not chest_pieces(Y, bt))
 
     rise = np.zeros_like(Y)  # the decal layer's lifts so far
-    if ((X[:, 1] < FOOT_TOP) & (np.abs(h0) < FAR)).mean() > 0.01:  # anklets 9 %, heels 29, shoes 76; pants, bodysuits 0
-        shown = one_foot(shown, Y, vis)
-        judge = [s for s in judge if not is_legs(s) or s in shown] if judge else None
-
     # face-level clearance (face_floors): candidate triangles = all corners visible and over the source skin, close
     # enough to it for their interior to dip in (lowest corner under half the longest edge + 3 mm); their sample
     # points' authored heights over the source skin, once
@@ -1405,7 +1406,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         Lm = np.max([np.linalg.norm(X[Fw[:, k]] - X[Fw[:, (k + 1) % 3]], axis=1) for k in range(3)], axis=0)
         fcand = np.nonzero(vis[Fw].all(1) & (h0f[Fw] > 0).all(1) & (h0f[Fw].min(1) < 0.5 * Lm + 0.003))[0]
         if len(fcand):
-            fhs0 = np.min([shown_height(np.einsum("sk,fkd->fsd", _FS, X[Fw[fcand]]).reshape(-1, 3), s)[0] for s in [bs] + R.leg_shapes(src)], axis=0)
+            fhs0 = np.min([shown_height(np.einsum("sk,fkd->fsd", _FS, X[Fw[fcand]]).reshape(-1, 3), s)[0] for s in [bs] + leg_shapes(src, foot)], axis=0)
             fhs0 = fhs0.reshape(len(fcand), len(_FS))
 
     # not on a body with cyber shells: over the open plates a point behind one counts as inside (the corners rose 12 mm on

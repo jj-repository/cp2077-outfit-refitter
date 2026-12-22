@@ -1130,13 +1130,14 @@ def refit_glb(
         if stats is not None:
             top = min(p["lod"] for p in full)
             l1 = [i for i, p in enumerate(full) if p["lod"] == top]
+            foot = fit2.on_foot(np.concatenate([full[i]["P"] for i in l1]), np.concatenate([h0s[i] for i in l1]))
             stats.update(
                 fit2.report(
                     [full[i]["P"] for i in l1],
                     [Qs[i] for i in l1],
                     [full[i]["F"] for i in l1],
                     [h0s[i] for i in l1],
-                    fit2.with_legs(shown, tgt),
+                    fit2.with_legs(shown, tgt, foot),
                 )
             )
             stats["rigid"] = rigid
