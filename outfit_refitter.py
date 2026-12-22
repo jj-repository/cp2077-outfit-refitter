@@ -145,6 +145,9 @@ def main():
             encoding="utf-8",
             buffering=1,
         )
+    for f in (sys.stdout, sys.stderr):  # '> list.txt' has Windows' old codepage: a letter it lacks becomes '?'
+        if hasattr(f, "reconfigure"):
+            f.reconfigure(errors="replace")
     if "--version" in a:
         import core
 

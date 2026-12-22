@@ -193,6 +193,30 @@ def check_variants(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_exe(core, gui):
+    """What only shows in the .exe: a name with letters the codepage of a redirected output lacks doesn't stop the command
+    line, and the language check needs no source files."""
+    import io, outfit_refitter
+
+    keep = sys.argv, sys.stdout, core.VERSION, gui.__file__
+    had = getattr(sys, "frozen", None)
+    raw = io.BytesIO()
+    try:
+        sys.argv, core.VERSION = ["x", "--version"], "Zoë 日本 ī"
+        sys.stdout = io.TextIOWrapper(raw, encoding="cp1252")
+        outfit_refitter.main()
+        sys.stdout.flush()
+        assert raw.getvalue().split() == [b"Outfit", b"Refitter", b"Zo\xeb", b"??", b"?"], raw.getvalue()
+        sys.stdout = keep[1]
+        sys.frozen, gui.__file__ = True, os.path.join(tempfile.gettempdir(), "nowhere", "gui.py")
+        bad = check_langs()
+        assert not bad, bad
+    finally:
+        sys.argv, sys.stdout, core.VERSION, gui.__file__ = keep
+        if had is None and hasattr(sys, "frozen"):
+            del sys.frozen
+
+
 def check_held(core):
     """A body that is not offered yet ('held') changes nothing for the others: every word that would name it, beside a
     Vanilla or Angel version and alone, gives the same choice, guess and warning as without that body. The log says which
@@ -5432,9 +5456,9 @@ def check_langs():
     import gui, re
 
     bad = []
-    keys = lang_keys()
     en = json.load(open(os.path.join(gui.LANG_DIR, "en.json"), encoding="utf-8"))
     en.pop("_language", None)
+    keys = en if getattr(sys, "frozen", False) else lang_keys()  # the .exe holds no source code to read the texts from
     if en != keys:
         bad.append(
             "lang/en.json is out of date: run  python outfit_refitter.py --selftest --lang-template"
@@ -5765,9 +5789,16 @@ def quick_windows():
 def quick_checks(core, rdar, log, fails):
     """Everything that needs no game, no WolvenKit and no body mod."""
     bad = check_langs()
-    log("languages %s" % ("OK" if not bad else "FAIL: " + "; ".join(bad)))
+    left = " (not compared with the source code, the .exe has none)" if getattr(sys, "frozen", False) else ""
+    log("languages %s%s" % ("OK" if not bad else "FAIL: " + "; ".join(bad), left))
     if bad:
         fails.append("languages")
+    try:
+        check_exe(core, __import__("gui"))
+        log("output into a file with letters Windows' codepage lacks, self-test in the .exe OK")
+    except (AssertionError, OSError, UnicodeError) as e:
+        log("FAIL output into a file, self-test in the .exe: %r" % (e,))
+        fails.append("exe")
     try:
         check_variants(core)
         log("download-variant selection OK")
