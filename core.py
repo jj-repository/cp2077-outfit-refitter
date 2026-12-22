@@ -2267,7 +2267,7 @@ def run_batch(
     for s in [s for s in want if s != tag or reshape] or want:  # only outfits made for tag: setup says so
         try:
             ready[s] = setup(game, s, tag, log, progress, body_files, None if ready else wk_existing, bool(reshape))
-            log("Refitting from %s to %s." % (body_name(s), body_name(tag)))
+            log("Changing the chest shape of outfits made for %s." % body_name(tag) if s == tag else "Refitting from %s to %s." % (body_name(s), body_name(tag)))
         except ToolError as e:
             if stopped():
                 raise
