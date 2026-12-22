@@ -1245,7 +1245,7 @@ class App:
         items = core.installed(self.log)
         # a refit's .xl goes with its .archive: one row for both
         both = {core.xl_beside(core._key(e)) for e in items if e["file"].lower().endswith(".archive")}
-        items = [e for e in items if e.get("kind") != "refit" or core._key(e) not in both]
+        items = [e for e in items if core._key(e) not in both]
         if not items:
             self.msg(
                 "info",
@@ -1293,8 +1293,14 @@ class App:
                 "uninstall picked: %s"
                 % ("; ".join(e.get("rel", e["file"]) for e in sel) or "nothing"),
             )
-            if sel:
-                core.uninstall(sel, self.log, game=self.game.get())
+            if sel:  # held while a finished refit goes into the game, that can take long: don't freeze the window
+                if not core.INSTALL_LOCK.acquire(timeout=1):
+                    self.msg("info", T("Wait until the refit is done."))
+                    return
+                try:
+                    core.uninstall(sel, self.log, True, self.game.get())
+                finally:
+                    core.INSTALL_LOCK.release()
             w.destroy()
 
         bf = ttk.Frame(w)

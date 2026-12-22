@@ -2,7 +2,7 @@ r"""Everything around the refit itself: settings, finding the game, getting Wolv
 from the user's own installed files, unpacking outfit downloads, installing/uninstalling refits.
 No widgets here: the GUI and the --selftest both call run_batch()."""
 
-import calendar, contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, struct, sys, tempfile, threading, time, urllib.request, zipfile, zlib
+import calendar, contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, msvcrt, os, re, shutil, subprocess, struct, sys, tempfile, threading, time, urllib.request, zipfile, zlib
 
 import rdar
 
@@ -1303,6 +1303,24 @@ def older_downloads(inputs):
     return {a: best[k] for a in inputs for k in [outfit_id(shown_name(a))] if k[1] and best[k] != a}
 
 
+def _output_beside(game, out_dir):
+    r"""The output folder is the game's own mod folder: the refits then go there the way 'Install' does it (the pair and
+    the older refit it replaces, all or nothing), from this other folder. None: it is any other folder."""
+    try:
+        if not os.path.samefile(out_dir, mod_dir(game)):
+            return None
+    except OSError:  # one of them is not there
+        return None
+    for d in (DEFAULT_OUT, os.path.join(DATA, "refits")):
+        try:
+            os.makedirs(d, exist_ok=True)
+            tempfile.TemporaryFile(dir=d).close()
+            break
+        except OSError:  # e.g. Windows' protection of the Documents folder
+            pass
+    return d
+
+
 def drop_old_output(res, shown, log):
     """Take older refits of this outfit out of the output folder. The tool up to 2.1 kept the version of a new-style
     Nexus name in the file name, so its refits would stay beside the new one, and the older one wins in the game."""
@@ -1312,16 +1330,13 @@ def drop_old_output(res, shown, log):
         return
     old = re.compile(r"!*%s(_v?\d\w*)?\.(archive|xl|zip)" % re.escape(m[1] + m[2]), re.I)
     try:
-        mine = {_key(e) for e in installed(log)}
+        there = {}
         for f in sorted(os.listdir(d)):
-            p = os.path.join(d, f)
-            if (
-                old.fullmatch(f)
-                and os.path.splitext(f)[0].lower() != me.lower()
-                and os.path.normcase(p) not in mine  # the output folder is the game's: install() takes it out
-            ):
-                os.remove(p)
-                log("Took the older refit of this outfit out of the output folder: %s" % f)
+            if old.fullmatch(f) and os.path.splitext(f)[0].lower() != me.lower():
+                there.setdefault(os.path.splitext(f)[0].lower(), []).append(f)
+        for fs in there.values():  # an .archive and its .xl go together
+            change_files({}, [os.path.join(d, f) for f in fs])
+            log("Took the older refit of this outfit out of the output folder: %s" % ", ".join(fs))
     except OSError as e:  # the new refit is fine all the same
         log("An older refit of this outfit may still be in the output folder: %s" % (explain(e) or e))
 
@@ -1862,8 +1877,50 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, a
 
 # ---------------- install / uninstall ----------------
 
-# Held while files are copied into the game. The window takes it before closing, so closing never cuts a copy in half.
-INSTALL_LOCK = threading.Lock()
+
+class _InstallLock:
+    """Held while the game's mod folder and the uninstall list are changed. The window takes it before closing, so closing
+    never cuts a copy in half. It also counts between two copies of the tool: a lock on a file, which Windows lifts when
+    the program that has it ends."""
+
+    def __init__(self):
+        self._here, self._file = threading.Lock(), None
+
+    def acquire(self, timeout=-1):
+        end = time.monotonic() + timeout
+        if not self._here.acquire(timeout=timeout):
+            return False
+        try:
+            os.makedirs(DATA, exist_ok=True)
+            f = open(os.path.join(DATA, "installed.lock"), "ab")
+        except OSError:  # then only this window is locked, writing the list will say what is wrong
+            return True
+        while True:
+            try:
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                self._file = f
+                return True
+            except OSError:
+                if 0 <= timeout and time.monotonic() >= end:
+                    f.close()
+                    self._here.release()
+                    return False
+                time.sleep(0.05)
+
+    def release(self):
+        f, self._file = self._file, None
+        if f:
+            f.close()
+        self._here.release()
+
+    def __enter__(self):
+        self.acquire()
+
+    def __exit__(self, *_):
+        self.release()
+
+
+INSTALL_LOCK = _InstallLock()
 GAME_TOP = (
     "r6",
     "red4ext",
@@ -1928,6 +1985,47 @@ def _copy(src, dst):
         raise
 
 
+def _drop(p):
+    """Delete a file, also a write-protected one. One that can't go right now stays: its name says it is a leftover."""
+    try:
+        os.chmod(p, 0o600)
+        os.remove(p)
+    except OSError:
+        pass
+
+
+def change_files(put, gone=(), then=lambda: None):
+    """The one way to write or delete files that belong together (a refit's .archive with its .xl, and the older refit they
+    replace): all of it happens, or nothing. put: {place: the new file, copied there}; gone: files to take away; then: the
+    last step (saving the uninstall list). When anything fails (the game holds a file open, the disk is full, the list
+    can't be written) everything is as before and the error goes on to the caller.
+    The .archive goes first and comes last, so not even a crash in between leaves one without its .xl.
+    ponytail: after such a crash the files stand there as .old / .new, which the game doesn't load; nothing puts them back"""
+    last = lambda p: p.lower().endswith(".archive")
+    aside, new = [], []
+    try:
+        for dst, src in put.items():
+            _copy(src, dst + ".new")
+        for p in sorted(dict.fromkeys([*put, *gone]), key=last, reverse=True):
+            if os.path.exists(p):
+                os.replace(p, p + ".old")
+                aside.append(p)
+        for p in sorted(put, key=last):
+            os.replace(p + ".new", p)
+            new.append(p)
+        then()
+    except BaseException:
+        for p in reversed(new):
+            _drop(p)
+        for p in reversed(aside):
+            os.replace(p + ".old", p)
+        for p in put:
+            _drop(p + ".new")
+        raise
+    for p in aside:
+        _drop(p + ".old")
+
+
 def _inside(path, folder):
     a, b = (os.path.normcase(os.path.abspath(x)) for x in (path, folder))
     try:
@@ -1976,8 +2074,8 @@ def _install_errors(log, res):
         yield
     except OSError as e:
         log(
-            "The refit is made but could not be installed: %s\nIt is in %s; copy it into "
-            "<game>\\archive\\pc\\mod yourself."
+            "The refit is made but could not be installed, nothing was changed in the game: %s\nThe refit is in %s; you can also "
+            "copy it into <game>\\archive\\pc\\mod yourself."
             % (explain(e) or e, os.path.dirname(res))
         )
 
@@ -2000,27 +2098,50 @@ def refit_files(archive):
     return ([x] if os.path.isfile(x) else []) + [archive]
 
 
-def install(files, game, log, outfit="", again=None):
-    r"""Copy refits into archive\pc\mod and add them to the uninstall list. -> True, or False when they were held
-    back (the log says why). again: how the refit was made, kept in the list for refit_again()."""
+def _pair(path):
+    """The same for an .archive and the .xl beside it, for any other file its own path."""
+    k = os.path.normcase(path)
+    return os.path.splitext(k)[0] if k.endswith((".archive", ".xl")) else k
+
+
+def _leaving(entries, game, log):
+    """{file: name to show} of these entries of the uninstall list that may be taken out of the game. One that changed since it was
+    installed (e.g. the same mod installed again by a mod manager) stays, and its .xl / .archive with it."""
+    at = {}
+    for e in entries:
+        p = os.path.join(e["folder"], e["file"])
+        if not os.path.exists(p) and game and e.get("rel"):  # the game folder moved (e.g. another Steam library)
+            p = os.path.join(game, e["rel"])
+        at[p] = e
+    there = {p for p in at if os.path.exists(p)}
+    changed = {p for p in there if at[p].get("stamp") and _stamp_of(p) != at[p]["stamp"]}
+    out = {}
+    for p, e in at.items():
+        name = e.get("rel", e["file"])
+        if p not in there:
+            log("Already gone from the game: %s" % name)
+        elif p in changed:
+            log("Kept %s: it changed since this tool installed it (another install?)." % name)
+        elif _pair(p) in {_pair(c) for c in changed}:
+            log("Kept %s: it belongs to the changed file of the same name." % name)
+        else:
+            out[p] = name
+    return out
+
+
+def install(files, game, log, outfit="", again=None, over=False):
+    r"""Copy a refit (its .xl + .archive) into archive\pc\mod, take out the older refit it replaces and note it in the
+    uninstall list: all of it or, with an OSError, nothing. -> True, or False when it was held back (the log says why).
+    again: how the refit was made, kept in the list for refit_again(). over: a file of the same name is replaced even
+    when this tool's list doesn't have it (the user picked the mod folder as output folder)."""
     lst = installed(log)
     mine = {_key(e) for e in lst}
-    now = {
-        os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
-        for f in files
-    }
+    put = {os.path.join(mod_dir(game), os.path.basename(f)): f for f in files}
+    now = {os.path.normcase(p) for p in put}
     # the files of one call are one refit (.xl + .archive): all of them are installed or none. A file of the same name
     # that this tool did not put there is never replaced, so it holds back its partner as well (an .archive without
     # its .xl crashes the game)
-    foreign = [
-        os.path.basename(f)
-        for f in files
-        if os.path.exists(os.path.join(mod_dir(game), os.path.basename(f)))
-        and os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
-        not in mine
-        and os.path.normcase(os.path.abspath(f))
-        != os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
-    ]
+    foreign = [os.path.basename(p) for p in put if os.path.exists(p) and os.path.normcase(p) not in mine and not over]
     for f in files if foreign else ():
         name = os.path.basename(f)
         log(
@@ -2046,39 +2167,34 @@ def install(files, game, log, outfit="", again=None):
             for n, m in map(outfit_id, held(e.get("again"), e.get("outfit")))
         )
 
+    # an older refit of this outfit that replaces the game's files ('!!!', e.g. made for the other body or with
+    # 'Replace the outfit's own version') would win over this one, and one for the same body (1.7 named long
+    # outfits differently) is the same thing twice: take it out
+    old = {
+        _pair(_key(e))
+        for e in lst
+        if e.get("kind") == "refit"
+        and outfit
+        and _key(e) not in now
+        and (e["file"].startswith("!") or (_refit_body(arch) and _refit_body(e["file"]) == _refit_body(arch)))
+        and same_outfit(e)
+    } | {_pair(k) for k in now}  # the .xl of the refit this one replaces, when it has none itself
+    old = [e for e in lst if _pair(_key(e)) in old and _key(e) not in now]
+    said = []
+    gone = _leaving(old, game, said.append)
+    out = {_key(e) for e in old} | now
+
+    change_files(
+        put,
+        gone,
+        lambda: _save_installed([e for e in lst if _key(e) not in out] + [_entry(p, game, "refit", outfit, again) for p in put]),
+    )
     for f in files:
-        dst = os.path.join(mod_dir(game), os.path.basename(f))
-        k = os.path.normcase(dst)
-        same = (
-            os.path.normcase(os.path.abspath(f)) == k
-        )  # output folder = the game's mod folder itself
-        if not same:
-            _copy(f, dst)
-        lst = [e for e in lst if _key(e) != k] + [_entry(dst, game, "refit", outfit, again)]
-        mine.add(k)
-        _save_installed(lst)
         log("Installed into the game: %s" % os.path.basename(f))
-        # an older refit of this outfit that replaces the game's files ('!!!', e.g. made for the other body or with
-        # 'Replace the outfit's own version') would win over this one, and one for the same body (1.7 named long
-        # outfits differently) is the same thing twice: take it out
-        old = [
-            e
-            for e in lst
-            if e.get("kind") == "refit"
-            and outfit
-            and same_outfit(e)
-            and _key(e) not in now
-            and (
-                e["file"].startswith("!")
-                or (_refit_body(f) and _refit_body(e["file"]) == _refit_body(f))
-            )
-        ]
-        if old:
-            log(
-                "Taking out the older refit of this outfit, it would win over the new one:"
-            )
-            uninstall(old, log, locked=True)
-            lst = installed(log)
+    if old:
+        log("Taking out the older refit of this outfit, it would win over the new one:")
+        for m in said + ["Removed from the game: %s" % n for n in gone.values()]:
+            log(m)
     return True
 
 
@@ -2218,7 +2334,7 @@ def install_original(plan, game, log, outfit=""):
     somewhere in the mod folder and never overwrites a different file. -> number of files copied."""
     have = archives_in_game(game)
     lst = installed(log)
-    n = 0
+    put = {}
     for src, rel in plan:
         dst = os.path.normpath(os.path.join(game, rel))
         if not _inside(dst, game):
@@ -2233,55 +2349,36 @@ def install_original(plan, game, log, outfit=""):
                     % rel
                 )
             continue
-        _copy(src, dst)
-        lst.append(_entry(dst, game, "original", outfit))
-        _save_installed(lst)
-        n += 1
-    return n
+        put[dst] = src
+    if put:
+        change_files(put, (), lambda: _save_installed(lst + [_entry(p, game, "original", outfit) for p in put]))
+    return len(put)
 
 
 def uninstall(entries, log, locked=False, game=None):
-    """Remove the given install-list entries (refits, or originals this tool installed) from the game. A file that
-    changed since (e.g. the same mod installed again by a mod manager) is kept. locked: INSTALL_LOCK already held."""
+    """Remove the given install-list entries (refits, or originals this tool installed) from the game. An .archive and its
+    .xl go together or not at all (without its .xl it would crash the game). A file that changed since (e.g. the same mod
+    installed again by a mod manager) is kept. locked: INSTALL_LOCK already held."""
     if not locked:
-        with (
-            INSTALL_LOCK
-        ):  # never at the same time as a refit being installed (both write the list)
-            # a refit's .archive and its .xl go together: the .archive alone would crash the game
-            swap = lambda k: (
-                k[:-8] + ".xl" if k.endswith(".archive") else k[:-3] + ".archive"
-            )
-            pair = {swap(_key(e)) for e in entries if e.get("kind") == "refit"}
-            more = [e for e in installed(log) if _key(e) in pair and e not in entries]
-            return uninstall(entries + more, log, True, game)
-    gone = {_key(e) for e in entries}
-    keep = []
-    for e in installed(log):
-        if _key(e) not in gone:
-            keep.append(e)
-            continue
-        p, name = os.path.join(e["folder"], e["file"]), e.get("rel", e["file"])
-        if (
-            not os.path.exists(p) and game and e.get("rel")
-        ):  # the game folder moved (e.g. another Steam library)
-            p = os.path.join(game, e["rel"])
+        with INSTALL_LOCK:  # never at the same time as a refit being installed (both write the list)
+            return uninstall(entries, log, True, game)
+    failed, why = [], None
+    for k in dict.fromkeys(_pair(_key(e)) for e in entries):
+        said, both = [], []
         try:
-            if not os.path.exists(p):
-                log("Already gone from the game: %s" % name)
-            elif e.get("stamp") and _stamp_of(p) != e["stamp"]:
-                log(
-                    "Kept %s: it changed since this tool installed it (another install?)."
-                    % name
-                )
-            else:
-                os.remove(p)
-                log("Removed from the game: %s" % name)
-        except (
-            OSError
-        ) as x:  # e.g. the game is running: keep it on the list, go on with the rest
-            log("Not removed: %s" % (explain(x) or x))
-            keep.append(e)
-    _save_installed(keep)
+            lst = installed(log)
+            both = [e for e in lst if _pair(_key(e)) == k]
+            gone = _leaving(both, game, said.append)
+            if both:
+                change_files({}, gone, lambda: _save_installed([e for e in lst if e not in both]))
+        except OSError as x:  # e.g. the game is running: it stays, in the game and on the list; go on with the rest
+            failed.append(os.path.basename(k) if not both else both[-1].get("rel", both[-1]["file"]))
+            why = x
+            continue
+        for m in said + ["Removed from the game: %s" % n for n in gone.values()]:
+            log(m)
+    if failed:
+        log("Not removed, still as before: %s. %s" % (", ".join(failed), explain(why) or why))
 
 
 # ---------------- the whole job ----------------
@@ -2393,6 +2490,7 @@ def run_batch(
     pick=None,
     one_archive=False,
     pasties_side=0,
+    keep=(),
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -2413,7 +2511,8 @@ def run_batch(
     pick: {input: [versions to use]} for downloads with several versions of the same clothes, see find_versions.
     An input can also be a choice of the game's own clothes (gameclothes.clothes_file).
     one_archive: all refits of this call go into one .archive (+ one .xl), see refit.pack_refits; "whole": only when
-    every one of them could be made. With a single outfit there is nothing to put together."""
+    every one of them could be made. With a single outfit there is nothing to put together.
+    keep: inputs whose refit in the game is complete: a new one that is only partly done doesn't take its place."""
     import gameclothes, refit
 
     cancel = cancel or threading.Event()
@@ -2450,6 +2549,10 @@ def run_batch(
             if not copy_moves:
                 log(MOVES_HINT)
     os.makedirs(out_dir, exist_ok=True)
+    beside = _output_beside(game, out_dir)
+    direct, out_dir = bool(beside), beside or out_dir
+    if direct:
+        log("Your output folder is the game's mod folder. The refits go there; a copy of each is in %s." % out_dir)
     results = []
     # a Garment Support add-on dropped next to its main file's download joins that refit
     key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_id(shown_name(p))[0])
@@ -2573,22 +2676,30 @@ def run_batch(
                 pasties_shift=pasties_shift,
                 butt_room=butt_room,
                 pasties_side=pasties_side,
+                partly=bool(left_out),
             )
             if res and stage:  # everything else happens once all are made, in _one_archive
                 os.rename(os.path.join(work, "pack"), os.path.join(stage, str(i)))
                 parts.append((i, shown, os.path.join(stage, str(i)), res, again))
             if res and make_zip and not stage:
                 zip_refit(res, log)
-            put_in = not (res and do_install) or stage
-            if res and do_install and not stage:
+            put_in = not (res and (do_install or direct)) or stage
+            if res and left_out and inp in keep:
+                log("Not installed: the refit in your game is complete and this new one is not, so the old one stays. The new one is in %s." % out_dir)
+                results.append((inp, None, "incomplete: %s; the complete old refit stays in the game" % "; ".join(left_out), missing))
+                continue
+            if res and (do_install or direct) and not stage:
                 with INSTALL_LOCK, _install_errors(log, res):
                     if cancel.is_set():
                         log("Stopped before installing.")
                         break
-                    put_in = install(refit_files(res), game, log, shown, again)
+                    put_in = install(refit_files(res), game, log, shown, again, direct)
                     if own and put_in:
                         gameclothes.take_out_of_older(res, game, wk, log)
-                    missing = not own and add_original(inp, arcs, work, game, log, shown)
+                    if direct:  # refits this tool's list doesn't have
+                        drop_old_output(os.path.join(mod_dir(game), os.path.basename(res)), shown, log)
+                    if do_install:
+                        missing = not own and add_original(inp, arcs, work, game, log, shown)
             elif missing and not (stage and do_install):
                 log(MISSING_TEXT % shown)
             if not put_in:
@@ -2630,7 +2741,7 @@ def run_batch(
     if stage:
         try:
             return _one_archive(results, parts, inputs, originals, tag, single_out, stage, next(iter(ready.values()))[0], game, log, do_install,
-                                make_zip, cancel, one_archive == "whole")
+                                make_zip, cancel, one_archive == "whole", direct)
         finally:
             for d in [stage] + [o[2] for o in originals.values()]:
                 shutil.rmtree(d, ignore_errors=True)
@@ -2653,7 +2764,11 @@ def add_original(inp, arcs, work, game, log, shown):
         log("Original outfit already installed — kept as is")
         return False
     root = inp if all(_inside(a, inp) for a in arcs) else os.path.join(work, "in")
-    n = install_original(original_plan(root, arcs), game, log, shown)
+    try:
+        n = install_original(original_plan(root, arcs), game, log, shown)
+    except OSError as e:
+        log("The original outfit could not be installed: %s" % (explain(e) or e))
+        return True
     missing = original_missing(arcs, game)
     if n and not missing:
         log("Original outfit was not installed — installed it now (%d files)" % n)
@@ -2662,7 +2777,7 @@ def add_original(inp, arcs, work, game, log, shown):
     return missing
 
 
-def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, game, log, do_install, make_zip, cancel, whole):
+def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, game, log, do_install, make_zip, cancel, whole, direct=False):
     """The end of run_batch with one_archive: the finished refits become one, which is zipped and installed like a
     single one. -> run_batch's results; the archive of every outfit in it is the one."""
     import gameclothes, refit
@@ -2691,14 +2806,14 @@ def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, gam
     if make_zip:
         zip_refit(res, log)
     note, still = "", {}
-    if do_install:
+    if do_install or direct:
         put_in = False
         with INSTALL_LOCK, _install_errors(log, res):
             if cancel.is_set():
                 log("Stopped before installing.")
                 return fail("stopped")
             shown = "%d outfits: %s" % (len(parts), ", ".join(p[1] for p in parts))
-            put_in = install(refit_files(res), game, log, shown, {"body": tag, "pack": [p[4] for p in parts]})
+            put_in = install(refit_files(res), game, log, shown, {"body": tag, "pack": [p[4] for p in parts]}, direct)
             if put_in and any(gameclothes.is_choice(inputs[p[0]]) for p in parts):
                 gameclothes.take_out_of_older(res, game, wk, log)
             still = {k: add_original(*o) for k, o in originals.items()}
@@ -2827,6 +2942,7 @@ def refit_again(
                 each("pick"),
                 pack and "whole",
                 aside,
+                [p for r in rs if not r.get("partly") for p in _parts_of(r)],
             )
         except ToolError as e:  # e.g. the body mod is not found: the others may still work
             if cancel.is_set():

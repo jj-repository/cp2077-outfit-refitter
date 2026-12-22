@@ -402,8 +402,7 @@ def take_out_of_older(archive, game, wk, log):
             new = (glob.glob(os.path.join(out, "*.archive")) or [None])[0]
             if not new or rdar.Rdar(new).hashes() != rdar.Rdar(p).hashes() - both or not rdar.Rdar(new).crc_ok:
                 raise core.ToolError("the rest of it could not be packed again")
-            core._copy(new, p)
-            core.restamp(e, p, log)
+            core.change_files({p: new}, (), lambda: core.restamp(e, p, log))
             log("%d piece(s) of this refit were also in the older %s: taken out there" % (len(both), e["file"]))
         except (RuntimeError, OSError, core.ToolError) as x:
             log("Warning: the older %s also holds %d piece(s) of this refit and could not be changed (%s). Take it out with 'Uninstall...'." % (e["file"], len(both), str(x)[:200]))

@@ -32,6 +32,7 @@ from core import (
     ToolError,
     bodies,
     body_name,
+    change_files,
     free_name,
     male_body,
     run,
@@ -3046,18 +3047,14 @@ def shown_versions(arcs, game):
 
 
 def put_out(arch, final, xl_text):
-    """Move a packed archive to its final name, with its .xl (text or None) beside it. -> the .xl's path"""
-    final_xl = xl_beside(final)
-    if xl_text:  # written first: the archive is never there without it
-        with open(final_xl + ".part", "w", encoding="utf-8", newline="\n") as f:
+    """Copy a packed archive to its final name, with its .xl (text or None) beside it: both or, when one can't be written,
+    none. -> the .xl's path"""
+    final_xl, put = xl_beside(final), {final: arch}
+    if xl_text:
+        put[final_xl] = xl_beside(arch)
+        with open(put[final_xl], "w", encoding="utf-8", newline="\n") as f:
             f.write(xl_text)
-        os.replace(final_xl + ".part", final_xl)
-    shutil.move(
-        arch, final + ".part"
-    )  # across drives this is a copy: the final name only when complete
-    os.replace(final + ".part", final)
-    if not xl_text and os.path.exists(final_xl):
-        os.remove(final_xl)  # left from an earlier refit of this outfit
+    change_files(put, [final_xl])  # without xl_text an .xl there is left from an earlier refit of this outfit
     return final_xl
 
 

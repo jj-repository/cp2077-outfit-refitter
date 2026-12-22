@@ -85,7 +85,9 @@ need a hand-made refit. Always look at the result in game.
    - **Your body mod**: the body you use: Angel, EVE, or *Vanilla (normal body)* if you play without a body mod.
      It should say "found: ...". If it doesn't, the body mod is not installed in the game; install it, or click
      **Body file...** and pick its download or `.archive`.
-   - **Output folder** is where the refits are saved. Click **Change...** to pick another folder.
+   - **Output folder** is where the refits are saved. Click **Change...** to pick another folder. If you pick the
+     game's own mod folder, refits are installed there like with **Install**, and a copy is kept in
+     `Documents\Outfit Refitter`.
 4. Drag the clothing mod's download (zip / 7z / rar / folder / .archive) into the window,
    or click **Add outfit...**. You can add several at once, also for different bodies: the list
    shows for each one which body it is made for. If that's wrong, click the outfit in the list and change
@@ -154,7 +156,8 @@ Select what you want to remove and click **Remove selected**.
 The tool only removes files it installed itself, and only while they are unchanged: a file that changed since
 (for example the same mod installed again with a mod manager) is kept, and the log says so.
 When you refit an outfit again (for example for the other body), the new refit replaces the tool's older refit of
-that outfit in the game, so the old one can't win over it. That works for a new version of the outfit too, and for
+that outfit in the game, so the old one can't win over it. (Only **Refit again...** keeps a complete old refit when the new
+one could not be made completely; the log says so.) That works for a new version of the outfit too, and for
 refits made with an older version of this tool. Outfits downloaded from Nexus have their mod's number in the refit's
 name (`AngelRefit_Main_File_1234.archive`), so two mods that both call their file "Main File" don't replace each other.
 Two versions of one outfit in the same list: only the newest is refit.
@@ -183,7 +186,8 @@ first to see what's inside.
   corrected by itself.
 - **"Windows did not let the tool use ..."**: close the game and anything that might have the file open (a mod
   manager, an archive tool), then try again. A game in a protected folder (Program Files): untick Install and copy
-  the refit yourself. If installing fails, the refit is still in the output folder.
+  the refit yourself. If installing or uninstalling fails, nothing in the game was changed: the old refit is still
+  there as it was, and a new one is in the output folder.
 - **"WolvenKit does not start"**: usually an antivirus. The tool downloads WolvenKit again once by itself; if that
   doesn't help, allow the folder named in the message.
 - **.7z / .rar**: Windows 11 opens them itself (the tool uses Windows' own `tar`); 7-Zip is used when it is
@@ -577,7 +581,9 @@ Robustness (1.8):
 - Install: the tool's older refit of the same outfit is taken out when it would win (`!!!` prefix) or is the same body
   (1.8 shortens long outfit names with a checksum, so two downloads with the same first 60 characters can't collide).
   Uninstall removes a file only while its size and time still match what was installed, and waits for a running
-  install (one lock for the install list).
+  install (one lock for the install list, `installed.lock`, also between two open windows).
+- The `.archive`, its `.xl`, the refit they replace and the uninstall list change together or not at all
+  (`core.change_files`): new files are copied first, old ones renamed aside, and any error puts everything back.
 - Plain messages for Windows file errors (access denied / file in use, disk full, path too long); an install that
   fails keeps the refit in the output folder. A WolvenKit that doesn't start (not a .NET problem) is downloaded
   again once.

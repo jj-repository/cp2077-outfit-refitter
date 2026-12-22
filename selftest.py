@@ -411,6 +411,209 @@ def check_install_rules(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_pairs(core, refit):
+    """A refit's .archive and .xl, and the older refit they replace: install, uninstall and an output folder that is the
+    game's mod folder change all of them or nothing, whatever stands in the way (a file really held open, a full disk, a
+    list that can't be written), and one plain line says what to do."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_pairs_ ä ")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    out0, core.DEFAULT_OUT = core.DEFAULT_OUT, os.path.join(t, "documents")
+    copy = core.shutil.copy2
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+        state = lambda d=md: {f: open(os.path.join(d, f)).read() for f in os.listdir(d)}
+        listed = lambda: sorted(e["file"] for e in core.installed())
+
+        def made(name, words, xl=None):
+            p = os.path.join(out, name + ".archive")
+            for q, text in ((p, words), (core.xl_beside(p), xl)):
+                if os.path.exists(q):
+                    os.remove(q)
+                if text:
+                    with open(q, "w") as f:
+                        f.write(text)
+            return core.refit_files(p)
+
+        def tried(what, do, said, plain=True):
+            """do() fails: the game, the list and the output folder are as before, and one line says so."""
+            before, names = state(), listed()
+            with core._install_errors(said.append, os.path.join(out, "x.archive")):
+                do()
+            assert state() == before and listed() == names, (what, before, state(), names, listed())
+            told = [m for m in said if "could not be installed" in m or "Not removed" in m]
+            assert len(told) == 1 and (not plain or "Close the game" in told[0]) and not any("Installed into" in m for m in said), (what, said)
+
+        now, later = "Dress-1234-1-0-1700000000", "Dress-1234-1-1-1800000000"
+        for old in "!!!AngelRefit_Dress_1234", "!!!AngelRefit_Dress":  # replaced under its own name, and under another
+            core.install(made(old, "one", "one xl"), game, lambda m: None, now)
+            new = made("!!!AngelRefit_Dress_1234", "two", "two xl")
+            for held in ".archive", ".xl":
+                with open(os.path.join(md, old + held)):  # Python opens files without delete sharing, as the game does
+                    for what, do in (
+                        ("install", lambda: core.install(new, game, said.append, later)),
+                        ("uninstall", lambda: core.uninstall(core.installed()[:1], said.append, game=game)),
+                    ):
+                        said = []
+                        tried((old, held, what), do, said)
+            for part in ".archive", ".xl":
+
+                def full(src, dst, **k):
+                    if src.endswith(part):
+                        open(dst, "w").close()
+                        raise OSError(28, "No space left on device", dst)
+                    return copy(src, dst, **k)
+
+                core.shutil.copy2, said = full, []
+                try:
+                    tried((old, part, "full disk"), lambda: core.install(new, game, said.append, later), said, False)
+                    assert "disk is full" in said[-1], said
+                finally:
+                    core.shutil.copy2 = copy
+            keep = core.installed()
+            with open(os.path.join(core.DATA, "installed.json")):
+                for do in (lambda: core.install(new, game, said.append, later), lambda: core.uninstall(keep, said.append, game=game)):
+                    said = []
+                    tried((old, "list"), do, said)
+            core.install(new, game, lambda m: None, later)
+            assert state() == {"!!!AngelRefit_Dress_1234.archive": "two", "!!!AngelRefit_Dress_1234.xl": "two xl"}, state()
+            core.install(made("!!!AngelRefit_Dress_1234", "three"), game, lambda m: None, later)
+            assert state() == {"!!!AngelRefit_Dress_1234.archive": "three"}, state()  # it needs no .xl any more
+            core.uninstall(core.installed(), lambda m: None, game=game)
+            assert not state() and not listed(), state()
+        # one of the two was changed by somebody else: both stay
+        core.install(made("AngelRefit_Hat", "hat", "hat xl"), game, lambda m: None, "Hat")
+        with open(os.path.join(md, "AngelRefit_Hat.archive"), "a") as f:
+            f.write(" other")
+        core.uninstall(core.installed(), lambda m: None, game=game)
+        assert len(state()) == 2 and not listed(), state()
+        for f in state():
+            os.remove(os.path.join(md, f))
+        # the original outfit: its .archive never without its .xl
+        orig = os.path.join(t, "orig")
+        os.makedirs(orig)
+        for f in "o.archive", "o.xl":
+            with open(os.path.join(orig, f), "w") as h:
+                h.write(f)
+
+        def no_xl(src, dst, **k):
+            if src.endswith(".xl"):
+                raise OSError(28, "No space left on device", dst)
+            return copy(src, dst, **k)
+
+        core.shutil.copy2 = no_xl
+        try:
+            core.install_original([(os.path.join(orig, f), "archive\\pc\\mod\\" + f) for f in ("o.archive", "o.xl")], game, lambda m: None)
+        except OSError:
+            pass
+        finally:
+            core.shutil.copy2 = copy
+        assert not state() and not listed(), state()
+        # the finished refit into the output folder
+        new = os.path.join(t, "packed.archive")
+        final = os.path.join(out, "AngelRefit_P.archive")
+        made("AngelRefit_P", "old", "old xl")
+        before = state(out)
+        for held in ".archive", ".xl":
+            for text in "new xl", None:
+                with open(new, "w") as f:
+                    f.write("new")
+                with open(final[:-8] + held):
+                    try:
+                        refit.put_out(new, final, text)
+                        assert False, "written over a file that is held open"
+                    except OSError:
+                        pass
+                assert state(out) == before, (held, text, state(out))
+        # the output folder is the game's mod folder, 'Install' ticked or not
+        dress = os.path.join(t, "in", "Dress-1234-1-1-1800000000.archive")
+        os.makedirs(os.path.dirname(dress))
+        with open(dress, "w") as f:
+            f.write("dress xl1")
+        batch = lambda install: run_to(md, [dress], install, said.append)
+        run_to = lambda d, files, install, log: run(files, install, log, folder=d)
+        for install in True, False:
+            core.install(made("!!!AngelRefit_Dress", "dress old", "old xl"), game, lambda m: None, now)
+            for held in ".archive", ".xl":
+                said = []
+                with open(os.path.join(md, "!!!AngelRefit_Dress" + held)):
+                    tried(("mod folder", held, install), lambda: batch(install), said)
+            batch(install)
+            got = [f for f in sorted(state()) if "Refit_" in f]  # with 'Install' also the original outfit
+            assert got == ["!!!AngelRefit_Dress_1234.archive", "!!!AngelRefit_Dress_1234.xl"], got
+            assert listed() == sorted(state()) and len(listed()) == 2 + install, (state(), listed())
+            core.uninstall(core.installed(), lambda m: None, game=game)
+        # 'Refit again' of a complete refit that is only partly done now: the old one stays, and it says so
+        run([dress], True, lambda m: None)
+        before, said = state(), []
+        with open(dress, "w") as f:
+            f.write("dress half")
+        res = run(None, True, said.append, again=core.installed_refits(game))
+        assert state() == before and core.outcome(res[0])[0] == "partly" and "old refit stays" in res[0][2], (res, state())
+        assert any("complete" in m and m.startswith("Not installed") for m in said), said
+        run([dress], True, lambda m: None)  # refit by hand: the player sees it is incomplete, and gets it
+        with open(dress, "w") as f:
+            f.write("dress half more")
+        run(None, True, said.append, again=core.installed_refits(game))
+        assert "dress half more" in state().values(), state()
+    finally:
+        core.DATA, core.DEFAULT_OUT, core.shutil.copy2 = data, out0, copy
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_two_windows(core, gui):
+    """Two copies of the tool never change the game and the uninstall list at the same time; 'Uninstall...' waits a second
+    for a refit that is just being installed, then says so instead of freezing the window."""
+    import importlib.util, tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_two_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    root = None
+    try:
+        spec = importlib.util.find_spec("core")
+        other = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(other)  # the second window: its own copy of the module
+        other.DATA = core.DATA
+        with core.INSTALL_LOCK:
+            got = other.INSTALL_LOCK.acquire(timeout=0.3)
+            assert not got, "both windows hold the lock"
+        assert other.INSTALL_LOCK.acquire(timeout=0.3)
+        assert not core.INSTALL_LOCK.acquire(timeout=0.3)
+        other.INSTALL_LOCK.release()
+        game = os.path.join(t, "game")
+        src = os.path.join(t, "AngelRefit_X.archive")
+        os.makedirs(core.mod_dir(game))
+        open(src, "w").close()
+        core.install([src], game, lambda m: None, "X")
+        root = tk.Tk()
+        root.withdraw()
+        app, said = gui.App(root, []), []
+        app.msg = lambda kind, text: said.append(text)
+        app.game.set(game)
+        w = app.uninstall()
+        w.withdraw()
+        w.lb.select_set(0, "end")
+        other.INSTALL_LOCK.acquire()
+        import threading
+
+        threading.Timer(4, other.INSTALL_LOCK.release).start()
+        t0 = time.time()
+        w.remove()
+        assert time.time() - t0 < 2.5 and len(said) == 1 and len(core.installed()) == 1, (time.time() - t0, said)
+        with core.INSTALL_LOCK:
+            pass
+        w.remove()
+        assert core.installed() == [] and len(said) == 1, said
+    finally:
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_stop(core, refit):
     """'Stop' in the middle of fitting one piece ends the fit within a step, and the outfit with it."""
     import threading
@@ -856,6 +1059,8 @@ def fake_batch(core, refit, t, tag="angel"):
         words = " ".join(open(a).read() for a in arcs)
         if "broken" in words:
             raise core.ToolError("made up failure")
+        if "half" in words:  # one piece could not be made
+            a[10].append("half.mesh keeps its old shape: made up")
         pre = "!!!%sRefit_" % tgt.capitalize()
         with open(os.path.join(work, "new"), "w") as f:
             f.write(words)
@@ -879,7 +1084,7 @@ def fake_batch(core, refit, t, tag="angel"):
         try:
             if again:
                 return core.refit_again(again, more.pop("tag", tag), game, out, log, **more)
-            return core.run_batch(files, more.pop("tag", tag), game, out, log, do_install=install, src=src, chest=chest, **more)
+            return core.run_batch(files, more.pop("tag", tag), game, more.pop("folder", out), log, do_install=install, src=src, chest=chest, **more)
         finally:
             core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
 
@@ -5575,6 +5780,18 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError) as e:
         log("FAIL install / uninstall rules: %s" % (e,))
         fails.append("install rules")
+    try:
+        check_pairs(core, __import__("refit"))
+        log("a refit's files change all or not at all (file held open, full disk, list not writable) OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL a refit's files change all or not at all: %s" % (e,))
+        fails.append("pairs")
+    try:
+        check_two_windows(core, __import__("gui"))
+        log("two windows: one installs at a time, 'Uninstall...' doesn't freeze OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL two windows: %s" % (e,))
+        fails.append("two windows")
     try:
         check_stop(core, __import__("refit"))
         log("'Stop' ends a fit between its steps OK")
