@@ -361,8 +361,8 @@ class App:
             row=0, column=1, sticky="ew", padx=4
         )
         self.button(f, "Change...", self.pick_game).grid(row=0, column=2)
-        # one V at a time: female V bodies, or male V bodies (bodies.json "sex": "m"); an outfit only goes between
-        # bodies of the same V
+        # one V at a time: female V bodies, or male V bodies (bodies.json "sex": "m"); 'Outfit made for' also has the
+        # other V's normal body, for clothes that exist only for that V
         self.sex = tk.StringVar(
             value=(
                 T("Male V")
@@ -370,7 +370,6 @@ class App:
                 else T("Female V")
             )
         )
-        names = [self.bname(t) for t in self.sex_tags()]
         body = self.s.get("body", "angel")
         self.src = tk.StringVar(value=self.bname(self.sex_tags()[0]))
         self.body = tk.StringVar(
@@ -402,7 +401,8 @@ class App:
                 row=row, column=0, sticky="w", pady=(6, 0)
             )
             cb = ttk.Combobox(
-                f, textvariable=var, values=names, state="readonly", width=22
+                f, textvariable=var, state="readonly", width=22,
+                values=[self.bname(t) for t in (self.src_tags() if role == "src" else self.sex_tags())],
             )
             cb.grid(row=row, column=1, sticky="w", padx=4, pady=(6, 0))
             cb.bind("<<ComboboxSelected>>", lambda e, r=role: self.picked_body(r))
@@ -896,11 +896,16 @@ class App:
         ts = [t for t in self.tags if core.male_body(t) == self.male()]
         return sorted(ts, key=lambda t: not core.bodies()["bodies"][t].get("game"))
 
+    def src_tags(self):
+        """The bodies in 'Outfit made for': sex_tags and, last, the other V's normal body."""
+        ts = self.sex_tags()
+        return ts + [t for t in self.tags if t not in ts and core.bodies()["bodies"][t].get("game")]
+
     def switch_sex(self):
         """'V:' changed: both lists show that V's bodies; outfit made for its vanilla body, your body its first mod."""
         ts = self.sex_tags()
-        for cb in self.body_boxes:
-            cb["values"] = [self.bname(t) for t in ts]
+        for cb, tags in zip(self.body_boxes, (self.src_tags(), ts)):
+            cb["values"] = [self.bname(t) for t in tags]
         self.src_new = ts[0]
         self.body.set(self.bname(ts[1]))
         for f in self.made:

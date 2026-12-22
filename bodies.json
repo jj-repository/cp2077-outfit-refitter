@@ -18,7 +18,7 @@
     "base\\characters\\common\\player_base_bodies\\player_man_average\\arms_hq\\a0_000_pma_base_hq__r.mesh"
   ],
   "nipples_male": "base\\characters\\common\\player_base_bodies\\player_man_average\\genitals\\i0_000_pma_base__nipple.mesh",
-  "_help_sex": "sex: \"m\" = a male V body: its shape is read from 'meshes_male' / 'nipples_male' instead of 'meshes' / 'nipples'; source and target must be the same V.",
+  "_help_sex": "sex: \"m\" = a male V body: its shape is read from 'meshes_male' / 'nipples_male' instead of 'meshes' / 'nipples'; an outfit for one V is refit to a body of the other over the skeleton both share (refit.posed).",
   "nipples": "base\\characters\\common\\player_base_bodies\\player_female_average\\genitals\\i0_000_pwa_base__nipple.mesh",
   "_help_legs": "legs = the base game's lower legs / feet meshes of female V (from the knee down; the game shows one by the shoes worn, the full body's own lower legs are only a stand-in). Every l0_000_pwa_base__*.mesh of the body mod is read, and these where it ships none of that name, into the shape folder's 'legs' (core.ensure_legs); each is a shape a garment must clear on the target (fit2.with_legs), and on the source a garment's floors count from the nearest of the full body and these (fit2.fit). Male V: none.",
   "legs": ["base\\characters\\common\\player_base_bodies\\player_female_average\\l0_000_pwa_base__cs_flat.mesh"],

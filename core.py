@@ -2294,11 +2294,6 @@ def setup(
             "'Outfit made for' and 'Your body mod' are both %s, so there is nothing to refit. Set 'Outfit made for' "
             "to the body the outfit was made for." % body_name(src)
         )
-    if male_body(src) != male_body(tgt):
-        raise ToolError(
-            "'Outfit made for' is %s and 'Your body mod' is %s: one is a female, the other a male V body. Pick two bodies "
-            "of the same V." % (body_name(src), body_name(tgt))
-        )
     ensure_oodle(game)
     wk = ensure_wolvenkit(log, progress, wk_existing)
     found = {t: body_source(game, t, body_files, log) for t in (src, tgt)}
@@ -2329,6 +2324,10 @@ def setup(
         if found[t][0].lower().endswith(".archive"):
             check_body_archive(found[t][0], t)
         cages[t] = ensure_cages(t, found[t], game, wk, log)
+    if male_body(src) != male_body(tgt):  # clothes one V has and the other doesn't
+        import refit
+
+        cages[src] = refit.body_for_other(cages[src], cages[tgt])
     return wk, cages
 
 

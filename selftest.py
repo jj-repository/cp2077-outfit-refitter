@@ -2021,7 +2021,7 @@ def check_slim_thin(core, refit):
 
 def check_male_target(core, refit):
     """A male V target (bodies.json sex m: Gymfiend) refits the outfit's male meshes and skips its female ones, with
-    ArchiveXL {gender} = m; a female target the other way round. Source and target must be the same V."""
+    ArchiveXL {gender} = m; a female target the other way round."""
     m = [
         "a\\shirt_pwa.mesh",
         "a\\shirt_pma.mesh",
@@ -2059,11 +2059,79 @@ def check_male_target(core, refit):
         and not core.male_body("angel")
     )
     assert core.body_meshes("gymfiend") == core.bodies()["meshes_male"]
-    try:
-        core.setup("", "vanilla", "gymfiend", lambda s: None)
-        raise AssertionError("a female source with a male target was accepted")
-    except core.ToolError:
-        pass
+
+
+def check_other_v(refit):
+    """Clothes that exist for male V only, refit for female V (and back): only pieces without a version for her, each at
+    the path the game looks for on her; none that only a male look of the item shows; the mesh is bent into her skeleton
+    by its own weights and holds her bones."""
+    import numpy as np
+
+    def plan(names, dyn=(), tx="angel", g="w", made="m"):
+        jobs, skipped = refit.plan_jobs(dict.fromkeys(names, ""), set(dyn), "base_body", tx, g=g, made=made)
+        return sorted(jobs), {k for k, _ in skipped}
+
+    # one path for both V (Techie Micro-Jacket), {gender} with and without {body}, a fixed path
+    assert plan(["a\\t1_pma_j_base_body.mesh"], ["a\\t1_pma_j_{body}.mesh"])[0] == [("a\\t1_pma_j_base_body.mesh", "a\\t1_pma_j_angel.mesh")]
+    both = ["a\\j_{gender}_{body}.mesh", "a\\k_{gender}.mesh"]
+    assert plan(["a\\j_m_base_body.mesh", "a\\k_m.mesh"], both)[0] == [("a\\j_m_base_body.mesh", "a\\j_w_angel.mesh"), ("a\\k_m.mesh", "a\\k_w.mesh")]
+    assert plan(["a\\j_w_base_body.mesh"], both, "gymfiend", "m", "w")[0] == [("a\\j_w_base_body.mesh", "a\\j_m_gymfiend.mesh")]
+    assert plan(["a\\t2_pma_vest.mesh", "a\\cap.mesh"])[0] == [("a\\cap.mesh",) * 2, ("a\\t2_pma_vest.mesh",) * 2]
+    assert plan(["a\\t1_pma_j_base_body.mesh"], ["a\\t1_pma_j_{body}.mesh"], "base_body")[0] == [("a\\t1_pma_j_base_body.mesh",) * 2]
+    # her own version is left alone, and so is what doesn't say whose it is
+    names = ["a\\pma_x.mesh", "a\\pwa_x.mesh", "a\\pma_y.mesh", "a\\cap.mesh", "a\\j_m_base_body.mesh", "a\\j_w_base_body.mesh"]
+    jobs, left = plan(names, both[:1])
+    assert jobs == [("a\\pma_y.mesh",) * 2] and left >= set(names) - {"a\\pma_y.mesh"}, (jobs, left)
+
+    name = lambda n: {"$value": n}
+    part = lambda m: {"mesh": {"DepotPath": name(m)}}
+    with tempfile.TemporaryDirectory() as d:
+        look = lambda n, app, an: dict(name=name(n), appearanceName=name(an), appearanceResource=dict(DepotPath=name(app)))
+        files = {
+            "r.ent": [look("x_&Male&TPP", "r.app", "m"), look("x_&Female&TPP", "r.app", "w"), look("x_&Male&FPP", "r.app", "all"), look("x_&Female&FPP", "r.app", "all")],
+            "r.app": [dict(Data=dict(name=name(n), visualTags={}, components=[part("a\\%s.mesh" % m) for m in ms])) for n, ms in (
+                ("m", ("his", "shared")), ("w", ("hers", "shared")), ("all", ("plain",)), ("dyn&gender=m", ("cond",)))],
+        }
+        for f, looks in files.items():
+            json.dump(dict(Data=dict(RootChunk=dict(appearances=looks))), open(os.path.join(d, f + ".json"), "w"))
+        assert refit.only_for(d, "m") == {"a\\his.mesh", "a\\cond.mesh"}, refit.only_for(d, "m")
+
+        # two bones; the other V's lower one is 7 cm further down and turned by 90 degrees
+        def rig(y, turn):
+            M = np.eye(4)
+            if turn:
+                M[:3, :3] = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]]
+            M[3, :3] = 0, y, 0
+            return {"Neck": np.array([[1.0, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 1.5, 0, 1]]), "Hips": M}
+
+        old, new = rig(1.0, False), rig(0.93, True)
+        P = np.array([[0.1, 1.0, 0], [0, 1.5, 0.1], [0.1, 1.2, 0], [0, 1.6, 0]])
+        W = np.array([[1.0, 0, 0, 0], [0, 1, 0, 0], [0.5, 0.5, 0, 0], [0, 0, 1, 0]])
+        own = np.array([old["Hips"], old["Neck"], np.eye(4)])
+        own[2][3, 1] = 1.55  # 'Head': not a bone of the body, above the neck
+        blob, views, acc = b"", [], []
+        for a, kind, ct in ((P, "VEC3", 5126), (np.tile([1.0, 0, 0], (4, 1)), "VEC3", 5126), (np.tile([0, 1, 2, 0], (4, 1)), "VEC4", 5121),
+                            (W, "VEC4", 5126), (np.linalg.inv(own).reshape(3, 16), "MAT4", 5126)):
+            raw = np.ascontiguousarray(a, "<f4" if ct == 5126 else np.uint8).tobytes()
+            views.append(dict(buffer=0, byteOffset=len(blob), byteLength=len(raw)))
+            acc.append(dict(bufferView=len(acc), componentType=ct, count=len(a), type=kind))
+            blob += raw
+        j = dict(asset=dict(version="2.0"), buffers=[dict(byteLength=len(blob))], bufferViews=views, accessors=acc,
+                 nodes=[dict(name=n) for n in ("Hips", "Neck", "Head")], skins=[dict(joints=[0, 1, 2], inverseBindMatrices=4)],
+                 meshes=[dict(name="submesh_00_LOD_1", primitives=[dict(attributes=dict(POSITION=0, NORMAL=1, JOINTS_0=2, WEIGHTS_0=3))])])
+        f, out = os.path.join(d, "a.glb"), os.path.join(d, "x", "b.glb")
+        head = struct.pack("<III", 0x46546C67, 2, 0) + struct.pack("<II", 2, 0x4E4F534A) + b"{}"
+        refit.save_glb(f, bytearray(head + struct.pack("<II", len(blob), 0x004E4942) + blob), j)
+        assert refit.posed(f, out, new)
+        got = refit.load(out)
+        want = np.array([[0, 1.03, 0], [0, 1.5, 0.1], [(0.1 - 0.2) / 2, (1.2 + 1.03) / 2, 0], [0, 1.6, 0]])
+        assert np.abs(refit.read(*got, 0) - want).max() < 1e-6, refit.read(*got, 0)
+        N = refit.read(*got, 1)
+        assert np.abs(N[0] - [0, 1, 0]).max() < 1e-6 and np.abs(N[1] - [1, 0, 0]).max() < 1e-6, N
+        bones = refit.bind_pose(*got)
+        assert all(np.abs(bones[n] - new[n]).max() < 1e-6 for n in new) and np.abs(got[1]["nodes"][0]["translation"][1] - 0.93) < 1e-6
+        assert np.abs(np.abs(got[1]["nodes"][0]["rotation"]) - [0, 0, 0.5**0.5, 0.5**0.5]).max() < 1e-6, got[1]["nodes"][0]
+        assert not refit.posed(f, out, {"Elsewhere": np.eye(4)}), "no bone of the body: left alone"
 
 
 def check_male_options(core):
@@ -5094,6 +5162,12 @@ def quick_checks(core, rdar, log, fails):
     except AssertionError as e:
         log("FAIL male V target: %s" % (e,))
         fails.append("male target")
+    try:
+        check_other_v(__import__("refit"))
+        log("clothes of the other V: pieces, paths, looks and bones OK")
+    except AssertionError as e:
+        log("FAIL clothes of the other V: %s" % (e,))
+        fails.append("other V")
     try:
         check_male_options(core)
         log("male V: names, one folder per V, no chest options OK")
