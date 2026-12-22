@@ -2968,10 +2968,8 @@ def check_unread_warning(core, refit):
         and "top_ebb.mesh" in w
         and "b_angel" not in w
     ), w
-    import inspect
-
-    src = inspect.getsource(core.run_batch)
-    assert "warns" in src and '"warning: "' in src, (
+    code = core.run_batch.__code__  # not its source: the .exe has none
+    assert "warns" in code.co_varnames + code.co_cellvars and "warning: " in code.co_consts, (
         "run_batch does not pass refit_mod's warnings into the result"
     )
 
