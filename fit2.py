@@ -501,9 +501,10 @@ def unfold(X, Y, F, A, weight, rounds=12):
 
 
 def order_flips(X, Y0, Y1, h0, tgt):
-    """How many more stacked vertex pairs near the skin (as report's layer flips: within 2 mm, heights 0.3 mm apart at X)
-    have their height order over tgt turned round in Y1 than in Y0. The difference, not the newly turned ones alone: on
-    Songbird's plates the slide puts 17 of 46 right again while it turns 29 others, and was undone for those."""
+    """Stacked vertex pairs near the skin (as report's layer flips: within 2 mm, heights 0.3 mm apart at X) whose
+    height order over tgt is right in Y0 and turned round in Y1. Over cyber plates less the pairs that come right
+    again: Songbird's slide puts 17 of 46 right while it turns 29 others, and was undone for those (not on ELEGY: there
+    the slide of a fine band under the bust turns 114 triangles instead of 74)."""
     cl = np.nonzero(np.abs(h0) < 0.02)[0]
     if len(cl) < 10:
         return 0
@@ -516,7 +517,9 @@ def order_flips(X, Y0, Y1, h0, tgt):
     hy0[ab], hy1[ab] = height(Y0[ab], tgt)[0], height(Y1[ab], tgt)[0]
     d0 = h0[a] - h0[b]
     big = np.abs(d0) > 0.0003
-    return int((big & (d0 * (hy1[a] - hy1[b]) < 0)).sum()) - int((big & (d0 * (hy0[a] - hy0[b]) < 0)).sum())
+    s0, s1 = d0 * (hy0[a] - hy0[b]), d0 * (hy1[a] - hy1[b])
+    n = int((big & (s0 > 0) & (s1 < 0)).sum())
+    return n - int((big & (s0 < 0) & (s1 > 0)).sum()) if R.body_opt(tgt, "shells") else n
 
 
 def ties(X, E):
