@@ -13,6 +13,8 @@
 6. Per-vertex rotation of the deformation, for normals and tangents (rotations).
 """
 
+import os
+
 import numpy as np
 import scipy.sparse as sp
 import scipy.sparse.linalg as spl
@@ -338,6 +340,7 @@ def bind(X, spec, k=32):
 
 
 REACH = 0.06  # m: a garment vertex further from a shown body shape is not cleared of it (clear, shown_height)
+LEG_TOP = 0.54  # m above the ground: the legs meshes end below the knee (0.52 - 0.53); Songbird's go on to the hip
 _KEPT = {}  # height's last answers, (spec, number of points) -> [points, h, q, n, rim]; emptied by every fit
 
 
@@ -353,6 +356,10 @@ def height(X, spec):
     if len(m):
         h, q, n, fv, bu = R.skin_height(X[m], spec, faces=True)
         rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
+        if os.path.basename(os.path.dirname(R.spec_opts(spec)[0])) == "legs":
+            # above the knee a legs mesh is no body: the full one is judged there. From Songbird's hip plates a skirt 2 mm
+            # over the hip counted as 54 mm inside and was pushed 69 mm out
+            rim |= X[m, 1] > LEG_TOP
         flip = rim & (h < 0)
         h[flip], n[flip] = -h[flip], -n[flip]
         for a, v in zip(k, (X[m], h, q, n, rim)):
