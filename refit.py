@@ -33,7 +33,10 @@ from core import (
     body_name,
     male_body,
     run,
+    run_group,
     shape_cage,
+    stop_here,
+    stopped,
     xl_beside,
     xl_name,
 )
@@ -601,6 +604,7 @@ def skin_height(X, tgt, k=24, faces=False):
     for s in range(
         0, len(X), 20000
     ):  # in blocks: the k candidate triangles per point take memory
+        stop_here()
         x = X[s : s + 20000]
         ti = tree.query(x, k=k)[1]
         f = F[ti]
@@ -1367,6 +1371,8 @@ def repair_buffers(done, meshes, pack, glbs, work, wk, game, log, skipped, moves
             open(p, "wb").write(from_glb(meshes[s], *glbs[t], tmp, wk, game))
             assert not rdar.bad_buffers(*rdar.loose_mesh(p), meshes[s])
         except Exception as e:
+            if stopped():
+                raise
             os.remove(p)
             done.remove((s, t))
             skipped.append((s, "could not be rebuilt safely (%s)" % str(e)[:200]))
@@ -2625,6 +2631,43 @@ def attach_soft(runs, log):
 GS_ADDON = re.compile(r"garment[ _-]?support|(^|[^a-z])gs([^a-z]|$)", re.I)
 
 
+def one_by_one(files, od, wk, game):
+    """Serialize a folder's .ent / .app files into od with few WolvenKit calls. -> those still to do one at a time."""
+    os.makedirs(od, exist_ok=True)
+    out = {f: os.path.join(od, os.path.basename(f) + ".json") for f in files}
+    done = run_group(lambda fs: [wk, "convert", "serialize", *fs, "-o", od], out, game)
+    return [f for f in files if f not in done]
+
+
+def export_meshes(files, d, wk, game):
+    """Export .mesh files with few WolvenKit calls. -> {file: its .glb}; missing: to be exported on its own."""
+    sets = []  # a call writes into one folder: files of the same name go into different ones
+    for f in files:
+        name = os.path.splitext(os.path.basename(f))[0].lower()
+        s = next((s for s in sets if name not in s), None)
+        if s is None:
+            s = {}
+            sets.append(s)
+        s[name] = f
+    glbs = {}
+    for i, s in enumerate(sets):
+        od = os.path.join(d, "set%d" % i)
+        os.makedirs(od, exist_ok=True)
+        out = {f: os.path.join(od, os.path.splitext(os.path.basename(f))[0] + ".glb") for f in s.values()}
+        for f in run_group(lambda fs: [wk, "export", *fs, "-o", od, "-gp", game], out, game):
+            glbs[f] = out[f]
+    return glbs
+
+
+def failed_pieces(skipped):
+    """The skipped meshes that should have been refit but could not be (the others are left alone on purpose)."""
+    return [
+        (s, w)
+        for s, w in skipped
+        if any(k in w for k in ("WolvenKit", "rebuilt", "safely", "could not be refit"))
+    ]
+
+
 def gs_data(archive, path):
     """Does mesh `path` in `archive` carry GarmentSupport data (the squashed shape of a garment-support mesh)?"""
     try:
@@ -2693,7 +2736,8 @@ def refit_mod(
     butt_room=0,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
-    incomplete: a list that gets a line for every part that was left out although it belongs to the refit (its
+    incomplete: a list that gets a line for every part that was left out although it belongs to the refit (it could
+    not be read, refit or written, or its
     materials come from an .xl file the tool could not get at): the refit then works but is not the whole outfit.
     origin: files whose surroundings hold the outfit's r6\\tweaks .yaml (default arcs), for the garment layers.
     replace_own: also refit {body} parts the mod already has a target-body version of, and replace that version
@@ -2764,13 +2808,12 @@ def refit_mod(
     dyn, unread = set(), []
     js = os.path.join(work, "json")
     os.makedirs(js, exist_ok=True)
+    folders = {}  # mirrored: two .app files of the same name don't overwrite each other
     for f in glob.glob(os.path.join(src, "**", "*.ent"), recursive=True) + glob.glob(
         os.path.join(src, "**", "*.app"), recursive=True
     ):
-        od = os.path.join(js, os.path.dirname(os.path.relpath(f, src)))
-        os.makedirs(
-            od, exist_ok=True
-        )  # mirrored: two .app files of the same name don't overwrite each other
+        folders.setdefault(os.path.join(js, os.path.dirname(os.path.relpath(f, src))), []).append(f)
+    for od, f in ((od, f) for od, fs in folders.items() for f in one_by_one(fs, od, wk, game)):
         try:
             run([wk, "convert", "serialize", f, "-o", od], game)
         except RuntimeError:
@@ -2943,10 +2986,12 @@ def refit_mod(
         done.append((s, t))
         log("  %s: copied unchanged (%s)" % (os.path.basename(t), why))
 
+    cloth = {s for s, _ in jobs if b"meshMeshParamCloth" in open(meshes[s], "rb").read()}
+    exported = export_meshes(list(dict.fromkeys(meshes[s] for s, _ in jobs if s not in cloth)), glbd, wk, game)
     for n, (s, t) in enumerate(jobs):
         progress(0.8 * n / len(jobs))
         own = None
-        if b"meshMeshParamCloth" in open(meshes[s], "rb").read():
+        if s in cloth:
             # cloth physics: the simulation keeps its own copy of the shape; a changed mesh can crash the game
             as_is(s, t, "it has cloth physics; changing its shape can crash the game")
             continue
@@ -2981,12 +3026,12 @@ def refit_mod(
                 )
             )
         try:
-            g = os.path.join(glbd, os.path.splitext(os.path.basename(s))[0] + ".glb")
-            if os.path.exists(
-                g
-            ):  # same file name in another folder: never read the earlier one's export
-                os.remove(g)
-            run([wk, "export", meshes[s], "-o", glbd, "-gp", game], game)
+            g = exported.get(meshes[s])
+            if not g:
+                g = os.path.join(glbd, os.path.splitext(os.path.basename(s))[0] + ".glb")
+                if os.path.exists(g):  # same file name in another folder: never read the earlier one's export
+                    os.remove(g)
+                run([wk, "export", meshes[s], "-o", glbd, "-gp", game], game)
             pts = glb_points(g)
         except (
             ToolError
@@ -3068,6 +3113,8 @@ def refit_mod(
             try:
                 data = own_refit(own, from_glb_space(np.vstack(Qs)))
             except Exception as e:
+                if stopped():
+                    raise
                 skipped.append((s, "could not be written safely (%s)" % str(e)[:200]))
                 continue
             open(os.path.join(pack, t), "wb").write(data)
@@ -3111,6 +3158,8 @@ def refit_mod(
                 judge=judge,
             )
         except Exception as e:  # one odd mesh (or too little memory for it) never costs the rest of the outfit
+            if stopped():  # 'Stop' ends the whole outfit
+                raise
             skipped.append(
                 (s, "could not be refit (%s)" % (str(e) or type(e).__name__)[:200])
             )
@@ -3173,15 +3222,14 @@ def refit_mod(
         )
     for s, why in skipped:
         log("  skipped %s: %s" % (os.path.basename(s), why))
+    failed = failed_pieces(skipped)
     if not done:
-        if any(
-            k in w
-            for _, w in skipped
-            for k in ("WolvenKit", "rebuilt", "safely", "could not be refit")
-        ):
+        if failed:
             raise ToolError("none of the meshes could be refit (see the list above).")
         log("Nothing needed a refit.")
         return None
+    if incomplete is not None:
+        incomplete.extend("%s keeps its old shape: %s" % (os.path.basename(s), why) for s, why in failed)
     static = any(
         s == t or t in meshes for s, t in done
     )  # an existing path is replaced: load first

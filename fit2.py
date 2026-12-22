@@ -301,6 +301,7 @@ def bind(X, spec, k=32):
         amb=np.zeros(n, bool),
     )
     for s in range(0, n, 10000):
+        R.stop_here()  # 'Stop' was clicked: every step of a fit comes through here
         x = X[s : s + 10000]
         sl = slice(s, s + len(x))
         f = F[tree.query(x, k=k)[1]]
@@ -460,6 +461,7 @@ def solve(X, E, target, weight, prior):
     # outer face of a thick part, seams and small details keep their size while the long edges take the change
     le = np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1)
     L, _ = laplacian(n, E, np.clip(np.median(le) / np.maximum(le, 1e-9), 0.2, 20.0))
+    R.stop_here()
     c = HARD * weight
     A = (L + sp.diags(c + PRIOR)).tocsc()
     rhs = c[:, None] * (target - X) + PRIOR * (prior - X)
@@ -1314,7 +1316,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                     int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
                     # ... nor the order of its stacked layers (ELEGY pt28 coat: 220 -> 562 layer flips at the bigger
                     # shoulders)
-                    and order_flips(X, Ypre, Y, h0, bt) <= max(20, 3 * len(X) // 1000)
+                    and order_flips(X, Ypre, Y, h0, bc) <= max(20, 3 * len(X) // 1000)
                 )
             if slid is not True:
                 Y[:] = Ypre

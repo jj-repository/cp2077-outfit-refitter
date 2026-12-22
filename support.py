@@ -341,6 +341,14 @@ def check_game(game, out_dir, outfits, refits, lines):
                 for t in core.bodies()["bodies"]
                 for pre in ("", "!!!")
             ]
+            # installed under another name (an older version of the tool)
+            + [
+                e["file"]
+                for e in core.installed()
+                if core.outfit_id(e.get("outfit")) == core.outfit_id(core.shown_name(inp))
+                and e["file"].lower().endswith(".archive")
+                and e.get("kind") == "refit"
+            ]
         )
         hits = [n for n in names if n.lower() in found]
         if hits:
@@ -476,7 +484,7 @@ def pc_lines(game, out, L):
     L.append(
         "Mod Organizer 2: %s"
         % (
-            "installed (its mods are not in the game folder)"
+            "installed (its mods are not in the game folder), Cyberpunk instance: %s" % (core.mo2_instance() or "none found")
             if os.path.isdir(
                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "ModOrganizer")
             )
@@ -580,12 +588,14 @@ def build(session, settings, game, out, outfits, refits):
 
     def setting():
         known = core.bodies()["bodies"]
-        for label, key in (("Outfit made for", "from"), ("Body", "body")):
+        for label, key in (("Outfit made for (outfits added next)", "from"), ("Body", "body")):
             tag = settings.get(key)
             if tag:
                 L.append(
                     "%s: %s" % (label, core.body_name(tag) if tag in known else tag)
                 )
+        for f, tag in settings.get("made", {}).items():
+            L.append("Outfit made for %s: %s" % (core.body_name(tag) if tag in known else tag, os.path.basename(f)))
         for t, p in sorted(settings.get("body_archive", {}).items()):
             L.append(
                 "Body file picked for %s: %s (%s)"
@@ -659,7 +669,9 @@ def build(session, settings, game, out, outfits, refits):
         )
 
     def install_list():
-        lst = core.installed()
+        lst = core.installed(L.append)
+        if core.bad_list():
+            L.append("a damaged list was put aside: %s" % core.bad_list())
         if not lst:
             L.append("nothing")
         for e in lst:

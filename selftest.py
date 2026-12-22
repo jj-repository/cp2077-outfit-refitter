@@ -323,7 +323,7 @@ def check_install_rules(core):
         assert "AngelRefit_N_1_0_1700000000.archive" not in [
             e["file"] for e in core.installed()
         ], msgs
-        assert core.outfit_name("N-123-1-1-1800000000.zip") == "N"
+        assert core.outfit_name("N-123-1-1-1800000000.zip") == "N_123"
         # a dropped mod layout folder is named by the outfit, not "archive" (two outfits replaced each other)
         assert core.outfit_name(os.path.join("Dress A", "archive")) == "Dress_A"
         assert (
@@ -397,6 +397,702 @@ def check_install_rules(core):
         assert "Windows did not let" in core.explain(PermissionError(13, "x", "f"))
         assert "disk is full" in core.explain(OSError(28, "x", "f"))
         assert core.explain(ValueError()) is None
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_stop(core, refit):
+    """'Stop' in the middle of fitting one piece ends the fit within a step, and the outfit with it."""
+    import threading
+    import numpy as np
+
+    keep = refit.surface
+    steps, cancel = [], threading.Event()
+    try:
+        g = np.linspace(-0.2, 0.2, 60)
+        P = np.array([[x, y, 0.0] for x in g for y in g])
+        F = np.array([[i * 60 + j, i * 60 + j + 1, i * 60 + 60 + j] for i in range(59) for j in range(59)])
+        tree = refit.cKDTree(P[F].mean(1))
+
+        def surface(spec):  # a flat "body"; 'Stop' is clicked during the third step
+            steps.append(1)
+            if len(steps) == 3:
+                cancel.set()
+            return P, np.tile([0.0, 0.0, 1.0], (len(P), 1)), F, tree
+
+        refit.surface = surface
+        core._JOB.cancel = cancel
+        try:
+            for _ in range(50):
+                refit.skin_height(P + [0, 0, 0.01], "flat")
+            assert False, "the fit went on after 'Stop'"
+        except core.ToolError as e:
+            assert str(e) == "Stopped." and len(steps) == 3, (e, len(steps))
+        steps.clear()
+        cancel.clear()
+        import fit2
+
+        rim, fit2.rim_vertices = fit2.rim_vertices, lambda spec: np.zeros(len(P))
+        try:
+            for _ in range(50):
+                fit2.bind(P + [0, 0, 0.01], "flat")
+            assert False, "fit2 went on after 'Stop'"
+        except core.ToolError:
+            assert len(steps) == 3, len(steps)
+        finally:
+            fit2.rim_vertices = rim
+    finally:
+        core._JOB.cancel = None
+        refit.surface = keep
+
+
+def check_outcomes(core, refit, gui):
+    """The result per outfit at the end: done, partly done with the piece's name, failed with the reason, nothing to
+    refit, left out; a refit that could not go into the game is not a plain 'done'."""
+    import queue
+
+    cases = {
+        "ok": "done",
+        "warning: x": "done",
+        "incomplete: a": "partly",
+        "nothing to refit": "nothing",
+        "nothing could be refit: a": "failed",
+        "Something: went wrong": "failed",
+        "stopped": "stopped",
+        "refit together with X": "left out",
+    }
+    for msg, kind in cases.items():
+        assert core.outcome(("x", None, msg, False))[0] == kind, (msg, core.outcome(("x", None, msg, False)))
+    got = refit.failed_pieces([("a", "WolvenKit can't read this mesh"), ("b", "not clothing"), ("c", "could not be refit (x)")])
+    assert [s for s, _ in got] == ["a", "c"], got
+    t = tempfile.mkdtemp(prefix="outfitrefit_end_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+        files = []
+        for n in ("Good", "Taken", "Bad"):
+            files.append(os.path.join(t, n + ".archive"))
+            with open(files[-1], "w") as f:
+                f.write(n)
+        open(os.path.join(md, "!!!AngelRefit_Taken.archive"), "w").close()  # not made by this tool
+        real = core.prepare_input
+
+        def prepare(path, *a, **k):
+            if "Bad" in path:
+                raise core.ToolError("this one is broken")
+            return real(path, *a, **k)
+
+        core.prepare_input = prepare
+        try:
+            res = run(files, True, lambda m: None)
+        finally:
+            core.prepare_input = real
+        assert [core.outcome(r)[0] for r in res] == ["done", "partly", "failed"], res
+        q, batch = queue.Queue(), core.run_batch
+        core.run_batch = lambda *a, **k: res
+        try:
+            gui.App.work(q, files, "angel", game, out, True, {}, None, None, "vanilla", False, False, False)
+        finally:
+            core.run_batch = batch
+        lines = [m for k, m in list(q.queue) if k == "log"]
+        assert "Done: Good" in lines, lines
+        assert any(m.startswith("Partly done: Taken") and "not installed" in m for m in lines), lines
+        assert "Failed: Bad: this one is broken" in lines, lines
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
+# a.archive (b"RDAR" + b"deflate64 " * 2000) packed by 7-Zip: with Deflate64, and with a password
+ZIP64 = (
+    "UEsDBBUAAAAJAGG4lV0CtMrHewAAACROAAAJAAAAYS5hcmNoaXZl5cYxCQAgEADAKoYQd8EE30DwnRztjz28my5Gj5X7zJutFn78+PHjx48fP3"
+    "78+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHjx48fP378+PHj980eUEsB"
+    "Aj8AFQAAAAkAYbiVXQK0ysd7AAAAJE4AAAkAJAAAAAAAAAAgAAAAAAAAAGEuYXJjaGl2ZQoAIAAAAAAAAQAYAO/d3QuXkd0BAAAAAAAAAAAAAA"
+    "AAAAAAAFBLBQYAAAAAAQABAFsAAACiAAAAAAA="
+)
+ZIP_PASSWORD = (
+    "UEsDBBQAAQAIAGG4lV0CtMrHWAAAACROAAAJAAAAYS5hcmNoaXZlTI+T8XJ/gzRs6WMkfNQvN9GXnyyu99Uu2CD3DmKDe8jxc09hBFqnJYAIwg"
+    "M3YJJu9h6o2aG7crSb3c1jPX0YjF+/2S60vCYnJJWJgqMiByhPsFfu5GvKt1BLAQI/ABQAAQAIAGG4lV0CtMrHWAAAACROAAAJACQAAAAAAAAA"
+    "IAAAAAAAAABhLmFyY2hpdmUKACAAAAAAAAEAGADv3d0Ll5HdAQAAAAAAAAAAAAAAAAAAAABQSwUGAAAAAAEAAQBbAAAAfwAAAAAA"
+)
+
+
+def check_unpack(core):
+    """Downloads that are not a plain zip: Deflate64, a zip in a zip, a wrong ending, damaged, a password. With 7-Zip
+    and without it."""
+    import base64
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_unpack_ä ")
+    real = core.find_7z
+    body = b"RDAR" + b"deflate64 " * 2000
+    try:
+        p = lambda n: os.path.join(t, n)
+
+        def write(n, data):
+            os.makedirs(os.path.dirname(p(n)), exist_ok=True)
+            with open(p(n), "wb") as f:
+                f.write(data)
+            return p(n)
+
+        def packed(n, files):
+            os.makedirs(os.path.dirname(p(n)), exist_ok=True)
+            with zipfile.ZipFile(p(n), "w") as z:
+                for k, v in files.items():
+                    z.writestr(k, v)
+            return p(n)
+
+        d64 = write("Dress.zip", base64.b64decode(ZIP64))
+        locked = write("Locked.zip", base64.b64decode(ZIP_PASSWORD))
+        cut = write("Cut.zip", base64.b64decode(ZIP64)[:150])
+        with zipfile.ZipFile(packed("Bad crc.zip", {"a.archive": body})) as z:
+            at = z.infolist()[0].header_offset + 200
+        data = bytearray(open(p("Bad crc.zip"), "rb").read())
+        data[at] ^= 255
+        crc = write("Bad crc.zip", data)
+        text = write("Text.zip", b"<html>please log in</html>")
+        bare = write("Bare.zip", body)
+        vanilla = packed("x\\v.zip", {"archive/pc/mod/d.archive": body})
+        ebb = packed("x\\e.zip", {"archive/pc/mod/d.archive": b"RDARx"})
+        both = {"Vanilla.zip": open(vanilla, "rb").read(), "EBB.zip": open(ebb, "rb").read()}
+        nested = packed("Nested.zip", both)
+        for n, v in both.items():
+            write("Folder\\" + n, v)
+        before = sorted(os.listdir(p("Folder")))
+        write("s\\d.archive", body)
+        core.run([core.find_tar(), "-a", "-c", "-f", p("w.7z"), "-C", p("s"), "d.archive"])
+        os.replace(p("w.7z"), p("Really 7z.zip"))
+        for k, find in enumerate((real, lambda: None)):
+            core.find_7z = find
+            for i, src in enumerate((d64, nested, p("Folder"), bare, p("Really 7z.zip"))):
+                try:
+                    got = core.prepare_input(src, p("o%d%d" % (k, i)), lambda m: None)
+                except Exception as e:
+                    raise AssertionError("%s: %r" % (os.path.basename(src), e))
+                assert len(got) == 1 and open(got[0], "rb").read() == body, (src, got)
+                assert os.path.normcase(p("Folder")) not in os.path.normcase(got[0]), "unpacked into the user's folder"
+            for i, (src, say) in enumerate(((locked, "password"), (cut, "damaged"), (crc, "damaged"), (text, "damaged"))):
+                try:
+                    core.prepare_input(src, p("b%d%d" % (k, i)), lambda m: None)
+                    assert False, src
+                except core.ToolError as e:
+                    assert say in str(e), (src, str(e))
+                except Exception as e:
+                    raise AssertionError("%s: %r" % (os.path.basename(src), e))
+        assert sorted(os.listdir(p("Folder"))) == before, "the user's folder was changed"
+    finally:
+        core.find_7z = real
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_patches(core):
+    """A patch or add-on in a download is no colour version of the outfit: both are refit. Real versions still give
+    one. 'Flat Boots' and 'Angel Wings' beside a vanilla dress are pieces of the outfit, not another body's version."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_patch_")
+    real = core.rdar.Rdar
+
+    class Words:  # an "archive" is a text file with its mesh names
+        def __init__(self, path):
+            self.names = [w + ".mesh" for w in open(path).read().split()]
+
+        def hashes(self):
+            return {core.rdar.fnv(n) for n in self.names}
+
+    core.rdar.Rdar = Words
+    try:
+
+        def pick(files, installed=()):
+            d = tempfile.mkdtemp(dir=t)
+            for n, words in files.items():
+                p = os.path.join(d, "in", n)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "w") as f:
+                    f.write(words)
+            md = core.mod_dir(d)
+            os.makedirs(md)
+            for n in installed:
+                open(os.path.join(md, n), "w").close()
+            got = core.prepare_input(os.path.join(d, "in"), os.path.join(d, "x"), lambda m: None, "vanilla", d)
+            return sorted(os.path.basename(a) for a in got)
+
+        dress, patch = "top skirt belt", "belt"
+        both = {"Dress.archive": dress, "A_Patch.archive": patch}
+        assert pick(both) == ["A_Patch.archive", "Dress.archive"], pick(both)
+        assert pick(both, ["Dress.archive"]) == ["Dress.archive"]
+        assert pick(both, both) == ["A_Patch.archive", "Dress.archive"]
+        colours = {"Red.archive": dress, "Blue.archive": dress, "Green.archive": dress + " bow"}
+        assert pick(colours) == ["Blue.archive"] and pick(colours, ["Red.archive"]) == ["Red.archive"]
+        pieces = {"Dress Vanilla.archive": dress, "Flat Boots.archive": "boots", "Angel Wings.archive": "wings"}
+        assert pick(pieces) == sorted(pieces), pick(pieces)
+        bodies = {"Dress Vanilla.archive": dress, "Dress - Hyst EBB.archive": "top_ebb", "RB fix.archive": dress}
+        assert pick(bodies) == ["Dress Vanilla.archive"], pick(bodies)
+    finally:
+        core.rdar.Rdar = real
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_copy_wolvenkit(core):
+    """'WolvenKit...' takes only WolvenKit's files, and a copy that fails leaves the working one."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_wk_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    ready, core._wk_ready = core._wk_ready, lambda exe, log: exe
+    copy2 = shutil.copy2
+    try:
+        dl = os.path.join(t, "Downloads")
+        own = ["WolvenKit.CLI.exe", "WolvenKit.CLI.dll", "WolvenKit.CLI.deps.json", "WolvenKit.CLI.runtimeconfig.json"]
+        own += ["kraken.dll", "libkraken.so", os.path.join("lib", "texconv.dll"), os.path.join("Resources", "s.json")]
+        for n in own + ["film.mp4", "setup.exe", "notes.txt", os.path.join("Photos", "a.jpg")]:
+            os.makedirs(os.path.dirname(os.path.join(dl, n)), exist_ok=True)
+            open(os.path.join(dl, n), "w").write(n)
+        wk = os.path.dirname(core.wk_exe())
+        files = lambda: sorted(os.path.relpath(os.path.join(d, f), wk) for d, _, fs in os.walk(wk) for f in fs)
+        core.ensure_wolvenkit(lambda m: None, existing=dl)
+        assert files() == sorted(own + ["appsettings.json"]), files()
+
+        def broken(a, b, **k):
+            raise OSError(28, "disk full", str(b))
+
+        shutil.copy2 = broken
+        try:
+            core.ensure_wolvenkit(lambda m: None, existing=dl)
+            assert False, "a failed copy was not noticed"
+        except (OSError, shutil.Error):
+            pass
+        finally:
+            shutil.copy2 = copy2
+        assert files() == sorted(own + ["appsettings.json"]), "the working WolvenKit is gone: %s" % files()
+        assert os.listdir(core.DATA) == ["wolvenkit"], os.listdir(core.DATA)
+    finally:
+        core.DATA, core._wk_ready = data, ready
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_small_screen(core, gui):
+    """On a screen lower than the window wants to be (a laptop at 150 %), the whole window still fits: buttons,
+    progress bar and some of the log."""
+    import tkinter as tk
+
+    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_screen_")
+    area = getattr(gui, "work_area", None)
+    root = tk.Tk()
+    try:
+        full = gui.App(root, []) and (root.update_idletasks() or root.winfo_reqheight())
+        for i in root.tk.call("after", "info"):
+            root.after_cancel(i)
+        root.destroy()
+        root = tk.Tk()
+        room = int(full * 0.85)
+        gui.work_area = lambda r: (0, 0, 1920, room)
+        app = gui.App(root, [])
+        root.update()
+        bottom = root.winfo_height()
+        assert bottom <= room, "window %d px high on a screen with room for %d" % (bottom, room)
+        for w, least in ((app.go, 10), (app.prog, 5), (app.log_box, 30)):
+            low = w.winfo_rooty() - root.winfo_rooty() + w.winfo_height()
+            assert w.winfo_height() >= least and low <= bottom, (str(w), w.winfo_height(), low, bottom)
+    finally:
+        gui.work_area = area
+        for i in root.tk.call("after", "info"):
+            root.after_cancel(i)
+        root.destroy()
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        core.DATA = data
+
+
+def check_small_notes(core):
+    """Said in the log: two body archives in the game, tattoos and scars that can't be read, Mod Organizer 2. A body
+    shape read before an update of the tool added a mesh is read again. Work folders of a closed tool are removed."""
+    import subprocess
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_notes_")
+    keep = {n: getattr(core, n) for n in ("DATA", "bodies", "run", "ensure_nipples", "vanilla_sources", "body_meshes")}
+    local = os.environ.get("LOCALAPPDATA")
+    rd, core.rdar.Rdar = core.rdar.Rdar, lambda p: type("R", (), {"hashes": lambda s: {core.rdar.fnv("body.mesh")}})()
+    said = []
+    try:
+        core.DATA = os.path.join(t, "data")
+        cfg = core.bodies()
+        core.body_meshes = lambda tag: ["body.mesh", "a", "b"]
+        md = core.mod_dir(os.path.join(t, "game"))
+        os.makedirs(md)
+        pat = cfg["bodies"]["angel"]["archives"][0]
+        for n in ("1", "2"):
+            with open(os.path.join(md, pat.replace("*", n) if "*" in pat else pat), "w") as f:
+                f.write(n)
+        if "*" in pat:
+            try:
+                core.body_source(os.path.join(t, "game"), "angel", None, said.append)
+            except TypeError:
+                raise AssertionError("two body archives in the game: not said")
+            assert said and "2 files" in said[0], said
+
+        # a cached body shape
+        d = core.cage_dir("vanilla")
+        os.makedirs(d)
+        for n in "abc":
+            open(os.path.join(d, n + ".glb"), "w").close()
+        src = os.path.join(t, "x.archive")
+        open(src, "w").close()
+        core.vanilla_sources = lambda game: [src]
+        core.ensure_nipples = lambda *a: None
+        with open(os.path.join(d, "source.txt"), "w", encoding="utf-8") as f:
+            f.write(core._stamp([src]))
+        shapes = cfg["bodies"]["vanilla"].get("shapes")
+        if shapes:
+            open(os.path.join(d, "shapes.txt"), "w").close()
+
+        def fails(*a, **k):
+            raise RuntimeError("WolvenKit: no")
+
+        core.run = fails
+        said.clear()
+        got = core.ensure_cages("vanilla", [src], t, "wk", said.append)
+        assert got.count(".glb") == 3 and any("tattoo" in m for m in said), said
+        cfg["bodies"]["vanilla"]["extra_meshes"] = ["back.mesh"]
+        core.bodies = lambda: cfg
+        said.clear()
+        try:
+            core.ensure_cages("vanilla", [src], t, "wk", said.append)
+        except RuntimeError:
+            pass
+        assert any("Reading the" in m for m in said), "a new extra mesh is not read"
+
+        # work folders
+        core.clean_old_work()
+        p = subprocess.Popen([sys.executable, "-c", ""] if not getattr(sys, "frozen", False) else ["cmd", "/c", "exit"])
+        p.wait()
+        pid = p.pid
+        del p
+        w = os.path.join(core.DATA, "work")
+        for n in ("job_p%d_x" % pid, "job_p%d_x" % os.getpid(), "job_old"):
+            os.makedirs(os.path.join(w, n))
+        core.clean_old_work()
+        assert sorted(os.listdir(w)) == sorted(["job_old", "job_p%d_x" % os.getpid()]), os.listdir(w)
+
+        os.environ["LOCALAPPDATA"] = t
+        assert core.mo2_instance() is None
+        for inst, g in (("Sky", "Skyrim"), ("CP", "Cyberpunk 2077")):
+            os.makedirs(os.path.join(t, "ModOrganizer", inst))
+            with open(os.path.join(t, "ModOrganizer", inst, "ModOrganizer.ini"), "w") as f:
+                f.write("[General]\ngameName=%s\n" % g)
+        assert core.mo2_instance() == "CP"
+    finally:
+        core.rdar.Rdar = rd
+        for n, v in keep.items():
+            setattr(core, n, v)
+        if local is not None:
+            os.environ["LOCALAPPDATA"] = local
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_damaged_list(core):
+    """A damaged installed.json is put aside as .bad and named in the log, never replaced by an empty one; a list
+    that can't be opened stops the install instead of being written over."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_bad_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        game = os.path.join(t, "game")
+        os.makedirs(core.mod_dir(game))
+        src = os.path.join(t, "AngelRefit_New.archive")
+        open(src, "w").write("x")
+        whole = json.dumps([{"file": "a", "folder": game}, {"file": "b", "folder": game}])
+        for text in (whole[:-20], "", "{}", "[1]"):
+            shutil.rmtree(core.mod_dir(game))
+            os.makedirs(core.mod_dir(game))
+            shutil.rmtree(core.DATA, ignore_errors=True)
+            os.makedirs(core.DATA)
+            p = os.path.join(core.DATA, "installed.json")
+            open(p, "w").write(text)
+            msgs = []
+            core.install([src], game, msgs.append, "New")
+            bad = [f for f in os.listdir(core.DATA) if f.endswith(".bad")]
+            assert len(bad) == 1 and open(os.path.join(core.DATA, bad[0])).read() == text, (text, bad)
+            assert any("damaged" in m and bad[0] in m for m in msgs), msgs
+            assert len(core.installed()) == 1
+        os.remove(p)
+        os.mkdir(p)  # can't be opened
+        try:
+            core.installed()
+            assert False, "a list that can't be read counted as empty"
+        except OSError:
+            pass
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def fake_batch(core, refit, t, tag="angel"):
+    """core.run_batch without WolvenKit and body shapes, on a fake game in t: a "refit" is a text file with the words
+    of the outfit's file, and two refits replace the same files when they share a word. -> run(files, install, log)"""
+    game, out = os.path.join(t, "game"), os.path.join(t, "out")
+    os.makedirs(os.path.join(game, "bin", "x64"), exist_ok=True)
+    os.makedirs(out, exist_ok=True)
+    open(os.path.join(game, "bin", "x64", "Cyberpunk2077.exe"), "w").close()
+
+    class Words:
+        def __init__(self, path):
+            self.names = []
+            self.words = set(open(path).read().split())
+
+        def hashes(self):
+            return self.words
+
+    def refit_mod(arcs, name, work, out, src, tgt, *a, **k):
+        p = os.path.join(out, "!!!%sRefit_%s.archive" % (tgt.capitalize(), name))
+        with open(p, "w") as f:
+            f.write(" ".join(open(a).read() for a in arcs))
+        return p
+
+    def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {})):
+        keep = core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod
+        core.setup, core.rdar.Rdar, core.rig_mods = setup, Words, (lambda g: [])
+        refit.refit_mod = refit_mod
+        try:
+            return core.run_batch(files, tag, game, out, log, do_install=install, src=src)
+        finally:
+            core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
+
+    return run, game, out
+
+
+def check_outfit_names(core, refit):
+    """Which refits are of the same outfit: an update replaces the older refit (old and new Nexus names, a browser's
+    ' (1)', refits installed by 2.1), two mods with the same file name and two files of one mod stay apart."""
+    n = core.outfit_name
+    new = "Dress 35404 %s 2026-%s-30T18-54Z %s.zip"
+    v1, v2 = new % ("1.0", "10", "abc"), new % ("1.1", "11", "x9Z")
+    for a, b, same in (
+        (v1, v2, True),
+        (v1, "Dress-35404-1-0-1700000000.zip", True),  # the same file, both name styles
+        ("Red_Dress-35404-1-0-1700000000.zip", v1.replace("Dress", "Red Dress"), True),
+        ("Dress-123-1-0-1700000000.zip", "Dress-123-1-0-1700000000 (1).zip", True),
+        ("Dress-123-1-0-1700000000.zip", "Dress-123-1-1-1800000000(1).zip", True),
+        ("Dress V1.0.5 123 43 2026-10-30T18-54Z a.zip", "Dress V1.0.6 123 44 2026-11-30T18-54Z b.zip", True),
+        ("Dress 35404 1.0 beta 2026-10-30T18-54Z a.zip", v2, True),
+        ("Main File-1234-1-0-1700000000.zip", "Main File-5678-1-0-1700000000.zip", False),
+        ("Main File 1234 1.0 2026-10-30T18-54Z a.zip", "Main File 5678 1.0 2026-10-30T18-54Z a.zip", False),
+        ("Dress (1).zip", "Dress [1].zip", False),
+        (v1, v1.replace("Dress", "Dress Red"), False),  # main + optional file of one mod
+        (v1.replace("Dress", "Dress 1"), v1.replace("Dress", "Dress 2"), False),
+        ("Dress-2-1234-1-0-1700000000.zip", "Dress-2-5678-1-0-1700000000.zip", False),
+        ("x" * 70 + "a-123-1-0-1700000000.zip", "x" * 70 + "b-123-1-0-1700000000.zip", False),
+    ):
+        assert (n(a).lower() == n(b).lower()) == same, (a, n(a), b, n(b))
+        assert (core.outfit_id(core.shown_name(a)) == core.outfit_id(core.shown_name(b))) == same, (a, b)
+    t = tempfile.mkdtemp(prefix="outfitrefit_names_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+
+        def outfit(name, words, folder="in"):
+            p = os.path.join(t, folder, name.replace(".zip", ".archive"))
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(words)
+            return p
+
+        refits = lambda d: sorted(f for f in os.listdir(d) if "Refit_" in f)
+        # what 2.1 left behind: its files, and its installed.json (names taken from the 2.1 code)
+        long = "A very long outfit name with many words and one more optional part-77-%s.zip"
+        old = [
+            ("!!!AngelRefit_Dress_35404_1_0_2026_10_30T18_54Z_abc.archive", v1[:-4]),
+            ("!!!AngelRefit_Main_File.archive", "Main File-1234-1-0-1700000000"),
+            (
+                "!!!AngelRefit_A_very_long_outfit_name_with_many_words_and_one_more_eb69565.archive",
+                (long % "1-0-1700000000")[:-4],
+            ),
+            ("!!!AngelRefit_Other.archive", "Other"),
+        ]
+        for d in (md, out):
+            for f, _ in old:
+                with open(os.path.join(d, f), "w") as h:
+                    h.write("old_" + f)
+        core._save_installed(
+            [core._entry(os.path.join(md, f), game, "refit", o) for f, o in old]
+        )
+        msgs = []
+        run(
+            [
+                outfit(v2, "dress"),
+                outfit("Main File-5678-1-0-1700000000.zip", "five"),
+                outfit(long % "1-1-1800000000", "long"),
+            ],
+            True,
+            msgs.append,
+        )
+        got = refits(md)
+        assert "!!!AngelRefit_Dress_35404.archive" in got and old[0][0] not in got, (got, msgs)
+        assert old[0][0] not in refits(out), (refits(out), msgs)
+        assert old[1][0] in got and "!!!AngelRefit_Main_File_5678.archive" in got, (got, msgs)
+        assert old[2][0] not in got and old[3][0] in got and len(got) == 5, (got, msgs)
+        run([outfit("Main File-1234-1-1-1800000000.zip", "one")], True, msgs.append)
+        got = refits(md)
+        assert old[1][0] not in got and "!!!AngelRefit_Main_File_1234.archive" in got, (got, msgs)
+        assert "!!!AngelRefit_Main_File_5678.archive" in got, (got, msgs)
+        # one list with an old and a new version (either order), and the same download twice: the newest, once
+        msgs = []
+        twice = [
+            outfit(v2, "newest"),
+            outfit(v1, "older"),
+            outfit(v2.replace(".zip", " (1).zip"), "newest"),
+        ]
+        res = run(twice, True, msgs.append)
+        assert [bool(r[1]) for r in res] == [True, False, False], (res, msgs)
+        with open(os.path.join(md, "!!!AngelRefit_Dress_35404.archive")) as f:
+            assert f.read() == "newest", msgs
+        # two outfits of the same name from elsewhere (no mod id): both stay; a new version of one replaces it
+        run([outfit("Top.zip", "topA", "a"), outfit("Top.zip", "topB", "b")], True, msgs.append)
+        got = [f for f in refits(md) if "Top" in f]
+        assert len(got) == 2, (got, msgs)
+        # everything can be taken out again, also what 2.1 installed
+        core.uninstall(core.installed(), msgs.append)
+        assert refits(md) == [] and core.installed() == [], (refits(md), msgs)
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_made_for(core, gui):
+    """In the window: every outfit in the list has its own 'made for', from its name or picked for it alone; an outfit
+    that leaves the list changes nothing for the others, nor for the next one. The refit gets them per outfit."""
+    import tkinter as tk
+
+    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_made_")
+    root, batch, find = tk.Tk(), core.run_batch, core.mo2_instance
+    root.withdraw()
+    try:
+        app, got = gui.App(root, []), {}
+        app.log = lambda m: None
+        made = lambda: [app.made[f] for f in app.files()]
+        corset, dress, top = "Corset for Angel {x}.zip", "c:\\a b\\Kwek Dress.zip", "Plain Top.zip"
+
+        def pick(t, rows):
+            app.lst.selection_set(rows)
+            app.show_made()
+            app.src.set(core.body_name(t))
+            app.picked_body("src")
+
+        app.add([corset])
+        assert made() == ["angel"] and app.src_tag() == "angel", (made(), app.src_tag())
+        app.remove_sel()
+        assert not app.files() and app.src_tag() == "vanilla", "still made for %s after the outfit left" % app.src_tag()
+        app.add([dress, corset, top, dress])
+        assert app.files() == [dress, corset, top] and made() == ["vanilla", "angel", "vanilla"], (app.files(), made())
+        assert app.lst.set(corset, "made") == core.body_name("angel")
+        pick("eve", [top])
+        assert made() == ["vanilla", "angel", "eve"], made()
+        app.lst.selection_set([corset])
+        root.update()
+        assert app.src_tag() == "angel", "the selected outfit's body is not shown"
+        app.body.set(core.body_name("ebb"))
+        core.mo2_instance = lambda: None
+
+        def fake(files, *a, **k):
+            got.update(zip(files, [a[9][f] for f in files]))
+            return []
+
+        core.run_batch = fake
+        app.start()
+        app.worker.join(20)
+        assert got == {dress: "vanilla", corset: "angel", top: "eve"}, got
+        app.busy = False
+        pick("eve", [])
+        assert made() == ["eve"] * 3, made()
+        app.add(["Next.zip"])
+        assert made()[3] == "eve", "a body picked for all counts for the outfits added later too"
+    finally:
+        core.run_batch, core.mo2_instance = batch, find
+        for i in root.tk.call("after", "info"):
+            root.after_cancel(i)
+        root.destroy()
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        core.DATA = data
+
+
+def check_groups(core, refit):
+    """Several files per WolvenKit call: files of the same name never share a folder, a failed call leaves nothing
+    behind and gives its files back to be done one by one, 'Stop' stops. (That the bytes are the same as with one
+    call per file needs WolvenKit and the game, and was compared by hand.)"""
+    import threading
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_group_")
+    keep = core.run
+    calls, cancel = [], threading.Event()
+
+    def run(args, game=None, ok=None):
+        core.stop_here()
+        files, od = args[2 : args.index("-o")], args[args.index("-o") + 1]
+        calls.append(len(files))
+        for f in files:
+            if "bad" in f:
+                raise RuntimeError("broken file")
+            if "none" not in f:
+                with open(os.path.join(od, os.path.splitext(os.path.basename(f))[0] + ".glb"), "w") as o:
+                    o.write(f)
+
+    core.run = run
+    try:
+        files = ["a\\x.mesh", "b\\X.mesh", "a\\y.mesh", "b\\y.mesh", "a\\none.mesh"]
+        got = refit.export_meshes(files, os.path.join(t, "1"), "wk", "g")
+        assert calls == [3, 2] and sorted(got) == sorted(files[:4]), (calls, got)
+        assert all(open(g).read() == f for f, g in got.items()), "an export was mixed up"
+        got = refit.export_meshes(files[:1] + ["a\\z.mesh", "a\\bad.mesh"], os.path.join(t, "2"), "wk", "g")
+        assert not got and not os.listdir(os.path.join(t, "2", "set0")), (got, os.listdir(os.path.join(t, "2", "set0")))
+        calls.clear()
+        many = ["c\\%03d.mesh" % i for i in range(60)] + ["d" * 9000 + "\\%03d.mesh" % i for i in range(60, 65)]
+        out = {f: os.path.join(t, os.path.basename(f)[:-5] + ".glb") for f in many}
+        done = core.run_group(lambda fs: ["wk", "export", *fs, "-o", t], out, "g")
+        assert max(calls) <= 25 and sum(calls) == len(done) >= 64, (calls, len(done))
+        core._JOB.cancel = cancel
+        cancel.set()
+        try:
+            refit.export_meshes(files, os.path.join(t, "3"), "wk", "g")
+            assert False, "'Stop' was ignored"
+        except core.ToolError:
+            pass
+    finally:
+        core._JOB.cancel = None
+        core.run = keep
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_made_batch(core, refit):
+    """run_batch with a body per outfit: each is refit from its own body, one made for the target body is left out,
+    one whose body shape is missing fails alone."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_each_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    try:
+        run = fake_batch(core, refit, t)[0]
+        files = []
+        for n in ("A", "B", "C", "D"):
+            files.append(os.path.join(t, n + ".archive"))
+            with open(files[-1], "w") as f:
+                f.write(n)
+        seen, inputs = [], []
+
+        def setup(game, src, tgt, *a):
+            seen.append(src)
+            if src == "ebb":
+                raise core.ToolError("no EBB file")
+            return "wk", {src: "s", tgt: "t"}
+
+        real = core.prepare_input
+        core.prepare_input = lambda p, d, log, src, game: (inputs.append((os.path.basename(p), src)), real(p, d, log, src, game))[1]
+        try:
+            made = dict(zip(files, ("vanilla", "eve", "angel", "ebb")))
+            res = run(files, False, lambda m: None, made, setup)
+        finally:
+            core.prepare_input = real
+        assert [core.outcome(r)[0] for r in res] == ["done", "done", "left out", "failed"], res
+        assert "no EBB file" in res[3][2] and seen == ["vanilla", "eve", "ebb"], (res[3], seen)
+        assert inputs == [("A.archive", "vanilla"), ("B.archive", "eve")], inputs
     finally:
         core.DATA = data
         shutil.rmtree(t, ignore_errors=True)
@@ -2238,7 +2934,7 @@ def support_tests(core, gui, a, log, fails):
         app.game.set(gA)
         app.out.set(out)
         gui.post_drop(root, [odas, outl, bogus])
-        yield lambda: app.lst.size() == 3
+        yield lambda: len(app.files()) == 3
         app.body.set(core.body_name("eve"))
         app.body.set(core.body_name("angel"))
         app.inst.set(True)
@@ -2263,9 +2959,8 @@ def support_tests(core, gui, a, log, fails):
         os.makedirs(dup, exist_ok=True)
         open(os.path.join(dup, "void_Odas_Pants.archive"), "wb").write(b"second copy")
         gui.post_drop(root, [peach])
-        yield lambda: app.lst.size() == 4
-        app.lst.selection_clear(0, "end")
-        app.lst.selection_set(2)  # the broken input
+        yield lambda: len(app.files()) == 4
+        app.lst.selection_set(app.files()[2:3])  # the broken input
         find_button(root, "Remove").invoke()
         app.log(
             "Testzeile mit dem Namen: %s %s %s" % (user, user.lower(), user.upper())
@@ -3020,19 +3715,19 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
         by("Add outfit...").invoke()
         check(
             "button 'Add outfit...': the outfit is in the list",
-            list(app.lst.get(0, "end")) == [os.path.normpath(pasties)],
+            app.files() == [os.path.normpath(pasties)],
         )
         answers["dir"] = folder
         by("Add folder...").invoke()
         check(
             "button 'Add folder...': the folder is in the list",
-            app.lst.size() == 2 and app.lst.get(1) == os.path.normpath(folder),
+            len(app.files()) == 2 and app.files()[1] == os.path.normpath(folder),
         )
-        app.lst.selection_set(1)
+        app.lst.selection_set(app.files()[1:])
         by("Remove").invoke()
         check(
             "button 'Remove': the selected entry is gone",
-            list(app.lst.get(0, "end")) == [os.path.normpath(pasties)],
+            app.files() == [os.path.normpath(pasties)],
         )
         del boxes[:]
         by("Change...", 0).invoke()  # game folder: a folder that is no game
@@ -3338,15 +4033,15 @@ def gui_extra_tests(core, gui, rdar, wk, game, a, barch, log, fails):
             st = gui.drive(
                 opt(a, "--gui-extra-lone"), "eve", out, log, game=game, body_files=barch
             )
-            for m in [m for m in st["log"] if "INCOMPLETE" in m or "not complete" in m]:
+            for m in [m for m in st["log"] if "INCOMPLETE" in m or "Partly done" in m]:
                 log("    | " + m[:300])
             check(
                 "incomplete: the log says the refit is INCOMPLETE and why",
                 any("This refit is INCOMPLETE" in m and ".xl" in m for m in st["log"]),
             )
             check(
-                "incomplete: the summary names the outfit as not complete",
-                any("is not complete:" in m for m in st["log"]),
+                "incomplete: the summary names the outfit as partly done",
+                any(m.startswith("Partly done: ") for m in st["log"]),
             )
             got = sorted(os.listdir(out)) if os.path.isdir(out) else []
             check(
@@ -3600,6 +4295,73 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL install / uninstall rules: %s" % (e,))
         fails.append("install rules")
+    try:
+        check_stop(core, __import__("refit"))
+        log("'Stop' ends a fit between its steps OK")
+    except (AssertionError, core.ToolError) as e:
+        log("FAIL 'Stop' during a fit: %s" % (e,))
+        fails.append("stop")
+    try:
+        check_outcomes(core, __import__("refit"), __import__("gui"))
+        log("result per outfit at the end (done / partly / failed) OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL result per outfit: %s" % (e,))
+        fails.append("outcomes")
+    try:
+        check_unpack(core)
+        log("Deflate64, zip in a zip, wrong endings, damaged and locked downloads OK")
+    except (AssertionError, core.ToolError, RuntimeError, OSError) as e:
+        log("FAIL unusual downloads: %s" % (e,))
+        fails.append("unpack")
+    try:
+        check_patches(core)
+        log("patches and add-ons in a download are refit too OK")
+    except AssertionError as e:
+        log("FAIL patches and add-ons: %s" % (e,))
+        fails.append("patches")
+    try:
+        check_copy_wolvenkit(core)
+        log("copying your own WolvenKit takes only its files OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL copying your own WolvenKit: %s" % (e,))
+        fails.append("wolvenkit copy")
+    try:
+        check_small_screen(core, __import__("gui"))
+        log("the window fits a low screen OK")
+    except AssertionError as e:
+        log("FAIL the window on a low screen: %s" % (e,))
+        fails.append("small screen")
+    try:
+        check_small_notes(core)
+        log("notes about body archives, tattoos, Mod Organizer 2; old work folders OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL notes and old work folders: %s" % (e,))
+        fails.append("notes")
+    try:
+        check_groups(core, __import__("refit"))
+        log("several files per WolvenKit call OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL several files per WolvenKit call: %s" % (e,))
+        fails.append("groups")
+    try:
+        check_damaged_list(core)
+        log("damaged uninstall list is kept and named OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL damaged uninstall list is kept and named: %s" % (e,))
+        fails.append("damaged list")
+    try:
+        check_outfit_names(core, __import__("refit"))
+        log("updated outfits replace their older refit, same-named mods stay apart OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL updated outfits replace their older refit, same-named mods stay apart: %s" % (e,))
+        fails.append("outfit names")
+    try:
+        check_made_for(core, __import__("gui"))
+        check_made_batch(core, __import__("refit"))
+        log("every outfit in the list has its own 'Outfit made for' OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL 'Outfit made for' per outfit: %s" % (e,))
+        fails.append("made for")
     try:
         check_tar(core)
         log(".7z without 7-Zip (Windows tar), game folder one level off OK")

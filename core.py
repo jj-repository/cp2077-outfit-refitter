@@ -2,7 +2,7 @@ r"""Everything around the refit itself: settings, finding the game, getting Wolv
 from the user's own installed files, unpacking outfit downloads, installing/uninstalling refits.
 No widgets here: the GUI and the --selftest both call run_batch()."""
 
-import contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, sys, tempfile, threading, time, urllib.request, zipfile
+import calendar, contextlib, filecmp, fnmatch, glob, hashlib, http.client, json, os, re, shutil, subprocess, struct, sys, tempfile, threading, time, urllib.request, zipfile, zlib
 
 import rdar
 
@@ -287,8 +287,7 @@ _FLAGS = (
 
 def run(args, game=None, ok=None):
     """Run a tool hidden at low priority. ok: text that marks success even on a non-zero exit (WolvenKit import)."""
-    if getattr(_JOB, "cancel", None) and _JOB.cancel.is_set():
-        raise ToolError("Stopped.")
+    stop_here()
     env = dict(os.environ, **_ENV)
     if game:
         env["CP77_DIR"] = game
@@ -322,11 +321,46 @@ def run(args, game=None, ok=None):
     return out
 
 
+def run_group(cmd, files, game):
+    """One WolvenKit call for many files: starting it reads the game's whole file list, far longer than one file takes.
+    cmd: paths -> arguments; files: {file: the output it gives}, outputs not there yet. -> the files that were done.
+    When a call fails or takes too long, its outputs are thrown away: the caller then does the files one by one, so a
+    bad file costs only itself."""
+    todo, done = list(files), set()
+    while todo:
+        n = 1  # Windows takes at most 32767 characters
+        while n < min(len(todo), 25) and sum(len(str(f)) + 3 for f in todo[: n + 1]) < 25000:
+            n += 1
+        part, todo = todo[:n], todo[n:]
+        if n == 1:
+            continue
+        try:
+            run(cmd(part), game)
+        except (RuntimeError, ToolError):  # ToolError: it took too long
+            stop_here()
+            for f in part:
+                if os.path.exists(files[f]):
+                    os.remove(files[f])
+        done.update(f for f in part if os.path.isfile(files[f]))
+    return done
+
+
 _RUNNING = set()  # tools started by run() that are still working
 _JOB = threading.local()  # .cancel: the Event of the refit running in this thread (run() starts nothing once set)
 TOOL_TIMEOUT = (
     30 * 60
 )  # ponytail: one WolvenKit / 7-Zip call; the biggest meshes seen take a few minutes
+
+
+def stopped():
+    """Was 'Stop' clicked (or the window closed) for the refit running in this thread?"""
+    return bool(getattr(_JOB, "cancel", None)) and _JOB.cancel.is_set()
+
+
+def stop_here():
+    """Called between the steps of a refit: ends it once 'Stop' was clicked."""
+    if stopped():
+        raise ToolError("Stopped.")
 
 
 def stop_tools():
@@ -451,6 +485,45 @@ def find_wk_cli(path):
     return None
 
 
+WK_DIRS = {"lib", "opus-tools", "resources", "runtimes"}  # the folders of WolvenKit's console version
+
+
+def copy_wolvenkit(src, dst):
+    """Copy WolvenKit's own files from folder src over the working copy dst. Someone may have unzipped it straight into
+    Downloads: other files there are left out. The old copy goes only once the new one is complete."""
+
+    def mine(name, is_dir):
+        low = name.lower()
+        if is_dir:  # a folder of its own ('WolvenKit.Console-9.1.1'): also folders a newer version may add
+            return low in WK_DIRS or "wolvenkit" in os.path.basename(src).lower()
+        ext = os.path.splitext(low)[1]
+        return (
+            ext in (".dll", ".so", ".dylib")
+            or low.startswith(("wolvenkit.cli.", "createdump"))
+            or low == "appsettings.json"
+        )
+
+    tmp, old = dst + "_new", dst + "_old"
+    for d in (tmp, old):
+        shutil.rmtree(d, ignore_errors=True)
+    try:
+        os.makedirs(tmp)
+        for e in os.scandir(src):
+            if mine(e.name, e.is_dir()):
+                (shutil.copytree if e.is_dir() else shutil.copy2)(e.path, os.path.join(tmp, e.name))
+        if os.path.isdir(dst):
+            os.replace(dst, old)
+        try:
+            os.replace(tmp, dst)
+        except OSError:
+            if os.path.isdir(old):
+                os.replace(old, dst)
+            raise
+    finally:
+        for d in (tmp, old):
+            shutil.rmtree(d, ignore_errors=True)
+
+
 WK_NOT_FOUND = (
     "No WolvenKit.CLI.exe in %s.\n\nThe tool needs WolvenKit's console version (the file "
     "WolvenKit.Console-<version>.zip, unzipped). The download of the WolvenKit app may not have it. You can also leave "
@@ -468,8 +541,7 @@ def ensure_wolvenkit(log, progress=lambda f: None, existing=None, retry=True):
             raise ToolError(WK_NOT_FOUND % (existing, WK_VERSION))
         if os.path.normcase(os.path.abspath(src)) != os.path.normcase(exe):
             log("Copying your WolvenKit from %s ..." % os.path.dirname(src))
-            shutil.rmtree(os.path.dirname(exe), ignore_errors=True)
-            shutil.copytree(os.path.dirname(src), os.path.dirname(exe))
+            copy_wolvenkit(os.path.dirname(src), os.path.dirname(exe))
     if not os.path.isfile(exe):
         os.makedirs(DATA, exist_ok=True)
         zp = os.path.join(DATA, "WolvenKit.Console-%s.zip" % WK_VERSION)
@@ -567,8 +639,21 @@ def body_meshes(tag):
     return bodies()["meshes_male" if male_body(tag) else "meshes"]
 
 
-def find_body_archive(game, tag):
-    """The installed body mod's .archive that replaces the vanilla body meshes of its sex."""
+def mo2_instance():
+    """The name of a Mod Organizer 2 instance for Cyberpunk on this PC, or None. (A portable one is not found.)"""
+    top = os.path.join(glob.escape(os.environ.get("LOCALAPPDATA", "")), "ModOrganizer", "*", "ModOrganizer.ini")
+    for ini in sorted(glob.glob(top)):
+        try:
+            with open(ini, encoding="utf-8", errors="replace") as f:
+                if re.search(r"^gameName=.*cyberpunk", f.read(), re.I | re.M):
+                    return os.path.basename(os.path.dirname(ini))
+        except OSError:
+            pass
+    return None
+
+
+def find_body_archive(game, tag, log=lambda m: None):
+    """The installed body mod's .archive that replaces the vanilla body meshes of its sex. log hears about several."""
     cfg = bodies()
     want = rdar.fnv(body_meshes(tag)[0])
     md = mod_dir(game)
@@ -586,7 +671,14 @@ def find_body_archive(game, tag):
                 Exception
             ):  # a broken or cut-off archive (struct.error too) is just not the body
                 pass
-    return max(hits, key=os.path.getsize) if hits else None
+    pick = max(hits, key=os.path.getsize) if hits else None
+    if len(hits) > 1:
+        log(
+            "Your game has %d files with a %s body (%s). The shape is read from %s, the game shows the first one by "
+            "name. If the refit doesn't fit, take the one you don't use out of the game."
+            % (len(hits), body_name(tag), ", ".join(os.path.basename(h) for h in hits), os.path.basename(pick))
+        )
+    return pick
 
 
 def is_part(path, tag):
@@ -623,23 +715,23 @@ def check_body_archive(path, tag=None):
 def check_body_file(path, tag):
     """Quick check of a body file the user picked (the window waits for it). An .archive must hold the body meshes;
     a download (zip / 7z / rar / folder) is only looked into on Refit, see body_archive_in()."""
-    low = path.lower()
     if os.path.isdir(path):
         return
-    if low.endswith(".zip"):
+    kind = file_kind(path)
+    if kind == "zip":
         with zipfile.ZipFile(path) as z:
-            if not any(n.lower().endswith(".archive") for n in z.namelist()):
+            if not any(n.lower().endswith((".archive", ".zip", ".7z", ".rar")) for n in z.namelist()):
                 raise ToolError(
                     "%s has no .archive file inside. Pick the %s download or its main .archive."
                     % (os.path.basename(path), body_name(tag))
                 )
-    elif low.endswith((".7z", ".rar")):
+    elif kind in ("7z", "rar"):
         if not (find_7z() or find_tar()):
             raise ToolError(
                 "To read a .7z or .rar, install 7-Zip (7-zip.org), or unpack the download yourself and pick "
                 "the body mod's .archive instead."
             )
-    elif low.endswith(".archive"):
+    elif kind == "archive":
         check_body_archive(path, tag)
     else:
         raise ToolError(
@@ -713,7 +805,7 @@ def ensure_nipples(d, game, wk, key=None):
     od = os.path.join(d, "nipples")
     if not m or glob.glob(os.path.join(od, "*.glb")):
         return
-    tmp = tempfile.mkdtemp(prefix="nip_", dir=_work_root())
+    tmp = _work_dir("nip")
     try:
         for s in vanilla_sources(game):
             run([wk, "unbundle", s, "-o", tmp, "-r", "^" + re.escape(m) + "$"], game)
@@ -725,7 +817,7 @@ def ensure_nipples(d, game, wk, key=None):
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def ensure_decals(d, key, sources, game, wk):
+def ensure_decals(d, key, sources, game, wk, log):
     """V's tattoo and scar decal layers the game shows over body key (bodies.json 'decals', 'decals_male'), as glbs in
     the 'decals' folder of cage folder d: the body mod's own versions (read from sources[0], its archive or download),
     the base game's where it ships none (the game shows those on it). Each is its .morphtarget (what V's .ent shows)
@@ -738,7 +830,7 @@ def ensure_decals(d, key, sources, game, wk):
     if not names:
         return
     kinds = (".morphtarget", ".mesh")
-    tmp = tempfile.mkdtemp(prefix="ink_", dir=_work_root())
+    tmp = _work_dir("ink")
     try:
         ub = os.path.join(tmp, "x")
         rx = lambda ns: "^(" + "|".join(re.escape(n + k) for n in ns for k in kinds) + ")$"
@@ -754,7 +846,7 @@ def ensure_decals(d, key, sources, game, wk):
                 run([wk, "unbundle", s, "-o", ub, "-r", rx(rest)], game)
         shutil.rmtree(od, ignore_errors=True)
         os.makedirs(od)
-        got = []
+        got, bad = [], []
         for n in names:
             for k in kinds:
                 p = os.path.join(ub, n + k)
@@ -763,15 +855,28 @@ def ensure_decals(d, key, sources, game, wk):
                 try:
                     run([wk, "export", p, "-o", od, "-gp", game], game)
                     got.append("%s %s\n" % ("own" if n in own else "game", os.path.basename(n + k)))
+                    bad = [b for b in bad if b != n]
                     break
                 except RuntimeError:  # e.g. 'JOINTS_0 out of bounds' on a mod's morph target: its .mesh instead
+                    bad.append(n)
                     for g in glob.glob(os.path.join(od, glob.escape(os.path.basename(n + k)) + "*.glb")):
                         os.remove(g)
+        if bad:
+            log(NO_DECALS % body_name(key))
         open(od + ".txt", "w", encoding="utf-8").write("".join(got))
     except (RuntimeError, OSError, ToolError):
+        if stopped():
+            raise
+        log(NO_DECALS % body_name(key))
         shutil.rmtree(od, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+NO_DECALS = (
+    "V's tattoos and scars could not be read for the %s body. The refit goes on; where clothing sits very close, a "
+    "tattoo or scar may show through it."
+)
 
 
 def ensure_legs(d, key, sources, game, wk):
@@ -786,7 +891,7 @@ def ensure_legs(d, key, sources, game, wk):
     if os.path.isfile(od + ".txt"):
         return
     names = [] if male_body(key) else bodies().get("legs", [])
-    tmp = tempfile.mkdtemp(prefix="legs_", dir=_work_root())
+    tmp = _work_dir("legs")
     try:
         ub = os.path.join(tmp, "x")
         own = []
@@ -808,6 +913,8 @@ def ensure_legs(d, key, sources, game, wk):
                 got.append("%s %s\n" % (kind, os.path.basename(p)))
         open(od + ".txt", "w", encoding="utf-8").write("".join(got))
     except (RuntimeError, OSError, ToolError):
+        if stopped():
+            raise
         shutil.rmtree(od, ignore_errors=True)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
@@ -818,20 +925,18 @@ def ensure_cages(key, sources, game, wk, log):
     content folder, or the user's body mod: an installed .archive or a picked download). Re-extracted when the source
     file changes."""
     d = cage_dir(key)
-    stamp = _stamp(sources)
+    extra = bodies()["bodies"][key].get("extra_meshes", [])
+    stamp = _stamp(sources) + "".join("\n" + m for m in extra)  # an update of the tool may add meshes to read
     glbs = sorted(glob.glob(os.path.join(d, "*.glb")))
     shapes = bodies()["bodies"][key].get("shapes", {})
-    extra = bodies()["bodies"][key].get("extra_meshes", [])
     try:
         if (
             len(glbs) == 3
             and open(os.path.join(d, "source.txt"), encoding="utf-8").read() == stamp
             and (not shapes or os.path.isfile(os.path.join(d, "shapes.txt")))
-            # a shape read before the body got its 'extra_meshes' (ELEGY's seamfix) is read again
-            and (not extra or open(os.path.join(d, "extra.txt"), encoding="utf-8").read() == "|".join(extra))
         ):
             ensure_nipples(d, game, wk, key)
-            ensure_decals(d, key, sources, game, wk)
+            ensure_decals(d, key, sources, game, wk, log)
             ensure_legs(d, key, sources, game, wk)
             return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except (OSError, ValueError):
@@ -844,7 +949,7 @@ def ensure_cages(key, sources, game, wk, log):
     import refit
 
     refit.forget_bodies()  # the same file names get the new shape: drop what was cached from the old one
-    tmp = tempfile.mkdtemp(prefix="cage_", dir=_work_root())
+    tmp = _work_dir("cage")
     try:
         meshes = body_meshes(key)
         rx = (
@@ -905,10 +1010,8 @@ def ensure_cages(key, sources, game, wk, log):
             if os.path.isfile(os.path.join(ub, m)):
                 os.makedirs(os.path.join(d, "extra"), exist_ok=True)
                 run([wk, "export", os.path.join(ub, m), "-o", os.path.join(d, "extra"), "-gp", game], game)
-        if extra:
-            open(os.path.join(d, "extra.txt"), "w", encoding="utf-8").write("|".join(extra))
         ensure_nipples(d, game, wk, key)
-        ensure_decals(d, key, sources, game, wk)
+        ensure_decals(d, key, sources, game, wk, log)
         ensure_legs(d, key, sources, game, wk)
         return ";".join(glbs + sorted(glob.glob(os.path.join(d, "extra", "*.glb"))))
     except Exception:
@@ -1006,12 +1109,35 @@ def _work_root():
     return d
 
 
+def _work_dir(what):
+    """A new temporary folder that carries this program's process id, see clean_old_work()."""
+    return tempfile.mkdtemp(prefix="%s_p%d_" % (what, os.getpid()), dir=_work_root())
+
+
+def _running(pid):
+    """Is there a process with this id?"""
+    import ctypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)
+    k.OpenProcess.restype = ctypes.c_void_p
+    h = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ctypes.get_last_error() == 5  # there, but not ours to look at
+    try:
+        code = ctypes.c_ulong()
+        return bool(k.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code))) and code.value == 259
+    finally:
+        k.CloseHandle(ctypes.c_void_p(h))
+
+
 def clean_old_work():
-    """Remove temporary folders left behind when the tool was closed during a refit (older than 12 hours,
-    so a second running copy of the tool keeps its own)."""
+    """Remove temporary folders left behind when the tool was closed during a refit: those of a copy of the tool that
+    is not running any more, and any older than 12 hours (a second running copy keeps its own)."""
     for p in glob.glob(os.path.join(_work_root(), "*_*")):
         try:
-            if time.time() - os.path.getmtime(p) > 12 * 3600:
+            m = re.match(r"[a-z]+_p(\d+)_", os.path.basename(p))
+            gone = m and not os.environ.get("BODYREFIT_KEEP_WORK") and not _running(int(m.group(1)))
+            if gone or time.time() - os.path.getmtime(p) > 12 * 3600:
                 shutil.rmtree(p, ignore_errors=True)
         except OSError:
             pass
@@ -1071,78 +1197,356 @@ def shown_name(path):
     return re.sub(r"\.(zip|7z|rar|archive)$", "", n, flags=re.I)
 
 
-NEXUS_TAIL = re.compile(
-    r"-\d+(?:-[0-9a-z]+)*-\d{9,11}$", re.I
-)  # Nexus download: Name-<mod id>-<version>-<time>
+# A Nexus download's name: old 'Name-<mod id>-<version>-<unix time>', new 'Name <mod id> <version> <date>Z <code>'.
+# Mod ids have 3 to 6 digits; the fallbacks take what is left ('2077' is usually a part of the name, not an id).
+NEXUS_NAMES = [
+    re.compile(p, re.I)
+    for p in (
+        r"(?P<n>.+?)-(?!2077-)(?P<id>\d{3,6})(?P<v>(?:-\w+)*)-(?P<t>\d{9,11})",
+        r"(?P<n>.+?)-(?P<id>\d+)(?P<v>(?:-\w+)*)-(?P<t>\d{9,11})",
+        r"(?P<n>.+)[ _+](?P<id>\d{3,6})[ _+](?P<v>[^ _+]+)"
+        r"[ _+](?P<t>\d{4}-\d\d-\d\dT\d\d-\d\dZ)[ _+][\w-]+",
+        r"(?P<n>.+)[ _+](?P<id>\d{3,6})(?P<v>(?:[ _+][^ _+]+){0,4})"
+        r"[ _+](?P<t>\d{4}-\d\d-\d\dT\d\d-\d\dZ)[ _+][\w-]+",
+        r"(?P<n>.+)[ _+](?P<id>\d+)[ _+](?P<v>[^ _+]+)"
+        r"[ _+](?P<t>\d{4}-\d\d-\d\dT\d\d-\d\dZ)[ _+][\w-]+",
+    )
+]
+COPY_TAIL = re.compile(r" ?\(\d+\)$")  # a browser's ' (1)' for a second download of the same file
+VERSION_WORD = re.compile(r"(?<![^\W_])v?\d+(?:\.\d+)+[a-z]?(?![^\W_]|\.\d)", re.I)
 
 
-def outfit_key(shown):
-    """The outfit's name without the Nexus mod id / version / time, so an updated outfit replaces the old refit."""
-    return NEXUS_TAIL.sub("", shown or "") or shown
+def nexus_parts(shown):
+    """An outfit's name as shown -> (the file's own name, mod id, upload time). Not a Nexus download: (name, "", 0).
+    A version inside the file's name ('Dress v1.1', or the number the download gives as its version) is cut off, so
+    the next version of that file has the same name."""
+    shown = shown or ""
+    for rx in NEXUS_NAMES:
+        m = rx.fullmatch(COPY_TAIL.sub("", shown))
+        if m:
+            break
+    else:
+        return shown, "", 0
+    num = lambda t: re.sub(r"(\D+0+)+$", "", re.sub(r"[^\d]+", ".", t).strip("."))  # 'v1.0' = '1' = '1-0-0'
+    cut = VERSION_WORD.sub(
+        lambda w: "" if w[0][0] in "vV" or num(w[0]) == num(m["v"]) else w[0], m["n"]
+    ).strip(" _-.+")
+    t = m["t"]
+    t = int(t) if t.isdigit() else calendar.timegm(time.strptime(t, "%Y-%m-%dT%H-%MZ"))
+    return cut or m["n"], m["id"], t
+
+
+def outfit_id(shown):
+    """(name, mod id) that say which outfit this is, whatever its version; the mod id is "" when it is not known.
+    Nexus writes '_' as a space in its new names, so separators and upper / lower case don't count."""
+    name, mod, _ = nexus_parts(shown)
+    return re.sub(r"[\s_.+-]+", " ", name).strip().lower(), mod
 
 
 def outfit_name(path):
-    n = re.sub(r"\W+", "_", outfit_key(shown_name(path))).strip("_") or "outfit"
-    # cut long names, with a short checksum so two downloads with the same start (main + optional file) differ
-    return (
-        n if len(n) <= 60 else n[:52] + "_" + hashlib.sha1(n.encode()).hexdigest()[:7]
-    )
+    """The outfit's part of its refit's file name: the same for every version of it, different for every other
+    outfit (the mod id is in it, two mods both have a 'Main File')."""
+    shown = shown_name(path)
+    name, mod, _ = nexus_parts(shown)
+    n = re.sub(r"\W+", "_", name).strip("_") or "outfit"
+    key = outfit_id(shown)[0]
+    # cut long names, with a short checksum so two downloads with the same start (main + optional file) differ; the
+    # checksum also keeps 'Dress (1)' and 'Dress [1]' apart
+    if re.search(r"[^\w ]", key):
+        n = n[:52] + "_" + hashlib.sha1(key.encode()).hexdigest()[:7]
+    elif len(n) > 60:
+        n = n[:52] + "_" + hashlib.sha1(n.encode()).hexdigest()[:7]
+    return n + ("_" + mod if mod else "")
 
 
-def unpack(path, dest, only=None):
-    """zip / 7z / rar -> extracted into dest; a folder is used as it is. only: e.g. '*.archive' to extract just those
-    files. -> the folder to look in."""
-    if os.path.isdir(path):
-        return path
-    low = path.lower()
+def _same_files(a, b):
+    """Do two refit archives replace a same game file? Unreadable ones count as the same."""
+    try:
+        return bool(rdar.Rdar(a).hashes() & rdar.Rdar(b).hashes())
+    except Exception:
+        return True
+
+
+def older_downloads(inputs):
+    """{input: the newer one} for downloads of one and the same file in the list (an older version, or the same one
+    downloaded twice): they would only overwrite each other's refit."""
+    best = {}
+    for a in inputs:
+        k = outfit_id(shown_name(a))
+        when = lambda x: nexus_parts(shown_name(x))[2]
+        if k[1] and (k not in best or when(a) > when(best[k])):
+            best[k] = a
+    return {a: best[k] for a in inputs for k in [outfit_id(shown_name(a))] if k[1] and best[k] != a}
+
+
+def drop_old_output(res, shown, log):
+    """Take older refits of this outfit out of the output folder. The tool up to 2.1 kept the version of a new-style
+    Nexus name in the file name, so its refits would stay beside the new one, and the older one wins in the game."""
+    d, me = os.path.dirname(res), os.path.splitext(os.path.basename(res))[0]
+    m = re.match(r"!*([A-Za-z]+Refit_)(.+)$", me)
+    if not m or not outfit_id(shown)[1]:
+        return
+    old = re.compile(r"!*%s(_v?\d\w*)?\.(archive|xl|zip)" % re.escape(m[1] + m[2]), re.I)
+    try:
+        mine = {_key(e) for e in installed(log)}
+        for f in sorted(os.listdir(d)):
+            p = os.path.join(d, f)
+            if (
+                old.fullmatch(f)
+                and os.path.splitext(f)[0].lower() != me.lower()
+                and os.path.normcase(p) not in mine  # the output folder is the game's: install() takes it out
+            ):
+                os.remove(p)
+                log("Took the older refit of this outfit out of the output folder: %s" % f)
+    except OSError as e:  # the new refit is fine all the same
+        log("An older refit of this outfit may still be in the output folder: %s" % (explain(e) or e))
+
+
+DAMAGED = "%s is damaged or was not downloaded completely. Please download it again."
+PASSWORD = "%s is locked with a password. Unpack it yourself and add the unpacked folder."
+
+
+def file_kind(path):
+    """'zip', '7z', 'rar' or 'archive' by what is in the file: downloads are often named wrongly. None: none of them."""
+    if not os.path.isfile(path):
+        raise ToolError("%s is not there any more." % path)
+    with open(path, "rb") as f:
+        head = f.read(8)
+    for magic, kind in ((b"PK", "zip"), (b"7z\xbc\xaf\x27\x1c", "7z"), (b"Rar!", "rar"), (b"RDAR", "archive")):
+        if head.startswith(magic):
+            return kind
+    return "zip" if zipfile.is_zipfile(path) else None
+
+
+def inflate64(data):
+    """Unpack Deflate64 (zips other tools make for big files; neither Python nor Windows' tar reads it).
+    ponytail: plain Python, a few MB per second; an installed 7-Zip is used first."""
+    out, pos, hold, n = bytearray(), 0, 0, 0
+
+    def need(k):
+        nonlocal pos, hold, n
+        while n < k:
+            hold |= (data[pos] if pos < len(data) else 0) << n
+            pos += 1
+            n += 8
+            if pos > len(data) + 8:
+                raise zipfile.BadZipFile("cut short")
+
+    def bits(k):
+        nonlocal hold, n
+        need(k)
+        v = hold & ((1 << k) - 1)
+        hold >>= k
+        n -= k
+        return v
+
+    def table(lens):  # code bits, last one first -> (length, symbol)
+        top = max(lens) or 1
+        t, code = [None] * (1 << top), 0
+        for ln in range(1, top + 1):
+            for sym, x in enumerate(lens):
+                if x == ln:
+                    r = int(format(code, "0%db" % ln)[::-1], 2)
+                    t[r :: 1 << ln] = [(ln, sym)] * (1 << (top - ln))
+                    code += 1
+            code <<= 1
+        return t, top
+
+    def symbol(tab):
+        nonlocal hold, n
+        t, top = tab
+        need(top)
+        got = t[hold & ((1 << top) - 1)]
+        if not got:
+            raise zipfile.BadZipFile("bad code")
+        hold >>= got[0]
+        n -= got[0]
+        return got[1]
+
+    # length codes 257..285 and distance codes 0..31: (base, extra bits)
+    size = [(3 + i, 0) for i in range(8)]
+    for i in range(8, 28):
+        e = (i - 4) // 4
+        size.append(((4 + i % 4 << e) + 3, e))
+    size.append((3, 16))
+    far = [(1 + i, 0) for i in range(4)]
+    for i in range(4, 32):
+        e = (i - 2) // 2
+        far.append(((2 + i % 2 << e) + 1, e))
+    last = 0
+    while not last:
+        stop_here()
+        last, how = bits(1), bits(2)
+        if how == 0:
+            bits(n % 8)
+            ln = bits(16)
+            bits(16)
+            while n and ln:
+                out.append(bits(8))
+                ln -= 1
+            out += data[pos : pos + ln]
+            pos += ln
+            continue
+        if how == 1:
+            lit, dist = table([8] * 144 + [9] * 112 + [7] * 24 + [8] * 8), table([5] * 32)
+        elif how == 2:
+            hl, hd, hc = bits(5) + 257, bits(5) + 1, bits(4) + 4
+            cl = [0] * 19
+            for k in (16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15)[:hc]:
+                cl[k] = bits(3)
+            ct, lens = table(cl), []
+            while len(lens) < hl + hd:
+                x = symbol(ct)
+                if x < 16:
+                    lens.append(x)
+                elif x == 16:
+                    lens += lens[-1:] * (3 + bits(2))
+                else:
+                    lens += [0] * (3 + bits(3) if x == 17 else 11 + bits(7))
+            lit, dist = table(lens[:hl]), table(lens[hl : hl + hd])
+        else:
+            raise zipfile.BadZipFile("bad block")
+        while True:
+            x = symbol(lit)
+            if x < 256:
+                out.append(x)
+                continue
+            if x == 256:
+                break
+            base, e = size[x - 257]
+            ln = base + bits(e)
+            base, e = far[symbol(dist)]
+            d = base + bits(e)
+            if d > len(out):
+                raise zipfile.BadZipFile("bad distance")
+            part = out[-d:][:ln] if d > ln else (out[-d:] * (ln // d + 1))[:ln]
+            out += part
+    return bytes(out)
+
+
+def _unzip64(path, dest, names):
+    """Extract the names of a zip that holds Deflate64 files: written again as a plain zip first."""
+    tmp = dest.rstrip("\\/") + "_plain.zip"
+    try:
+        with zipfile.ZipFile(path) as z, zipfile.ZipFile(tmp, "w") as new:
+            for n in names:
+                i = z.getinfo(n)
+                if i.compress_type == 9:
+                    with open(path, "rb") as f:
+                        f.seek(i.header_offset + 26)
+                        a, b = struct.unpack("<HH", f.read(4))
+                        f.seek(a + b, 1)
+                        data = inflate64(f.read(i.compress_size))
+                    if zlib.crc32(data) != i.CRC:
+                        raise zipfile.BadZipFile("Bad CRC-32 for %s" % n)
+                else:
+                    data = z.read(n)
+                new.writestr(n, data)
+        with zipfile.ZipFile(tmp) as z:
+            z.extractall(dest)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def _extract(path, dest, only, kind):
+    """One download's files into dest, whatever its name says it is."""
+    name = os.path.basename(path)
     os.makedirs(dest, exist_ok=True)
-    if low.endswith(".zip"):
-        with zipfile.ZipFile(path) as z:
-            z.extractall(
-                dest,
-                [
-                    n
-                    for n in z.namelist()
-                    if not only or fnmatch.fnmatch(os.path.basename(n).lower(), only)
-                ],
-            )
-    elif low.endswith((".7z", ".rar")):
-        z = find_7z()
+    if kind == "archive":  # a bare .archive with another ending
+        shutil.copy(path, os.path.join(dest, shown_name(path) + ".archive"))
+        return
+    if kind == "zip":
+        want = lambda n: not only or fnmatch.fnmatch(os.path.basename(n).lower(), only)
+        try:
+            with zipfile.ZipFile(path) as z:
+                if any(i.flag_bits & 1 for i in z.infolist()):
+                    raise ToolError(PASSWORD % name)
+                names = [n for n in z.namelist() if want(n)]
+                big = any(z.getinfo(n).compress_type == 9 for n in names)
+                if not (big and find_7z()):
+                    if big:
+                        _unzip64(path, dest, names)
+                    else:
+                        z.extractall(dest, names)
+                    return
+        except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error, struct.error, IndexError):
+            pass  # perhaps 7-Zip or Windows can still read it
+    z = find_7z()
+    tar = None if z else find_tar()
+    if not (z or tar):
+        raise ToolError(DAMAGED % name if kind == "zip" else NO_7Z)
+    try:
         if z:
             run([z, "x", "-y", "-o" + dest, path] + ([only, "-r"] if only else []))
-        elif find_tar():
-            try:  # tar matches --include against the whole path inside the download
-                run(
-                    [find_tar(), "-x", "-f", path, "-C", dest]
-                    + (["--include", "*" + only] if only else [])
-                )
-            except RuntimeError as e:
-                raise ToolError(
-                    "%s\n(Windows could not open it: %s)" % (NO_7Z, str(e)[-300:])
-                )
-        else:
-            raise ToolError(NO_7Z)
+        else:  # tar matches --include against the whole path inside the download
+            run([tar, "-x", "-f", path, "-C", dest] + (["--include", "*" + only] if only else []))
+    except RuntimeError as e:
+        if re.search(r"password|passphrase|encrypted", str(e), re.I):
+            raise ToolError(PASSWORD % name)
+        if tar and kind != "zip" and "Not found in archive" not in str(e):
+            raise ToolError("%s\n(Windows could not open it: %s)" % (NO_7Z, str(e)[-300:]))
+        if "Not found in archive" not in str(e):  # tar's word for 'nothing in it is named like only'
+            raise ToolError(DAMAGED % name)
+
+
+def unpack(path, dest, only=None, log=lambda m: None, depth=0):
+    """zip / 7z / rar -> extracted into dest; a folder is used as it is. only: e.g. '*.archive' to extract just those
+    files. No .archive file in it but more downloads (a zip in a zip): those are unpacked too, each into a folder with
+    its own name. -> the folder to look in."""
+    if os.path.isdir(path):
+        root = path
     else:
-        raise ToolError(
-            "%s is not a zip, 7z, rar, folder or .archive." % os.path.basename(path)
-        )
-    return dest
+        kind = file_kind(path)
+        if not kind:
+            known = path.lower().endswith((".zip", ".7z", ".rar", ".archive"))
+            raise ToolError(
+                DAMAGED % os.path.basename(path)
+                if known
+                else "%s is not a zip, 7z, rar, folder or .archive." % os.path.basename(path)
+            )
+        _extract(path, dest, only, kind)
+        root = dest
+    every = lambda: [os.path.join(dp, f) for dp, _, fs in os.walk(root) for f in fs]
+    if depth >= 3 or any(f.lower().endswith(".archive") for f in every()):
+        return root
+    if only and root == dest:  # the downloads inside were not unpacked with the pattern
+        _extract(path, dest, None, kind)
+    inner = sorted(f for f in every() if f.lower().endswith((".zip", ".7z", ".rar")))
+    wrong = None
+    for f in inner:
+        to = os.path.join(dest, "in%d" % depth, os.path.splitext(os.path.basename(f))[0].strip(" ."))
+        while os.path.exists(to):
+            to += "_"
+        try:
+            unpack(f, to, only, log, depth + 1)
+        except ToolError as e:  # a password on one of them must not cost the others
+            if stopped():
+                raise
+            wrong = wrong or e
+            log("%s inside %s could not be opened: %s" % (os.path.basename(f), os.path.basename(path), e))
+    if wrong and not glob.glob(os.path.join(glob.escape(dest), "**", "*.archive"), recursive=True):
+        raise wrong
+    return dest if inner else root
+
+
+def mesh_ids(a):
+    """The hashes of an archive's meshes (of every file when it has no name list); empty when it can't be read."""
+    try:
+        r = rdar.Rdar(a)
+        return {rdar.fnv(n) for n in r.names if n.lower().endswith(".mesh")} or r.hashes()
+    except Exception:
+        return set()
 
 
 def pick_variants(arcs, game, log):
-    """Archives holding the same meshes are alternatives (colour / FOMOD options); the game loads only one of them.
-    -> arcs with one per such group: the one in the game (the first in load order if several), else the first by
-    name. Refitting every colour is pointless: their refits replace the same files, so again only one would show."""
-
-    def mesh_ids(a):
-        try:
-            r = rdar.Rdar(a)
-            ids = {rdar.fnv(n) for n in r.names if n.lower().endswith(".mesh")}
-            return ids or r.hashes()  # no name list (old packing): every file
-        except Exception:
-            return set()
-
+    """Archives holding (nearly) the same meshes are alternatives (colour / FOMOD options); the game loads only one of
+    them. -> arcs with one per such group: the one in the game (the first in load order if several), else the first by
+    name. Refitting every colour is pointless: their refits replace the same files, so again only one would show.
+    An archive that shares only a few meshes with another one (a patch, an add-on) is no version of it: both are
+    refit, unless only one of them is in the game."""
     ids = {a: mesh_ids(a) for a in arcs}
+    version = lambda a, b: len(ids[a] & ids[b]) >= 0.75 * max(len(ids[a]), len(ids[b]))
     groups = []
     for a in arcs:
         g = next((g for g in groups if any(ids[a] & ids[b] for b in g)), None)
@@ -1169,12 +1573,19 @@ def pick_variants(arcs, game, log):
             if len(gs + mains) == len(g):
                 continue
             g = [a for a in g if a not in gs and a not in mains]
-        inst = [a for a in g if name(a) in have]
-        pick = min(
-            inst or g, key=name
-        )  # archives load by name; the first one loaded wins
-        keep.add(pick)
-        if len(g) > 1:
+        kinds = []
+        for a in g:
+            k = next((k for k in kinds if any(version(a, b) for b in k)), None)
+            k.append(a) if k else kinds.append([a])
+        picks = []
+        for g in kinds:
+            inst = [a for a in g if name(a) in have]
+            pick = min(
+                inst or g, key=name
+            )  # archives load by name; the first one loaded wins
+            picks.append(pick)
+            if len(g) == 1:
+                continue
             log(
                 "This download has %d versions of the same clothes (%s); the game shows only one. Refitting %s, %s."
                 % (
@@ -1186,6 +1597,22 @@ def pick_variants(arcs, game, log):
                     else "the first one. For another one, install that one first, or pick its .archive file",
                 )
             )
+        inst = [a for a in picks if name(a) in have]
+        if inst and len(inst) < len(picks):
+            log(
+                "Skipping %s: it changes some of the same pieces as %s, and only that is in your game."
+                % (
+                    ", ".join(os.path.basename(a) for a in picks if a not in inst),
+                    ", ".join(os.path.basename(a) for a in inst),
+                )
+            )
+        elif len(picks) > 1:
+            log(
+                "%s change some of the same pieces (a patch or add-on); all of them are refit. Where two hold the same "
+                "piece, the game shows the one of the first by name."
+                % ", ".join(os.path.basename(a) for a in sorted(picks, key=name))
+            )
+        keep.update(inst or picks)
     return [a for a in arcs if a in keep]
 
 
@@ -1195,15 +1622,17 @@ def prepare_input(path, dest, log, src="vanilla", game=None):
     (the body the outfit is made for), else the vanilla one. Warns when the chosen files look made for another body.
     Several colour versions of the same clothes -> one (pick_variants)."""
     os.makedirs(dest, exist_ok=True)
-    if not os.path.isdir(path) and path.lower().endswith(".archive"):
+    if not os.path.isdir(path) and path.lower().endswith(".archive") and file_kind(path) in ("archive", None):
         shutil.copy(path, dest)
         variant_warning([shown_name(path)], log, src)
         return [os.path.join(dest, os.path.basename(path))]
-    root = unpack(path, dest)
+    root = unpack(path, dest, log=log)
     arcs = sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True))
     if not arcs:
         raise ToolError("No .archive file found in %s." % os.path.basename(path))
-    chosen = pick_variants(choose_archives(arcs, root, log, src), game, log)
+    ids = {a: mesh_ids(a) for a in arcs}
+    shares = lambda a, b: bool(ids[a] & ids[b])
+    chosen = pick_variants(choose_archives(arcs, root, log, src, shares), game, log)
     # the chosen files' own paths say more than the download's name, so they are looked at first
     variant_warning(
         [os.path.relpath(a, root) for a in chosen] + [shown_name(path)], log, src
@@ -1267,9 +1696,18 @@ def variant_warning(texts, log, src="vanilla"):
         )
 
 
-def choose_archives(arcs, root, log, src="vanilla"):
+def _plain_stem(path):
+    """An archive's name without the words that only say which body it is for: 'Dress_EBB' = 'Dress - Vanilla'."""
+    words = set("vanilla hyst body version refit big small boobs bigboobs smallboobs".split())
+    words |= {w for b, d in bodies()["bodies"].items() for h in d.get("hints", [b]) for w in re.split(r"\W+", h.lower())}
+    s = re.split(r"[\W_]+", os.path.splitext(os.path.basename(path))[0].lower())
+    return "".join(w for w in s if w not in words and not VARIANT_BODY.fullmatch(w))
+
+
+def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False):
     """The .archive files to use out of a download's (paths under root, sorted). Several body versions -> the one
-    for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list)."""
+    for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list); shares: do
+    two of them hold a same mesh? (when the files can be read)"""
     arcs = sorted(arcs)
     want = hint_rx(src)
     others = [hint_rx(t) for t in bodies()["bodies"] if t != src]
@@ -1313,7 +1751,19 @@ def choose_archives(arcs, root, log, src="vanilla"):
             or any(hint_rx(t).search(s) for t in bodies()["bodies"] if t != "vanilla")
         )
     if any(want.search(r) for r in rels.values()):
-        drop = [a for a, r in rels.items() if other_body(r) and not want.search(r)]
+        mine = [a for a, r in rels.items() if want.search(r)]
+        # a body word only in the file's own name can be an ordinary word ('Flat Boots', 'Angel Wings'): it is another
+        # body's version when the file is otherwise named like a wanted one or holds the same meshes
+        drop = [
+            a
+            for a, r in rels.items()
+            if other_body(r)
+            and not want.search(r)
+            and (
+                other_body(os.path.dirname(r))
+                or any(_plain_stem(a) == _plain_stem(b) or shares(a, b) for b in mine)
+            )
+        ]
         for a in drop:
             log(
                 "Skipping %s (a version for another body; the %s one is used)."
@@ -1338,11 +1788,35 @@ def _installed_path():
     return os.path.join(DATA, "installed.json")
 
 
-def installed():
+BAD_LIST = (
+    "The list of what this tool installed into your game was damaged and could not be read. It is kept as %s. Files "
+    "installed before today are still in the game but not in the list any more: remove them by hand from "
+    "<game>\\archive\\pc\\mod (refits are named like AngelRefit_... or !!!AngelRefit_...)."
+)
+
+
+def bad_list():
+    """Path of the damaged uninstall list that was put aside, None if there is none."""
+    return next(iter(sorted(glob.glob(glob.escape(_installed_path()[:-5]) + "*.bad"), reverse=True)), None)
+
+
+def installed(log=lambda m: None):
+    """The uninstall list. A damaged one is put aside (.bad) and named in the log, never quietly replaced; one that
+    can't be opened right now raises, so nothing overwrites it."""
+    p = _installed_path()
     try:
-        return json.load(open(_installed_path(), encoding="utf-8"))
-    except (OSError, ValueError):
+        with open(p, encoding="utf-8") as f:
+            lst = json.load(f)
+        if isinstance(lst, list) and all(isinstance(e, dict) and "file" in e and "folder" in e for e in lst):
+            return lst
+    except FileNotFoundError:
         return []
+    except ValueError:  # cut short, or not text
+        pass
+    bad = p[:-5] + time.strftime("_%Y-%m-%d_%H%M%S") + ".bad"
+    os.replace(p, bad)
+    log(BAD_LIST % bad)
+    return []
 
 
 def _save_installed(lst):
@@ -1350,6 +1824,8 @@ def _save_installed(lst):
     tmp = _installed_path() + ".part"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(lst, f, indent=1)
+        f.flush()
+        os.fsync(f.fileno())  # on the disk before the old list goes: a power cut leaves one of the two whole
     os.replace(tmp, _installed_path())
 
 
@@ -1367,7 +1843,10 @@ def _copy(src, dst):
 
 def _inside(path, folder):
     a, b = (os.path.normcase(os.path.abspath(x)) for x in (path, folder))
-    return a != b and os.path.commonpath([a, b]) == b
+    try:
+        return a != b and os.path.commonpath([a, b]) == b
+    except ValueError:  # two drives
+        return False
 
 
 def _entry(dst, game, kind, outfit):
@@ -1425,8 +1904,9 @@ def refit_files(archive):
 
 
 def install(files, game, log, outfit=""):
-    r"""Copy refits into archive\pc\mod and add them to the uninstall list."""
-    lst = installed()
+    r"""Copy refits into archive\pc\mod and add them to the uninstall list. -> True, or False when they were held
+    back (the log says why)."""
+    lst = installed(log)
     mine = {_key(e) for e in lst}
     now = {
         os.path.normcase(os.path.join(mod_dir(game), os.path.basename(f)))
@@ -1454,7 +1934,18 @@ def install(files, game, log, outfit=""):
             % (name, ", ".join(foreign))
         )
     if foreign:
-        return
+        return False
+    name, mod = outfit_id(outfit)
+    arch = next((f for f in files if f.lower().endswith(".archive")), files[-1])
+
+    def same_outfit(e):
+        """Is list entry e a refit of this outfit? Without both mod ids the name alone can lie ('Main File'): then
+        the refits must also replace the same files."""
+        n, m = outfit_id(e.get("outfit"))
+        p = os.path.join(e["folder"], e["file"])
+        p = p[:-3] + ".archive" if p.lower().endswith(".xl") else p
+        return n == name and (m == mod if m and mod else _same_files(arch, p))
+
     for f in files:
         dst = os.path.join(mod_dir(game), os.path.basename(f))
         k = os.path.normcase(dst)
@@ -1475,7 +1966,7 @@ def install(files, game, log, outfit=""):
             for e in lst
             if e.get("kind") == "refit"
             and outfit
-            and outfit_key(e.get("outfit")) == outfit_key(outfit)
+            and same_outfit(e)
             and _key(e) not in now
             and (
                 e["file"].startswith("!")
@@ -1487,7 +1978,8 @@ def install(files, game, log, outfit=""):
                 "Taking out the older refit of this outfit, it would win over the new one:"
             )
             uninstall(old, log, locked=True)
-            lst = installed()
+            lst = installed(log)
+    return True
 
 
 def archives_in_game(game):
@@ -1564,7 +2056,7 @@ def install_original(plan, game, log, outfit=""):
     """Copy the original outfit into the game and add it to the uninstall list. Skips archives that are already
     somewhere in the mod folder and never overwrites a different file. -> number of files copied."""
     have = archives_in_game(game)
-    lst = installed()
+    lst = installed(log)
     n = 0
     for src, rel in plan:
         dst = os.path.normpath(os.path.join(game, rel))
@@ -1599,11 +2091,11 @@ def uninstall(entries, log, locked=False, game=None):
                 k[:-8] + ".xl" if k.endswith(".archive") else k[:-3] + ".archive"
             )
             pair = {swap(_key(e)) for e in entries if e.get("kind") == "refit"}
-            more = [e for e in installed() if _key(e) in pair and e not in entries]
+            more = [e for e in installed(log) if _key(e) in pair and e not in entries]
             return uninstall(entries + more, log, True, game)
     gone = {_key(e) for e in entries}
     keep = []
-    for e in installed():
+    for e in installed(log):
         if _key(e) not in gone:
             keep.append(e)
             continue
@@ -1634,7 +2126,7 @@ def uninstall(entries, log, locked=False, game=None):
 # ---------------- the whole job ----------------
 
 
-def body_source(game, tag, body_files=None):
+def body_source(game, tag, body_files=None, log=lambda m: None):
     """Where a body's shape is read from: [the game's content folder] for vanilla, else [the body file the user picked
     (an .archive or a download), or the body mod's .archive installed in the game]. None = not found."""
     if bodies()["bodies"][tag].get("game"):
@@ -1642,7 +2134,7 @@ def body_source(game, tag, body_files=None):
     p = (body_files or {}).get(tag)
     if p and os.path.exists(p):
         return [p] + find_parts(game, tag)
-    p = find_body_archive(game, tag)
+    p = find_body_archive(game, tag, log)
     return [p] + find_parts(game, tag) if p else None
 
 
@@ -1667,7 +2159,7 @@ def setup(
         )
     ensure_oodle(game)
     wk = ensure_wolvenkit(log, progress, wk_existing)
-    found = {t: body_source(game, t, body_files) for t in (src, tgt)}
+    found = {t: body_source(game, t, body_files, log) for t in (src, tgt)}
     if not found[tgt]:
         raise ToolError(
             "%s is not installed in the game (archive\\pc\\mod). Install the body mod first (%s), "
@@ -1701,6 +2193,24 @@ def setup(
 MISSING_TEXT = "The original outfit '%s' is not in your game yet. Install it too — the refit only works together with it."
 
 
+def outcome(r):
+    """One line of run_batch's results -> (kind, detail), what the player is told at the end. kind: 'done', 'partly'
+    (detail: which pieces are missing), 'failed' (why), 'nothing', 'left out' (why), 'stopped'."""
+    _, res, msg, _ = r
+    head, _, rest = msg.partition(": ")
+    if msg == "ok" or head == "warning":
+        return "done", ""
+    if msg == "stopped":
+        return "stopped", ""
+    if head == "incomplete":
+        return "partly", rest
+    if msg == "nothing to refit":
+        return "nothing", ""
+    if head == "left out" or msg.startswith("refit together with "):
+        return "left out", rest or msg
+    return "failed", (rest if head == "nothing could be refit" else msg).strip().split("\n")[0]
+
+
 def run_batch(
     inputs,
     tag,
@@ -1722,6 +2232,8 @@ def run_batch(
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
+    src: one body for all, or {input: body}. A body whose shape can't be read then fails only its own outfits, and an
+    outfit already made for tag is left out.
     original missing: True when the original outfit is not in the game (and was not installed now).
     body_files: {body tag: body file the user picked}.
     cancel: a threading.Event; once set, nothing more is installed and no further outfit is started.
@@ -1736,8 +2248,23 @@ def run_batch(
     cancel = cancel or threading.Event()
     _JOB.cancel = cancel
     clean_old_work()
-    wk, cages = setup(game, src, tag, log, progress, body_files, wk_existing)
-    log("Refitting from %s to %s." % (body_name(src), body_name(tag)))
+    if do_install:
+        installed(log)  # a damaged list is named before anything is refit
+    made = src if isinstance(src, dict) else dict.fromkeys(inputs, src)
+    ready, wrong = {}, {}  # body the outfits are made for -> (wolvenkit exe, cages) / why it can't be used
+    want = list(dict.fromkeys(made[i] for i in inputs))
+    for s in [s for s in want if s != tag] or want:  # only outfits made for tag: setup says so
+        try:
+            ready[s] = setup(game, s, tag, log, progress, body_files, None if ready else wk_existing)
+            log("Refitting from %s to %s." % (body_name(s), body_name(tag)))
+        except ToolError as e:
+            if stopped():
+                raise
+            wrong[s] = e
+    if not ready:
+        raise next(iter(wrong.values()))
+    for s, e in wrong.items():
+        log("Outfits made for %s can't be refit now: %s" % (body_name(s), e))
     if not bodies()["bodies"][tag].get("game"):
         rigs = rig_mods(game)
         if rigs:
@@ -1747,11 +2274,13 @@ def run_batch(
     os.makedirs(out_dir, exist_ok=True)
     results = []
     # a Garment Support add-on dropped next to its main file's download joins that refit
-    key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_key(shown_name(p)).lower())
+    key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_id(shown_name(p))[0])
+    older = older_downloads(inputs)
+    used = set()  # output names of this batch
     addon = {}
     for a in inputs:
-        if refit.GS_ADDON.search(shown_name(a)):
-            m = [b for b in inputs if b != a and key(b) and key(a).startswith(key(b)) and not refit.GS_ADDON.search(shown_name(b))]
+        if a not in older and refit.GS_ADDON.search(shown_name(a)):
+            m = [b for b in inputs if b != a and b not in older and key(b) and key(a).startswith(key(b)) and not refit.GS_ADDON.search(shown_name(b))]
             if m:
                 addon[a] = max(m, key=lambda b: len(key(b)))
     for i, inp in enumerate(inputs):
@@ -1761,13 +2290,36 @@ def run_batch(
             log("The Garment Support add-on of %s: refit together with it (one refit)." % os.path.basename(addon[inp]))
             results.append((inp, None, "refit together with %s" % shown_name(addon[inp]), False))
             continue
+        if inp in older:
+            log("")
+            log("=== %s ===" % os.path.basename(inp))
+            log("Left out: %s in this list is the same outfit, %s." % (
+                os.path.basename(older[inp]),
+                "only newer" if nexus_parts(shown_name(older[inp]))[2] > nexus_parts(shown_name(inp))[2]
+                else "downloaded twice"))
+            results.append((inp, None, "left out: the same outfit as %s" % shown_name(older[inp]), False))
+            continue
         if cancel.is_set():
             break
+        src = made[inp]
+        if src == tag:
+            log("")
+            log("=== %s ===" % os.path.basename(inp))
+            log("Left out: it is made for %s, so it already fits." % body_name(tag))
+            results.append((inp, None, "left out: already made for %s" % body_name(tag), False))
+            continue
+        if src in wrong:
+            results.append((inp, None, str(wrong[src]), False))
+            continue
+        wk, cages = ready[src]
         name = outfit_name(inp)
         shown = shown_name(inp)
+        if name.lower() in used:  # two downloads of the same name from other places than Nexus, in different folders
+            name += "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
+        used.add(name.lower())
         log("")
         log("=== %s ===" % os.path.basename(inp))
-        work = tempfile.mkdtemp(prefix="job_", dir=_work_root())
+        work = _work_dir("job")
         try:
             arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
             extra = [a for a, m in addon.items() if m == inp]
@@ -1809,6 +2361,8 @@ def run_batch(
                         "; ".join(left_out),
                     )
                 )
+            if res:
+                drop_old_output(res, shown, log)
             missing = bool(res) and original_missing(arcs, game)
             if res and make_zip:
                 zp = os.path.splitext(res)[0] + ".zip"
@@ -1817,14 +2371,15 @@ def run_batch(
                         z.write(f, "archive/pc/mod/" + os.path.basename(f))
                 os.replace(zp + ".part", zp)
                 log("Zip for Vortex / Mod Organizer 2: %s" % os.path.basename(zp))
+            put_in = not (res and do_install)
             if res and do_install:
                 with INSTALL_LOCK, _install_errors(log, res):
                     if cancel.is_set():
                         log("Stopped before installing.")
                         break
-                    install(refit_files(res), game, log, shown)
+                    put_in = install(refit_files(res), game, log, shown)
                     if missing:
-                        root = inp if os.path.isdir(inp) else os.path.join(work, "in")
+                        root = inp if all(_inside(a, inp) for a in arcs) else os.path.join(work, "in")
                         n = install_original(
                             original_plan(root, arcs), game, log, shown
                         )
@@ -1843,6 +2398,8 @@ def run_batch(
                         log("Original outfit already installed — kept as is")
             elif missing:
                 log(MISSING_TEXT % shown)
+            if not put_in:
+                left_out.append("the refit is made but not installed into the game (the log says why)")
             msg = "ok" if res else "nothing to refit"
             if not res and refit.GS_ADDON.search(shown):
                 log(

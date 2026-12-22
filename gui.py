@@ -3,6 +3,7 @@
 import os, queue, threading, traceback
 import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
+from tkinter import font as tkfont
 
 import json, subprocess, sys
 
@@ -166,7 +167,7 @@ Steps, in order
 
 4. Output folder: where the finished refits are saved. Click 'Change...' to pick another folder.
 
-5. Add the outfit: drag its download (zip / 7z / rar), its unpacked folder or its .archive file into the big list. Or use 'Add outfit...' / 'Add folder...'. You can add several outfits at once, but 'Outfit made for' counts for all of them, so add outfits for one body at a time. If a download has versions for several bodies, the tool uses the one for 'Outfit made for' (or the vanilla one).
+5. Add the outfit: drag its download (zip / 7z / rar), its unpacked folder or its .archive file into the big list. Or use 'Add outfit...' / 'Add folder...'. You can add several outfits at once. The list shows for each one which body it is made for: click an outfit in the list (hold Ctrl for several) and change 'Outfit made for' at the top if it's wrong. If a download has versions for several bodies, the tool uses the one for 'Outfit made for' (or the vanilla one).
 
 6. Install: tick 'Install into the game when done' if the tool should put the refit straight into your game. If the original outfit is not in your game yet, the tool installs it too, from the same download. Leave it unticked to only save the file in the output folder; then nothing goes into your game.
    Some outfit downloads already contain a ready-made version for the body you picked under 'Your body mod' (for example an Angel version made by the outfit's author). The tool leaves that version alone and only refits the parts that have none. If the author's version doesn't fit well (for example it clips), tick 'Replace the outfit's own version': the tool then refits those parts too, and its version is used instead. Uninstall the refit to get the outfit's own version back.
@@ -259,6 +260,20 @@ def tip_icon(parent, text):
     q.bind("<Enter>", show)
     q.bind("<Leave>", hide)
     return q
+
+
+def work_area(root):
+    """(x, y, width, height) of the main screen without the task bar."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        r = wintypes.RECT()
+        if ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0):
+            return r.left, r.top, r.right - r.left, r.bottom - r.top
+    except Exception:
+        pass
+    return 0, 0, root.winfo_screenwidth(), root.winfo_screenheight()
 
 
 class App:
@@ -358,7 +373,7 @@ class App:
                 f, textvariable=var, values=names, state="readonly", width=22
             )
             cb.grid(row=row, column=1, sticky="w", padx=4, pady=(6, 0))
-            cb.bind("<<ComboboxSelected>>", lambda e: self.show_body())
+            cb.bind("<<ComboboxSelected>>", lambda e, r=role: self.picked_body(r))
             self.body_boxes.append(cb)
             self.button(f, "Body file...", lambda r=role: self.pick_body(r)).grid(
                 row=row, column=2, pady=(6, 0)
@@ -373,14 +388,34 @@ class App:
         )
         self.button(f, "Change...", self.pick_out).grid(row=6, column=2, pady=(6, 0))
         f.columnconfigure(1, weight=1)
-        self.guesses = {}  # outfit in the list -> body tag its name says it is made for
+        self.made = {}  # outfit in the list -> body tag it is made for
+        self.src_new = self.src_tag()  # the same for outfits added next whose name says nothing
 
         box = ttk.LabelFrame(
             root, text=T("Outfits to refit: drop zip / 7z / rar / folder / .archive here")
         )
         box.pack(fill="both", expand=True, **pad)
-        self.lst = tk.Listbox(box, height=6, selectmode="extended", activestyle="none")
-        self.lst.pack(fill="both", expand=True, padx=6, pady=4)
+        ttk.Style().configure("Outfits.Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + 5)
+        lb = ttk.Frame(box)
+        lb.pack(fill="both", expand=True, padx=6, pady=(4, 0))
+        # one row per outfit (its id is the path): the name, and the body it is made for
+        self.lst = ttk.Treeview(lb, height=6, columns=("made",), style="Outfits.Treeview")
+        self.lst.column("#0", width=330, stretch=True)
+        self.lst.column("made", width=170, stretch=False)
+        self.lst.heading("made", text=T("Outfit made for:").rstrip(" :\u00a0\uff1a"), anchor="w")
+        lsb = ttk.Scrollbar(lb, command=self.lst.yview)
+        self.lst["yscrollcommand"] = lsb.set
+        lsb.pack(side="right", fill="y")
+        self.lst.pack(side="left", fill="both", expand=True)
+        self.lst.bind("<<TreeviewSelect>>", lambda e: self.show_made())
+        self.lst.bind(  # a click below the last row: nothing selected
+            "<Button-1>", lambda e: self.lst.identify_row(e.y) or self.lst.selection_set([])
+        )
+        ttk.Label(
+            box,
+            text=T("'Outfit made for' above changes the outfits selected here; with none selected, all of them."),
+            foreground="#555",
+        ).pack(anchor="w", padx=6)
         b = ttk.Frame(box)
         b.pack(fill="x", padx=6, pady=(0, 6))
         self.button(b, "Add outfit...", self.add_files).pack(side="left")
@@ -540,6 +575,13 @@ class App:
                 "up inside the skin of the standing body. Unticked or 0.0 = the normal fit.",
             ),
             (
+                o5b,
+                "Only if the butt still pokes through (or the clothing sits too loose there) after a refit: tick"
+                " it, pick a value and refit again. Plus = looser, minus = tighter than the tool's normal fit. "
+                "Only the clothing over the butt changes. Tighter can clip when V moves. Unticked or 0.0 = the "
+                "normal fit.",
+            ),
+            (
                 o6,
                 "Only for pasties and other small pieces that sit on the breast: if they sit too high or too low "
                 "after a refit, tick it, pick how far to move them (plus = up, minus = down) and refit again. "
@@ -588,7 +630,6 @@ class App:
             for name, var in (
                 ("game folder", self.game),
                 ("V", self.sex),
-                ("outfit made for", self.src),
                 ("body", self.body),
                 ("output folder", self.out),
             )
@@ -626,6 +667,10 @@ class App:
             box["text"] = T("Outfits to refit (zip / 7z / rar / folder / .archive)")
         self.add(files, "added from the command line")
         self.show_body()
+        try:
+            core.installed(self.log)  # a damaged list is named right away
+        except OSError as e:
+            self.log(core.explain(e) or str(e))
         if not core.is_game_dir(self.game.get()):
             self.log(
                 T(
@@ -640,6 +685,13 @@ class App:
             )
         root.update_idletasks()  # never shrink the window so far that buttons get cut off
         root.minsize(max(560, a.winfo_reqwidth() + 16), 600)
+        x, y, w, h = work_area(root)
+        h -= 40 * root.winfo_fpixels("1i") // 96  # the title bar
+        if root.winfo_reqheight() > h:  # a laptop with big text (150 %): the log and the list take less room
+            self.lst["height"] = 3
+            root.minsize(root.minsize()[0], int(min(600, h)))
+            root.update_idletasks()
+            root.geometry("%dx%d+%d+%d" % (max(root.winfo_reqwidth(), root.minsize()[0]), h, x + 20, y))
         root.after(100, self.poll)
 
     # ---- helpers ----
@@ -678,7 +730,8 @@ class App:
         )
 
     def log(self, msg):
-        err = msg.startswith(ERROR_LINES + tuple(T(x) for x in ERROR_LINES))
+        ends = ("Partly done: %s. Not everything worked: %s", "Failed: %s: %s")  # of the result per outfit
+        err = msg.startswith(ERROR_LINES + tuple(T(x).split("%s")[0] for x in ERROR_LINES + ends))
         self.rec("error" if err else "log", msg)
         self.log_box["state"] = "normal"
         self.log_box.insert("end", msg + "\n")
@@ -727,9 +780,13 @@ class App:
         ts = self.sex_tags()
         for cb in self.body_boxes:
             cb["values"] = [self.bname(t) for t in ts]
-        self.src.set(self.bname(ts[0]))
+        self.src_new = ts[0]
         self.body.set(self.bname(ts[1]))
-        self.show_body()
+        for f in self.made:
+            t = (core.guess_body([core.shown_name(f)]) or (None, None))[1]
+            self.set_made(f, t if t in ts else ts[0])
+        self.src.set(self.bname(ts[0]))
+        self.show_made()
 
     def show_body(self):
         g = self.game.get()
@@ -755,17 +812,35 @@ class App:
             )
 
     def add(self, files, how="added"):
-        have = set(self.lst.get(0, "end"))
-        for f in files:
-            if f not in have:
-                self.lst.insert("end", f)
-                have.add(f)
-                self.rec("action", "%s outfit: %s" % (how, f))
-                self.guess_source(f)
+        new = [f for f in dict.fromkeys(files) if f not in self.made]
+        for f in new:
+            self.lst.insert("", "end", iid=f, text=os.path.basename(f))
+            self.set_made(f, self.src_new)
+            self.rec("action", "%s outfit: %s" % (how, f))
+            self.guess_source(f)
+        if new:  # selected, so 'Outfit made for' is about them
+            self.lst.selection_set(new)
+            self.lst.see(new[-1])
+            self.show_made()
+
+    def files(self):
+        """The outfits in the list, top to bottom."""
+        return list(self.lst.get_children())
+
+    def set_made(self, f, t):
+        self.made[f] = t
+        self.lst.set(f, "made", self.bname(t))
+
+    def show_made(self):
+        """'Outfit made for' shows the body of the selected outfits (of the first when they differ)."""
+        sel = [f for f in self.files() if f in self.lst.selection()]
+        t = self.made[sel[0]] if sel else self.src_new
+        if t != self.src_tag():
+            self.src.set(self.bname(t))
+        self.show_body()
 
     def guess_source(self, f):
-        """Pre-fill 'Outfit made for' from an added outfit's name (the user can change it). Names that say nothing
-        leave it as it is."""
+        """Set 'made for' of an added outfit from its name (the user can change it). Names that say nothing leave it."""
         g = core.guess_body([core.shown_name(f)])
         if not g:
             return
@@ -785,10 +860,8 @@ class App:
                 % (core.shown_name(f), self.bname(t))
             )
             return
-        self.guesses[f] = t
-        if t != self.src_tag():
-            self.src.set(self.bname(t))
-            self.show_body()
+        if t != self.made[f]:
+            self.set_made(f, t)
             self.log(
                 T(
                     "'Outfit made for' set to %s ('%s' in the name of %s). Change it if that's wrong."
@@ -803,15 +876,19 @@ class App:
                 )
                 % self.bname(t)
             )
-        kinds = {self.guesses[x] for x in self.lst.get(0, "end") if x in self.guesses}
-        if len(kinds) > 1:
-            self.log(
-                T(
-                    "Note: the outfits in the list look made for different bodies (%s). 'Outfit made for' counts for "
-                    "all of them, so refit them in groups."
-                )
-                % ", ".join(self.bname(k) for k in sorted(kinds))
-            )
+
+    def picked_body(self, role):
+        """A body picked in one of the two lists. 'Outfit made for' counts for the selected outfits; with none
+        selected for all of them and those added later."""
+        if role == "src":
+            t, sel = self.src_tag(), list(self.lst.selection())
+            if not sel:
+                self.src_new = t
+            for f in sel or self.files():
+                self.set_made(f, t)
+            self.rec("action", "outfit made for set to: %s (%s)" % (core.body_name(t), ", ".join(
+                core.shown_name(f) for f in sel) or "all"))
+        self.show_body()
 
     # ---- buttons ----
     def pick_lang(self, code):
@@ -825,7 +902,7 @@ class App:
         self.rec("action", "language picked: %s" % code)
         self.s["lang"] = code
         self.save()
-        files = list(self.lst.get(0, "end"))
+        files = self.files()
         self.close()
         if getattr(sys, "frozen", False):
             cmd = [sys.executable]
@@ -936,9 +1013,11 @@ class App:
             self.add([os.path.normpath(d)])
 
     def remove_sel(self):
-        for i in reversed(self.lst.curselection()):
-            self.rec("action", "removed outfit: %s" % self.lst.get(i))
-            self.lst.delete(i)
+        for f in self.lst.selection():
+            self.rec("action", "removed outfit: %s" % f)
+            self.lst.delete(f)
+            del self.made[f]
+        self.show_made()
 
     def out_dir(self):
         return self.out.get()
@@ -972,14 +1051,14 @@ class App:
                 chest_room=self.room_mm(),
                 butt_room=self.butt_mm(),
                 pasties_shift=self.pasties_mm(),
-                **{"from": self.src_tag()},
+                **{"from": self.src_new, "made": dict(self.made)},
             )
             text = support.build(
                 self.session,
                 settings,
                 self.game.get(),
                 self.out_dir(),
-                list(self.lst.get(0, "end")),
+                self.files(),
                 list(self.results),
             )
             p = support.write(self.out_dir(), text)
@@ -1007,9 +1086,19 @@ class App:
         os.startfile(self.out_dir())
 
     def uninstall(self):
-        items = core.installed()
+        items = core.installed(self.log)
         if not items:
-            self.msg("info", T("This tool has not put anything into your game."))
+            self.msg(
+                "info",
+                T(
+                    "The list of what this tool put into your game was damaged, so there is nothing to show here. It is "
+                    "kept as %s. Remove the refits by hand from <game>\\archive\\pc\\mod: they are named like "
+                    "AngelRefit_... or !!!AngelRefit_..."
+                )
+                % core.bad_list()
+                if core.bad_list()
+                else T("This tool has not put anything into your game."),
+            )
             return None
         w = tk.Toplevel(self.root)
         w.title(T("Installed by Outfit Refitter"))
@@ -1104,11 +1193,11 @@ class App:
             core.stop_tools()
             self.go["state"] = "disabled"
             return
-        files = list(self.lst.get(0, "end"))
+        files = self.files()
         if not files:
             self.msg("info", T("Add at least one outfit first."))
             return
-        if self.src_tag() == self.tag():
+        if all(self.made[f] == self.tag() for f in files):
             self.msg(
                 "info",
                 T(
@@ -1126,7 +1215,7 @@ class App:
             "output %s"
             % (
                 len(files),
-                self.src.get(),
+                ", ".join(sorted({core.body_name(self.made[f]) for f in files})),
                 self.body.get(),
                 "ticked" if self.inst.get() else "unticked",
                 "ticked" if self.own.get() else "unticked",
@@ -1139,6 +1228,15 @@ class App:
                 self.out_dir(),
             ),
         )
+        if self.inst.get() and core.mo2_instance():
+            self.log(
+                T(
+                    "You seem to use Mod Organizer 2, and 'Install into the game' is ticked: the refit goes into the"
+                    " real game folder, where Mod Organizer 2 doesn't see it, and the original outfit may be copied "
+                    "there too. Better: untick 'Install', tick 'Also pack each refit into its own zip' and add that "
+                    "zip to Mod Organizer 2."
+                )
+            )
         self.busy = True
         self.go.config(text=T("Stop"))
         self.prog["value"] = 0
@@ -1152,7 +1250,7 @@ class App:
             self.body_files(),
             self.s.get("wk_existing"),  # forgotten only once a refit worked with it
             self.cancel,
-            self.src_tag(),
+            dict(self.made),
             self.own.get(),
             self.moves.get(),
             self.zip.get(),
@@ -1219,12 +1317,22 @@ class App:
                         "<game>\\archive\\pc\\mod (or tick 'Install'). Without its .xl a refit crashes the game."
                     )
                 )
+            put(T("Result for each outfit:"))
             for r in res:
-                if r[2].startswith(("incomplete: ", "nothing could be refit: ")):
-                    put(
-                        T("%s is not complete: %s")
-                        % (core.shown_name(r[0]), r[2].split(": ", 1)[1])
-                    )
+                kind, why = core.outcome(r)
+                name = core.shown_name(r[0])
+                if kind == "done":
+                    put(T("Done: %s") % name)
+                elif kind == "partly":
+                    put(T("Partly done: %s. Not everything worked: %s") % (name, why))
+                elif kind == "nothing":
+                    put(T("Nothing to refit: %s") % name)
+                elif kind == "left out":
+                    put(T("Left out: %s (%s)") % (name, why))
+                elif kind == "stopped":
+                    put(T("Stopped: %s") % name)
+                else:
+                    put(T("Failed: %s: %s") % (name, why))
                 if r[2].startswith("warning: "):
                     put(
                         T("Warning, %s: %s")
@@ -1425,10 +1533,11 @@ def drive(
             post_drop(root, [outfit])
             state["step"] = "wait_list"
         elif state["step"] == "wait_list":
-            if app.lst.size():
-                log("  drop arrived in the list: %s" % app.lst.get(0))
+            if app.files():
+                log("  drop arrived in the list: %s" % app.files()[0])
                 if src:  # None: keep what the window pre-filled from the outfit's name
                     app.src.set(core.body_name(src))
+                    app.picked_body("src")
                 state["src"] = app.src_tag()
                 app.start()
                 state["worker"] = app.worker
