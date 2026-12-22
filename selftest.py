@@ -240,6 +240,42 @@ def check_hard_files(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_settings(core, gui):
+    """A settings.json somebody edited by hand (no object, null, wrong types) never stops the window: what is wrong starts
+    with its default, the rest is kept."""
+    import tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_set_")
+    data, core.DATA = core.DATA, t
+    keys = ("game", "body", "sex", "out", "lang", "wk_existing", "install", "replace_own", "move_with_body", "make_zip", "one_archive",
+            "chest_room_on", "butt_room_on", "pasties_on", "chest_room", "butt_room", "pasties_shift", "pasties_side", "body_archive", "chest_shape")
+    try:
+        for text in ["[]", "null", "5", '"x"', '{"install": tr', '{"body_archive": {"angel": null, "eve": 5}, "chest_shape": {"Dress": []}}'] + [
+            json.dumps(dict.fromkeys(keys, v)) for v in (None, [], {}, "abc", 7, [1], {"a": [1]})
+        ]:
+            with open(os.path.join(t, "settings.json"), "w") as f:
+                f.write(text)
+            root = tk.Tk()
+            root.withdraw()
+            try:
+                app = gui.App(root, [], lang=core.load_settings().get("lang") or "en")
+                app.body_files(), app.save()
+                app.add([os.path.join(t, "Dress.archive")])
+            except Exception as e:
+                assert False, "%s: %r" % (text, e)
+            finally:
+                for i in root.tk.call("after", "info"):
+                    root.after_cancel(i)
+                root.destroy()
+        with open(os.path.join(t, "settings.json"), "w") as f:
+            f.write('{"body": "eve", "install": null, "zz": [1], "chest_room": "+2.0"}')
+        assert core.load_settings() == {"body": "eve", "zz": [1], "chest_room": "+2.0"}, core.load_settings()
+    finally:
+        gui.use_lang("en")
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_exe(core, gui):
     """What only shows in the .exe: a name with letters the codepage of a redirected output lacks doesn't stop the command
     line, and the language check needs no source files."""
@@ -1627,14 +1663,23 @@ def check_outfit_names(core, refit):
         # one list with an old and a new version (either order), and the same download twice: the newest, once
         msgs = []
         twice = [
-            outfit(v2, "newest"),
-            outfit(v1, "older"),
-            outfit(v2.replace(".zip", " (1).zip"), "newest"),
+            outfit(v2, "dress newest"),
+            outfit(v1, "dress older"),
+            outfit(v2.replace(".zip", " (1).zip"), "dress newest"),
         ]
         res = run(twice, True, msgs.append)
         assert [bool(r[1]) for r in res] == [True, False, False], (res, msgs)
         with open(os.path.join(md, "!!!AngelRefit_Dress_35404.archive")) as f:
-            assert f.read() == "newest", msgs
+            assert f.read() == "dress newest", msgs
+        # two different files of one Nexus page with one name (Freyja, 10783): two outfits, in one list or one after the
+        # other, and an update of one takes the place of that one only
+        held = lambda d: sorted(open(os.path.join(d, f)).read() for f in refits(d) if "Pack" in f)
+        one, two, three = ("Pack-4321-1-%d-1%d00000000.zip" % (i, i) for i in (7, 8, 9))
+        res = run([outfit(one, "shoes"), outfit(two, "gloves")], True, msgs.append)
+        assert [bool(r[1]) for r in res] == [True, True] and held(md) == held(out) == ["gloves", "shoes"], (res, held(md))
+        for name, words in (one, "shoes s2"), (two, "gloves g2"), (three, "gloves g3"):
+            run([outfit(name, words)], True, msgs.append)
+        assert held(md) == held(out) == ["gloves g3", "shoes s2"], (held(md), held(out), refits(out))
         with open(os.path.join(out, "!!!AngelRefit_Coat_v1_1.archive"), "w") as f:  # 2.1 kept a version in the file's own name
             f.write("coat")
         with open(os.path.join(out, "!!!AngelRefit_Coat_777.archive"), "w") as f:  # another mod's
@@ -1888,6 +1933,11 @@ def check_again(core, refit, gui):
         # made for the body picked now: nothing to do, and it says what to do with the old refit
         res = run(None, True, log, again=[e for e in core.installed_refits(game) if e["outfit"] == "Dress"], tag="siren")
         assert core.outcome(res[0])[0] == "done", res
+        # Siren has one chest shape: the 'natural' picked for the dress has no effect there, but is not forgotten
+        dress_now = lambda: [e for e in core.installed_refits(game) if e["outfit"] == "Dress"]
+        assert run.made[-1][3][-1] == "" and dress_now()[0]["again"]["chest"] == "natural", (run.made[-1], dress_now())
+        run(None, True, log, again=dress_now(), tag="ebb")
+        assert run.made[-1][3][-1] == "natural", run.made[-1]
         plain = outfit("Eve.archive", "eve")
         run([plain], True, log, "eve")
         res = run(None, True, log, again=core.installed_refits(game)[-1:], tag="eve")
@@ -5852,6 +5902,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError, RuntimeError) as e:
         log("FAIL an .xl that repeats itself endlessly / a tattoo layer that failed once: %s" % (e,))
         fails.append("hard files")
+    try:
+        check_settings(core, __import__("gui"))
+        log("a broken settings.json never stops the window OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL a broken settings.json: %s" % (e,))
+        fails.append("settings")
     try:
         check_variants(core)
         log("download-variant selection OK")

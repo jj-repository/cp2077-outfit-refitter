@@ -185,11 +185,25 @@ def _settings_path():
     return os.path.join(DATA, "settings.json")
 
 
+_SETTINGS = {  # what each one must be; anything else in the file is ignored, the window then starts with its default
+    **dict.fromkeys(("game", "body", "sex", "out", "lang", "wk_existing"), str),
+    **dict.fromkeys(("install", "replace_own", "move_with_body", "make_zip", "one_archive", "chest_room_on", "butt_room_on", "pasties_on"), int),
+    **dict.fromkeys(("chest_room", "butt_room", "pasties_shift", "pasties_side"), (int, float, str)),
+    **dict.fromkeys(("body_archive", "chest_shape"), dict),
+}
+
+
 def load_settings():
     try:
-        return json.load(open(_settings_path(), encoding="utf-8"))
+        with open(_settings_path(), encoding="utf-8") as f:
+            s = json.load(f)
     except (OSError, ValueError):
         return {}
+    s = {k: v for k, v in s.items() if isinstance(v, _SETTINGS.get(k, object))} if isinstance(s, dict) else {}
+    for k in ("body_archive", "chest_shape"):
+        if k in s:
+            s[k] = {a: b for a, b in s[k].items() if isinstance(b, str)}
+    return s
 
 
 def save_settings(s):
@@ -1318,7 +1332,7 @@ def _same_files(a, b):
 
 def free_name(arch, name, other, prefix, out, game):
     """The name for the finished refit arch: name, or other when a refit called name (in the output folder, or put into
-    the game by this tool) holds other clothes: two outfits from outside Nexus can have the same file name, and their
+    the game by this tool) holds other clothes: two outfits can have the same file name, and their
     refits must not overwrite each other. An update of the same outfit shares files with its old refit and keeps the
     name."""
     if not other:
@@ -1329,16 +1343,41 @@ def free_name(arch, name, other, prefix, out, game):
     return name if all(_same_files(arch, p) for p in there) else other
 
 
+def _download_files(path):
+    """The game files (hashes) the .archive files of a download hold; empty when it can't be read."""
+    work, out = _work_dir("same"), set()
+    try:
+        lone = os.path.isfile(path) and path.lower().endswith(".archive")
+        root = None if lone else unpack(path, os.path.join(work, "in"), "*.archive")
+        for a in [path] if lone else glob.glob(os.path.join(root, "**", "*.archive"), recursive=True):
+            out |= rdar.Rdar(a).hashes()
+    except Exception:  # its refit says what is wrong with it
+        return set()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return out
+
+
 def older_downloads(inputs):
     """{input: the newer one} for downloads of one and the same file in the list (an older version, or the same one
-    downloaded twice): they would only overwrite each other's refit."""
-    best = {}
-    for a in inputs:
+    downloaded twice): they would only overwrite each other's refit. Two files of one Nexus page can have the same name
+    and mod id and still be two outfits: those hold different game files (looked at only when the names are the same)."""
+    groups, out = {}, {}
+    for a in dict.fromkeys(inputs):
         k = outfit_id(shown_name(a))
-        when = lambda x: nexus_parts(shown_name(x))[2]
-        if k[1] and (k not in best or when(a) > when(best[k])):
-            best[k] = a
-    return {a: best[k] for a in inputs for k in [outfit_id(shown_name(a))] if k[1] and best[k] != a}
+        if k[1]:
+            groups.setdefault(k, []).append(a)
+    for g in groups.values():
+        if len(g) == 1:
+            continue
+        has, stay = {a: _download_files(a) for a in g}, []
+        for a in sorted(g, key=lambda a: -nexus_parts(shown_name(a))[2]):
+            newer = next((b for b in stay if has[a] & has[b] or not has[a] or not has[b]), None)
+            if newer:
+                out[a] = newer
+            else:
+                stay.append(a)
+    return out
 
 
 def _output_beside(game, out_dir):
@@ -1370,7 +1409,7 @@ def drop_old_output(res, shown, log):
         return
     n = re.sub(r"\W+", "_", nexus_parts(shown)[0]).strip("_") or "outfit"  # the name 2.1 gave it
     n = n if len(n) <= 60 else n[:52] + "_" + hashlib.sha1(n.encode()).hexdigest()[:7]
-    old = re.compile(r"!*%s(%s(_v?\d\w*)?|%s(_v?\d{1,2}(_\d{1,2}[a-z]?)+)?)\.(archive|xl|zip)" % (m[1], re.escape(m[2]), re.escape(n)), re.I)
+    old = re.compile(r"!*%s(%s(_\w+)?|%s(_v?\d{1,2}(_\d{1,2}[a-z]?)+)?)\.(archive|xl|zip)" % (m[1], re.escape(outfit_name(shown)), re.escape(n)), re.I)
 
     def same_clothes(p):
         """Is at least half of what p replaces in the new refit too?"""
@@ -2224,14 +2263,14 @@ def install(files, game, log, outfit="", again=None, over=False):
     arch = next((f for f in files if f.lower().endswith(".archive")), files[-1])
 
     def same_outfit(e):
-        """Is list entry e a refit of this outfit (one .archive of several: are they all in the new one)? Without both
-        mod ids the name alone can lie ('Main File'): then the refits must also replace the same files."""
+        """Is list entry e a refit of this outfit (one .archive of several: are they all in the new one)? The name alone
+        can lie ('Main File'), the mod id too (two files of one page): the refits must also replace the same files."""
         p = os.path.join(e["folder"], e["file"])
         p = p[:-3] + ".archive" if p.lower().endswith(".xl") else p
         return all(
-            any(n == name and (m == mod if m and mod else _same_files(arch, p)) for name, mod in new)
+            any(n == name and (m == mod or not (m and mod)) for name, mod in new)
             for n, m in map(outfit_id, held(e.get("again"), e.get("outfit")))
-        )
+        ) and _same_files(arch, p)
 
     # an older refit of this outfit that replaces the game's files ('!!!', e.g. made for the other body or with
     # 'Replace the outfit's own version') would win over this one, and one for the same body (1.7 named long
@@ -2589,7 +2628,7 @@ def run_batch(
     made = src if isinstance(src, dict) else dict.fromkeys(inputs, src)
     if male_body(tag):  # as in the window: these three are for female V
         chest_room = pasties_shift = pasties_side = 0
-    chests = chest if isinstance(chest, dict) else dict.fromkeys(inputs, chest)
+    asked = chests = chest if isinstance(chest, dict) else dict.fromkeys(inputs, chest)
     if any(chests.values()) and not bodies()["bodies"][tag].get("uncovered"):
         log("'Chest shape' has no effect: %s has only one chest shape this tool knows." % body_name(tag))
         chests = {}
@@ -2666,12 +2705,10 @@ def run_batch(
         wk, cages = ready[src]
         name = outfit_name(inp)
         shown = shown_name(inp)
-        # two downloads of the same name from other places than Nexus, in different folders
+        # two downloads of the same name: from other places than Nexus, or two different files of one Nexus page
         other = name + "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
         if name.lower() in used:
             name = other
-        if outfit_id(shown)[1]:
-            other = ""  # the mod id in the name keeps it apart from every other outfit
         used.add(name.lower())
         log("")
         log("=== %s ===" % os.path.basename(inp))
@@ -2744,7 +2781,7 @@ def run_batch(
                 pick=[used_one for _, used_one in seen],
                 made=src,
                 body=tag,
-                chest=chests.get(inp) or "",
+                chest=asked.get(inp) or "",  # kept also while this body has one chest shape, for a later body
                 replace_own=replace_own,
                 copy_moves=copy_moves,
                 chest_room=chest_room,

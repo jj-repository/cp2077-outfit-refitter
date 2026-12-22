@@ -160,7 +160,8 @@ that outfit in the game, so the old one can't win over it. (Only **Refit again..
 one could not be made completely; the log says so.) That works for a new version of the outfit too, and for
 refits made with an older version of this tool. Outfits downloaded from Nexus have their mod's number in the refit's
 name (`AngelRefit_Main_File_1234.archive`), so two mods that both call their file "Main File" don't replace each other.
-Two versions of one outfit in the same list: only the newest is refit.
+Two versions of one outfit in the same list: only the newest is refit. Two different files of one mod page that have the
+same name are two outfits.
 
 Should the list of installed files ever get damaged, the tool keeps it as `installed_<date>.bad` in its data folder and
 tells you. The files it named stay in your game; remove them by hand from `archive\pc\mod`.
