@@ -182,7 +182,8 @@ def check_variants(core):
             msgs
         )  # had a vanilla version: no warning
         for name, warn in (
-            ("Quiet Outfit_Hyst EBRB Refit-5194.zip", "(EBRB)"),
+            ("Quiet Outfit_Hyst EBRB Refit-5194.zip", "looks made for Hyst EBB + RB"),
+            ("Dress EBBN.zip", "(EBBN)"),
             ("Dress VTK Small.archive", "(VTK)"),
             ("Quiet Outfit and Hair-5194-1-0.zip", None),
         ):
@@ -208,7 +209,23 @@ def check_source(core):
     ):
         g = core.guess_body([name])
         assert (g[1] if g else None) == want, (name, g)
-    assert core.guess_body(["Quiet Outfit_Hyst EBRB Refit-5194"]) == ("EBRB", None)
+    # other spellings of a body, and body names that are only ordinary words in the outfit's name
+    for word, tag, names in (
+        (True, "ebbrb", ["Quiet Outfit_Hyst EBRB Refit-5194", "Dress EBB-RB", "Dress_ebb_rb", "EBB+RB Dress"]),
+        (True, "ebbprb", ["Dress EBPRB", "EBBP-RB Dress", "Dress EBBP RB"]),
+        (True, "slimthin", ["Dress SLIM-THIN", "SLIM THIN dress", "Dress_slimthin"]),
+        (True, "flat", ["Flat-Chest top", "Na_FemV FlatChest"]),
+        (True, "rb", ["Dress - RB", "Dress (RB) blue", "Dress RB blue", "RB Refit - Dress", "Hyst RB Dress", "d\\RB\\archive\\pc\\mod\\x.archive", "Peachu_CasualDress-RB"]),
+        (True, "lush", ["Dress Lush", "Lush Body Dress", "002_Lion's LUSH Body Refits_", "Kwek_female_lush_01", "Lush Dress - LUSH", "LUSH top"]),
+        (True, "freyja", ["Dress for Freyja", "006_UV Freyja", "d\\006_UV Freyja.archive", "Freyja 1.2 Basic"]),
+        (True, None, ["Dress EBBN", "Dress Solo", "Tank_Flat_White"]),
+        (False, None, ["Flat Boots", "Lush Dress", "Songbird Inspired", "Freyja's Necklace", "RB Jacket", "Rb trousers", "Elegy for Night City", "01 Lush Dress", "LUSH DRESS"]),
+        (True, "eve", ["Songbird Dress EVE"]),
+        (True, "angel", ["Lush Dress for Angel"]),
+    ):
+        for n in names:
+            g = core.guess_body([n])
+            assert bool(g) == word and (g or (0, None))[1] == tag, (n, g)
     assert core.xl_name("vanilla") == "base_body" and core.xl_name("angel") == "angel"
     for src, texts, warn in (
         ("vanilla", ["Peachu_CasualDress-ANGEL"], "looks made for Hyst Angel"),

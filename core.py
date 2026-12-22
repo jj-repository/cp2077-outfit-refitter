@@ -160,7 +160,7 @@ def hint_rx(tag):
     only exactly ('EVE' = the body, 'Eve' = often just a character's name). ponytail: 'vanilla' matches anywhere
     (as in 1.0-1.4, e.g. 'VanillaButt'); other hints only as a whole word, so 'eve' never matches 'Evelyn'."""
     words = "|".join(
-        "(?i:%s)" % re.escape(w) if w.islower() else re.escape(w)
+        ("(?i:%s)" if w.islower() else "%s") % "[ _+-]?".join(map(re.escape, w.split(" ")))
         for w in bodies()["bodies"][tag].get("hints", [tag])
     )
     if tag == "vanilla":  # but not in another body's name: 'Vanilla Small', 'Big Vanilla'
@@ -1189,7 +1189,7 @@ NO_7Z = (
 
 
 VARIANT_BODY = re.compile(
-    r"(^|[^a-z])(ebb|ebbp|ebbrb|ebbprb|ebrb|rb|evb|angel|eve|lush|solo|spawn0|songbird|gymfiend|siren|slim[ _]?thin|"
+    r"(^|[^a-z])(ebb|ebbp|ebbn|ebbrb|ebbprb|ebrb|rb|evb|angel|eve|lush|solo|spawn0|songbird|gymfiend|siren|slim[ _-]?thin|"
     r"vtk|flat|big ?boobs|small ?boobs|freyja|elegy)([^a-z]|$)",
     re.I,
 )
@@ -1727,6 +1727,22 @@ REFIT_NAME = re.compile(
 )  # this tool's own output: AngelRefit_x, !!!EveRefit_x
 
 
+BODY_AFTER = re.compile(r"(?i)[^a-z']*($|[\\/]|(archive|zip|7z|rar)$|(?<=\d\.\d)|(refits?|body|base_?mod|versions?|ver|v|uvt?|vtk|ks|edit)(?![a-z]))")
+
+
+def says_body(t, m):
+    """Is the body word m found in t meant as a body? Most always are. One that is also an ordinary word (bodies.json:
+    ordinary_words) is not when it only describes the clothes: first in the name, a word like 'Dress' after it, and not
+    in capitals ('LUSH top')."""
+    n = 2 if m.re.groups else 0
+    word, rest = m.group(n), t[m.end(n) :]
+    if word.lower() not in bodies()["ordinary_words"] or BODY_AFTER.match(rest):
+        return True
+    if len(word) > 2 and word.isupper() and not re.match(r"[\W_]*[A-Z]{2}", rest):
+        return True
+    return bool(re.search(r"[A-Za-z][^\\/]*$", t[: m.start(n)]))
+
+
 def guess_body(texts):
     """The body an outfit looks made for, from file / folder names: -> (word, body tag) for a body this tool knows,
     (word, None) for another body (EBB, RB, ...), None when the names don't say. Earlier texts win."""
@@ -1739,7 +1755,7 @@ def guess_body(texts):
         hits = [
             (m.start(2 if m.re.groups else 0), m, tag)
             for tag in tags
-            for m in [hint_rx(tag).search(t)]
+            for m in [next((m for m in hint_rx(tag).finditer(t) if says_body(t, m)), None)]
             if m
         ]
         if hits:
@@ -1747,7 +1763,7 @@ def guess_body(texts):
             return m.group(2 if m.re.groups else 0), tag
     for t in texts:  # another body; 'Eve' / 'angel' that aren't hints above (e.g. a character's name) don't count
         for m in VARIANT_BODY.finditer(t):
-            if m.group(2).lower() not in tags or tags[m.group(2).lower()].get("held"):
+            if says_body(t, m) and (m.group(2).lower() not in tags or tags[m.group(2).lower()].get("held")):
                 return m.group(2), None
     return None
 
