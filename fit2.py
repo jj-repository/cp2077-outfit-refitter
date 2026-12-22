@@ -50,7 +50,7 @@ INK_MIN = 0.0006  # m: ... and at least this much (a garment the author had at o
 # wants more than 0.5 mm
 INK_SIDE = 0.003  # m: a vertex this close to the layer's rim (the layer's direction across the skin's) is measured by
 # heights over the skin instead (beside a patch edge it was left under the layer: fitcheck 2a on Angel)
-INK_FAR = 0.006  # m: decal layer parts further off the target skin are not cleared (Ishtar's back: up to 19 mm)
+INK_FAR = 0.006  # m: decal layer parts further off the target skin are not cleared (Ishtar's upper back: up to 56 mm)
 INK_FACING = 0.5  # the layer's and the skin's directions away from the body agree at least this much (cos), else
 # the nearest layer part is across a valley
 INK_STACK = 0.003  # m: garment vertices whose skin feet are this close rise together over the decal layer (ink_lift)
@@ -879,8 +879,11 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
     bodysuit crotch into turned triangles that the unfold then dragged 19 - 23 mm (stretch 3.5 -> 5.0x).
     Not followed (decided anew each pass, as the garment moves): the layer across a valley (crotch, butt cleft: its
     nearest part is on the other side); unless `whole` (the body's switch 'decals'), also layer parts far off the skin
-    (broken ones), the chest, where the layer follows the character creator's breast size (a morph), and lifts too big
-    to be this layer's. Fw (welded triangles): where a lift would turn a triangle over, it is damped there (no_turn):
+    (broken ones: Ishtar ships the vanilla body's layer shape, 20 - 56 mm out at its upper back) and lifts too big to be
+    this layer's. The chest is cleared like the rest: the character creator's default breast size shows the layer's
+    base shape, no morph (female_cco 'breast': defaultIndex 1 'Default', morph None), and that sits on the default
+    chest (vanilla 1 - 2 mm, Solo's own 0.5 - 3 mm: Solo's Pt5 top had 35 % of its surface left under it).
+    Fw (welded triangles): where a lift would turn a triangle over, it is damped there (no_turn):
     the crotch of a bodysuit hugging the skin (EBB, Angel) turned, and the unfold dragged it to 5.5x stretch.
     rise: how far earlier lifts of the same fit moved each vertex (updated): INK_MOVE caps the sum. Capped per call only, a
     vertex at a layer's rim rose 4 mm in each (Maniekk Pt5 top1 on EBB: 8 mm at the collar, stretch 3.5 -> 5.5x)."""
@@ -896,7 +899,7 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         hi = np.where(rim, hs - hq, hi)
         ok = free & (want > -0.5) & (dq < 0.06) & (~side | rim)
         if not whole:
-            ok &= (hq <= INK_FAR) & (chest_zone(qi, bt) == 0) & (hi >= want - INK_MOVE)
+            ok &= (hq <= INK_FAR) & (hi >= want - INK_MOVE)
         qi, ni = np.where(rim[:, None], Y - ns * hi[:, None], qi), np.where(rim[:, None], ns, ni)
         return np.where(ok, want - hi, 0.0).clip(0), qi, ni, fo, hs, ns
 
@@ -1271,6 +1274,9 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # (below INK_MIN a gentler slope, not one flat floor: a garment's own stacked parts keep their order)
     wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
     whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
+    # pasties stay where they are: their rim is sunk into the skin and doesn't rise with the rest (Kwek's on Solo 2.0: 7.5x
+    # stretch for 1.4 % of their surface under the layer)
+    lift = ink and (whole or not chest_pieces(Y, bt))
 
     rise = np.zeros_like(Y)  # the decal layer's lifts so far
     # face-level clearance (face_floors): candidate triangles = all corners visible and over the source skin, close
@@ -1292,7 +1298,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             if not np.any(up > want):
                 break
             h |= clear(Y, A, shown or [tgt], np.maximum(want, up), vis, lab, rig)
-        if ink:
+        if lift:
             ink_lift(Y, A, ink, bt, wi, vis, whole, lab, rig, inv[F] if len(E) else None, X, shown or [tgt], rise)
         return h
 

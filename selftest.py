@@ -777,6 +777,47 @@ def check_rigid_per_primitive(refit):
     assert refit.skin_rows([None, None], [2, 2]) == [None, None]
 
 
+def check_chest_ink(refit):
+    """The tattoo layer is cleared at the chest too (Solo 2.0's own sits on its chest: ink through the Pt28 top): flat
+    cloth 0.2 mm under a layer that lies 1 mm over a flat skin, right at a breast tip, is lifted off it."""
+    import numpy as np
+    import fit2
+
+    g = np.linspace(-0.02, 0.02, 9)
+    Y = np.array([(x, y, 0.0008) for x in g for y in g])
+    up = np.tile([0.0, 0.0, 1.0], (len(Y), 1))
+    z = {"skin": 0.0, "ink": 0.001}
+
+    def flat(X, spec):
+        q = X.copy()
+        q[:, 2] = z[spec]
+        return X[:, 2] - z[spec], q, up[: len(X)], np.zeros(len(X), bool)
+
+    was = fit2.height, refit.breast_tips
+    fit2.height, refit.breast_tips = flat, lambda tgt: np.zeros((1, 3))
+    try:
+        fit2.ink_lift(Y, None, "ink", "skin", np.full(len(Y), 0.001), np.ones(len(Y), bool))
+    finally:
+        fit2.height, refit.breast_tips = was
+    assert Y[:, 2].min() > 0.0019, "still %.1f mm over the skin, the layer is at 1.0" % (Y[:, 2].min() * 1000)
+
+
+def check_moves_forced(refit):
+    """A body that bends differently from the game's (bodies.json 'weights_differ', Ishtar) gets clothes that move with it
+    even with the option off, others do as the option says."""
+
+    def said(tag, on):
+        lines, work = [], tempfile.mkdtemp(prefix="moves_")
+        try:  # no archive: it ends at "No clothing meshes"
+            refit.refit_mod([], "x", work, os.path.join(work, "out"), "vanilla", tag, {}, "", "", lines.append, copy_moves=on)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        return any("used although it is off" in x for x in lines)
+
+    got = said("ishtar", False), said("ishtar", True), said("angel", False)
+    assert got == (True, False, False), got
+
+
 def check_recover_names(rdar, refit):
     """Archives without a name list: <hash>.bin files get their names back from paths mentioned in other files,
     and a name pointing outside the folder is never used."""
@@ -3397,6 +3438,16 @@ def main(a):
     except AssertionError as e:
         log("FAIL rigid parts per primitive: %s" % (e,))
         fails.append("rigid per primitive")
+    for name, check in (
+        ("tattoo layer cleared at the chest", check_chest_ink),
+        ("clothes move with a body that bends differently", check_moves_forced),
+    ):
+        try:
+            check(__import__("refit"))
+            log(name + " OK")
+        except AssertionError as e:
+            log("FAIL %s: %s" % (name, e))
+            fails.append(name)
     try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
         got = [
             core.chest_room_value(True, x)

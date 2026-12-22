@@ -2630,6 +2630,13 @@ def refit_mod(
     butt_tips).
     -> path of the written refit archive, or None if nothing needed a refit.
     Raises ToolError when nothing could be refit or the final safety check fails."""
+    # A body that bends elsewhere than the game's (bodies.json 'weights_differ') needs its own weights on the clothes
+    # whatever the option says: a suit 1 mm over Ishtar's butt went 1 - 3 mm under it per 10 degrees the spine turns, and
+    # with no GarmentSupport key that body doesn't shrink under clothes: skin showed. (Here, not in refit_glb: attach_soft
+    # leaves a strap its own weights on purpose.)
+    if not copy_moves and bodies()["bodies"][tgt].get("weights_differ"):
+        copy_moves = True
+        log("Clothes move with the body: used although it is off, %s bends differently from the game's body." % bodies()["bodies"][tgt]["name"])
     sx, tx = xl_name(src_body), xl_name(tgt)
     # fit2.fit's room: a plain number (the chest) as before, (chest, butt) only when the butt is adjusted
     room = (chest_room / 1000.0, butt_room / 1000.0) if butt_room else chest_room / 1000.0
