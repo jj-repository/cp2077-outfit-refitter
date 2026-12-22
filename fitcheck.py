@@ -87,6 +87,23 @@ def run(src, tgt, female=True):
         % (100 * c["ok"][hi].mean(), (gap > 2).sum(), len(gap), fl, len(F)),
     )
 
+    # 1b. a texture laid out lower all around the body (EVE: 9 - 20 mm from the waist to the thighs) is no reason to pull
+    #     clothes down; a piercing (a mesh of at most 4.5 cm) still goes to the body's own spot, the navel
+    if not near and not fill:
+        slid = np.where(c["ok"], (c["D"] - c["Dnn"])[:, 1], 0) * mm
+        body = c["ok"] & (np.abs(P[:, 0]) < 0.22)
+        low = [np.quantile(slid[k], 0.8) for y in np.arange(0.5, 1.25, 0.05) for k in [body & (np.abs(P[:, 1] - y) < 0.02)] if k.sum() >= 20]
+        add("clothes do not slide down with the texture", min(low) > -9, "the least any side of the body goes down along the skin: "
+            "%.1f mm at the worst height" % -min(low))
+        i = np.argmin(np.abs(P[:, 0]) + np.abs(P[:, 1] - 1.066) + (P[:, 2] > 0))
+        g = np.array([[x, y, z] for x in (0, 0.004) for y in (0, 0.004) for z in (0.001, 0.004)]) - [0.002, 0.002, 0]
+        Pg = P[i] + g * [1, 1, -1]
+        Fg = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])
+        q = fit2.fit([Pg], [Fg], src, tgt)[0][0].mean(0) - g.mean(0) * [1, 1, -1]
+        f, tb, _ = fit2.uv_locate(R.surface_uv(src)[0][[i]], R.surface_uv(src)[1][[i]], P[[i]], src, tgt)
+        spot = (tb[..., None] * R.surface(tgt)[0][f]).sum(1)[0]
+        add("a piercing goes with the navel", abs(q[1] - spot[1]) < 0.003, "%.1f mm above the body's own spot" % ((q[1] - spot[1]) * mm))
+
     # 2. height-preserving fit: two skins 3.0 and 3.7 mm over the chest keep their heights and their order
     Pc, Nc, Fc = _part(src, 0)
     A, B = Pc + Nc * 0.003, Pc + Nc * 0.0037

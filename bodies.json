@@ -205,7 +205,7 @@
       "decals": true,
       "weld_seams": true,
       "weights_differ": true,
-      "known_limits": ["height kept, stacked layers in order", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "fit report"]
+      "known_limits": ["clothes do not slide down with the texture", "height kept, stacked layers in order", "second skin clears the tattoos", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "a soft garment on one bone is not rigid", "fit report", "tattoo layer (decal) stays covered"]
     },
     "ult": {
       "held": "2.1 in-game test: belly through every top",

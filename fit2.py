@@ -23,6 +23,7 @@ from scipy.spatial import cKDTree
 
 import refit as R
 
+SLIDE_FREE = 0.003  # a way along the skin that a whole ring of the body shares counts from here on (shared_slide)
 UV_TOL = 0.003  # UV distance up to which two bodies' UVs count as the same spot
 NEAR, FAR = 0.005, 0.020  # m over the skin: full pointwise constraint up to NEAR, none from FAR
 MINVIS = 0.001  # m: the least clearance of a visible vertex of a garment that relied on the body being crushed
@@ -212,6 +213,38 @@ def skeleton_vote(src, tgt, f, bu, Ps):
     return np.clip((pref - 0.3) / 0.3, 0, 1)
 
 
+def shared_slide(Ps, S):
+    """How far each source vertex's UV spot went up / down for no reason of shape: S = its way along the skin (UV spot
+    minus nearest point). Where the whole ring of the body around it (front, sides, back) went the same way, the texture
+    is laid out lower on that body, the body itself has not moved: EVE's lies 9 - 20 mm lower from the waist to the
+    thighs, and clothes slid 16 mm down there (Hyst's own versions: 7). A breast or a buttock moves only its side of the
+    ring and keeps its way. -> what to take off again (n,), 0 for the first SLIDE_FREE."""
+    body = (np.abs(Ps[:, 0]) < 0.22) & (Ps[:, 1] > 0.45)  # without the arms, from the knees up
+    lv = np.arange(np.nanmin(Ps[:, 1]), np.nanmax(Ps[:, 1]) + 0.02, 0.02)
+    c = np.zeros(len(lv))
+    for i, y in enumerate(lv):
+        k = body & (np.abs(Ps[:, 1] - y) < 0.02)
+        if k.sum() >= 20:
+            lo, hi = np.quantile(S[k, 1], (0.2, 0.8))
+            c[i] = min(hi, 0) + max(lo, 0)  # what (nearly) all of the ring shares; 0 when it goes both ways
+    for _ in range(4):
+        c = np.convolve(np.pad(c, 1, "edge"), (0.25, 0.5, 0.25), "valid")
+    c = np.interp(Ps[:, 1], lv, c)
+    own = np.clip(3 - np.abs(S[:, 1]) / np.maximum(np.abs(c), 1e-4), 0, 1)  # far more than its ring: its shape moved
+    own *= np.clip((1.30 - Ps[:, 1]) / 0.15, 0, 1)  # the breast carries the skin under and beside it along
+    return np.sign(c) * np.maximum(np.abs(c) - SLIDE_FREE, 0) * own * body
+
+
+def slide_back(p, up, tgt):
+    """Skin points p of body tgt moved up by -up (n,) along the skin, in steps of at most 5 mm."""
+    k = np.nonzero(np.abs(up) > 1e-5)[0]
+    n = int(np.ceil(np.abs(up).max() / 0.005)) if len(k) else 0
+    p = p.copy()
+    for _ in range(n):
+        p[k] = R.skin_height(p[k] - np.outer(up[k] / n, [0, 1.0, 0]), tgt)[1]
+    return p
+
+
 def corr(src, tgt):
     """Correspondence src body -> tgt body per source vertex (cached): dict with
     T: target point (same UV in the same part; nearest target vertex, smoothed, where the UVs don't match),
@@ -287,6 +320,13 @@ def corr(src, tgt):
         w = skeleton_vote(src, tgt, f, bu, Ps)
         if not ok.all():
             w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))
+        down = np.where(ok, shared_slide(np.where(ok[:, None], Ps, np.nan), Tuv - Ps - Dnn), 0)
+        Dspot = np.where(ok[:, None], w[:, None] * (Tuv - Ps), 0) + (1 - w)[:, None] * Dnn
+        back = np.where((np.abs(down) > 1e-5)[:, None], slide_back(Tuv, down, tgt) - Tuv, 0)
+        nb = stree.query(Ps, k=24)[1]
+        for _ in range(3):  # one way for neighbours: in the cleft of the buttocks the nearest skin jumps from side to side
+            back = back[nb].mean(1)
+        Tuv = np.where((np.abs(back) > 1e-5).any(1)[:, None], R.skin_height(Tuv + back, tgt)[1], Tuv)
         D = np.where(ok[:, None], w[:, None] * (Tuv - Ps), 0) + (1 - w)[:, None] * Dnn
         if R.body_opt(tgt, "weld_seams") or R.body_opt(src, "weld_seams"):
             # bodies.json 'weld_seams' (Solo Ultimate): its UV seams are cut a little off the game's, so the two copies
@@ -297,7 +337,7 @@ def corr(src, tgt):
             np.add.at(Dw, wi, D)
             np.add.at(cnt, wi, 1)
             D = (Dw / cnt[:, None])[wi]
-        R._CORR[ck] = dict(T=Ps + D, ok=ok, w=w, D=D, Dnn=Dnn, tree=stree, miss=miss)
+        R._CORR[ck] = dict(T=Ps + D, ok=ok, w=w, D=D, Dnn=Dnn, Dspot=Dspot, back=back, tree=stree, miss=miss)
     return R._CORR[ck]
 
 
@@ -437,9 +477,10 @@ def rotate(v, a, b):
     return np.where(s > 1e-9, out, v)
 
 
-def carry(X, src, tgt, b=None):
+def carry(X, src, tgt, b=None, spot=False):
     """Garment points X bound to body src (b = bind(X, src)) -> (their place on body tgt: the same anatomical skin
-    point, the same offset from it turned with the skin's normal; target skin point; target normal)."""
+    point, the same offset from it turned with the skin's normal; target skin point; target normal).
+    spot: the texture's own place, also where a whole ring of the body slid (shared_slide): jewelry belongs to the navel."""
     b = b or bind(X, src)
     c = corr(src, tgt)
     Pt, Nt, _, _ = R.surface(tgt)
@@ -451,6 +492,11 @@ def carry(X, src, tgt, b=None):
     w[miss >= UV_TOL] = 0
     p = (tb[..., None] * Pt[f]).sum(1)
     n = (tb[..., None] * Nt[f]).sum(1)
+    back = (bu[..., None] * c["back"][fv]).sum(1)
+    k = np.nonzero((np.abs(back) > 1e-5).any(1))[0]
+    if len(k) and not spot:
+        g = bind(p[k] + back[k], tgt)
+        p[k], n[k] = g["q"], g["n"]
     fb = np.nonzero(w < 1)[0]
     if len(fb):  # no UV match here: the nearest-3D field, then onto the target's skin
         g = bind(b["q"][fb] + (bu[fb][..., None] * c["Dnn"][fv[fb]]).sum(1), tgt)
@@ -460,13 +506,13 @@ def carry(X, src, tgt, b=None):
     return p + rotate(X - b["q"], b["n"], n), p, n
 
 
-def field(X, src, tgt):
+def field(X, src, tgt, spot=False):
     """X moved by the body displacement field (inverse-distance weights of the 8 nearest source body vertices)."""
     c = corr(src, tgt)
     dist, nb = c["tree"].query(X, k=8)
     w = 1.0 / np.maximum(dist, 1e-4) ** 2
     w /= w.sum(1, keepdims=True)
-    return X + (c["D"][nb] * w[..., None]).sum(1)
+    return X + (c["Dspot" if spot else "D"][nb] * w[..., None]).sum(1)
 
 
 # ---------------- 3. the garment's own connectivity ----------------
@@ -1433,7 +1479,10 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     bc = next((s for s in shown or [] if s.endswith("|hull")), bt)
     b = bind(X, bs)
     h0 = b["h"]
-    target, pt, nt = carry(X, bs, bc, b)
+    # a mesh this small is a piercing: it goes where the body's own spot (the navel) went. ponytail: a navel piece in one
+    # mesh with others stays at the clothes' place, up to 7 mm above EVE's navel; per piece if somebody reports one
+    jewel = np.linalg.norm(np.ptp(X, axis=0)) <= GROUP_SIZE
+    target, pt, nt = carry(X, bs, bc, b, spot=jewel)
     hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
     # a garment with visible vertices inside the body as authored was made for a body that shrinks under it: on
     # a body that doesn't, everything below 1 mm is raised; any other garment keeps its author's heights
@@ -1458,7 +1507,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     target[up] = pt[up] + nt[up] * want[up, None]
     he = np.where(up, want, h0)  # the height the vertex is placed at
     weight = np.clip((FAR - np.abs(he)) / (FAR - NEAR), 0, 1) ** 2 * ~b["amb"]
-    prior = field(X, bs, bc)
+    prior = field(X, bs, bc, spot=jewel)
     # the carry is only a constraint where it really keeps the height (in a narrowing valley - cleavage, armpit,
     # crotch - a point carried along one slope's normal ends up near the other slope) ...
     tb = bind(target, bc)
