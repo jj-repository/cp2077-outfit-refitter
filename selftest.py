@@ -1300,6 +1300,14 @@ def check_hull(refit):
         glb(os.path.join(d, "van.glb"), [grid(-0.08, 0.08, -0.08, 0.08, 0.0, 33)])
         import fit2
 
+        # the slide's layer count: 5 stacked pairs turned round, 5 others put right: 5 on a body, 0 over cyber plates
+        up = np.repeat([[0.001, 0.002]], 10, 0)
+        st = lambda h: np.c_[np.repeat(np.arange(10) * 0.01, 2), np.zeros(20), h.ravel()]
+        half = np.arange(10)[:, None] < 5
+        a = (st(up), st(np.where(half, up[:, ::-1], up)), st(np.where(half, up, up[:, ::-1])), up.ravel(), os.path.join(d, "van.glb"))
+        got = fit2.order_flips(*a), fit2.order_flips(*a, net=True)
+        assert got == (5, 0), "layer flips of the slide %s, expected (5, 0)" % (got,)
+
         X = np.array([[0.0, 0.0, 0.002]])
         body = os.path.join(d, "base.glb")
         for name, shells, want in (("plain", {}, 0.0), ("ribs", {"base": [1]}, 0.03)):

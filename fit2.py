@@ -501,9 +501,9 @@ def unfold(X, Y, F, A, weight, rounds=12):
     return first
 
 
-def order_flips(X, Y0, Y1, h0, tgt):
+def order_flips(X, Y0, Y1, h0, tgt, net=False):
     """Stacked vertex pairs near the skin (as report's layer flips: within 2 mm, heights 0.3 mm apart at X) whose
-    height order over tgt is right in Y0 and turned round in Y1. Over cyber plates less the pairs that come right
+    height order over tgt is right in Y0 and turned round in Y1. net (over cyber plates): less the pairs that come right
     again: Songbird's slide puts 17 of 46 right while it turns 29 others, and was undone for those (not on ELEGY: there
     the slide of a fine band under the bust turns 114 triangles instead of 74)."""
     cl = np.nonzero(np.abs(h0) < 0.02)[0]
@@ -520,7 +520,7 @@ def order_flips(X, Y0, Y1, h0, tgt):
     big = np.abs(d0) > 0.0003
     s0, s1 = d0 * (hy0[a] - hy0[b]), d0 * (hy1[a] - hy1[b])
     n = int((big & (s0 > 0) & (s1 < 0)).sum())
-    return n - int((big & (s0 < 0) & (s1 > 0)).sum()) if R.body_opt(tgt, "shells") else n
+    return n - int((big & (s0 < 0) & (s1 > 0)).sum()) if net else n
 
 
 def ties(X, E):
@@ -1329,7 +1329,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                     int((turned(Y) & ~before).sum()) <= max(20, 3 * len(Fw) // 1000)
                     # ... nor the order of its stacked layers (ELEGY pt28 coat: 220 -> 562 layer flips at the bigger
                     # shoulders)
-                    and order_flips(X, Ypre, Y, h0, bc) <= max(20, 3 * len(X) // 1000)
+                    and order_flips(X, Ypre, Y, h0, bc, net=R.body_opt(bt, "shells")) <= max(20, 3 * len(X) // 1000)
                 )
             if slid is not True:
                 Y[:] = Ypre
