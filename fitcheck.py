@@ -749,6 +749,33 @@ def run(src, tgt, female=True):
             "suit 2.5 mm over the skin: %d of %d vertices over the target's tattoo layer closer than over the base "
             "game's (- 0.2 mm), lowest %.2f mm over it" % (low.sum(), on.sum(), hi[on].min() * mm if on.any() else 0.0),
         )
+        # ... and a small loose piece on the skin (a buckle, a heart: domes 3 cm wide, 1 - 7 mm over it) keeps its shape:
+        # lifted vertex by vertex, the hearts of Heavy Hearts' harness crumpled
+        front = np.nonzero((S[:, 1] > 0.7) & (S[:, 1] < 1.35) & (fit2.height(S, ink)[0] < 0.004))[0]
+        rad, ang = [g.ravel() for g in np.meshgrid(np.arange(0, 9) / 8.0, np.arange(24) * np.pi / 12, indexing="ij")]
+        g = np.arange(8 * 24).reshape(8, 24)
+        quad = np.stack([g, np.roll(g, -1, 1), np.roll(g, -1, 1) + 24, g + 24], -1).reshape(-1, 4)
+        half = np.vstack([quad[:, [0, 1, 2]], quad[:, [0, 2, 3]]])
+        Pp, Fp = [], []
+        for c in front[:: max(1, len(front) // 12)]:
+            up = Nb[ids][c]
+            t1 = np.cross(up, [0.0, 0.0, 1.0] if abs(up[2]) < 0.9 else [1.0, 0.0, 0.0])
+            t1 /= np.linalg.norm(t1)
+            flat = Pb[ids][c] + 0.015 * rad[:, None] * (np.cos(ang)[:, None] * t1 + np.sin(ang)[:, None] * np.cross(up, t1))
+            for h, f in ((np.full(len(rad), 0.001), half[:, ::-1]), (0.001 + 0.006 * np.sqrt(1 - rad**2), half)):
+                Fp.append(f + sum(map(len, Pp)))
+                Pp.append(flat + up * h[:, None])
+        Pp, Fp = np.vstack(Pp), np.vstack(Fp)
+        (Q0,), _ = fit2.fit([Pp], [Fp], src, tgt)
+        (Q1,), _ = fit2.fit([Pp], [Fp], src, tgt, ink=ink)
+        e = np.concatenate([Fp[:, [0, 1]], Fp[:, [1, 2]]])
+        l0, l1 = (np.linalg.norm(Q[e[:, 0]] - Q[e[:, 1]], axis=1) for Q in (Q0, Q1))
+        off = np.abs(l1 / np.maximum(l0, 1e-9) - 1)[l0 > 1e-3]
+        add(
+            "a small loose piece keeps its shape over the tattoo layer",
+            np.linalg.norm(Q1 - Q0, axis=1).max() > 0.0005 and off.max() < 0.1,
+            "%d vertices lifted up to %.1f mm, edge lengths off by up to %.0f %%" % (len(Pp), np.linalg.norm(Q1 - Q0, axis=1).max() * mm, 100 * off.max()),
+        )
         # ... and however often one fit lifts (clear, unfold, follow, attach), no vertex rises more than INK_MOVE in all
         Y, rise = Qi.copy(), np.zeros_like(Qi)
         for _ in range(2):

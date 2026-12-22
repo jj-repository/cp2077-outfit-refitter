@@ -57,7 +57,9 @@ INK_SIDE = 0.003  # m: a vertex this close to the layer's rim (the layer's direc
 INK_FAR = 0.006  # m: decal layer parts further off the target skin are not cleared (Ishtar's upper back: up to 56 mm)
 INK_FACING = 0.5  # the layer's and the skin's directions away from the body agree at least this much (cos), else
 # the nearest layer part is across a valley
-INK_STACK = 0.003  # m: garment vertices whose skin feet are this close rise together over the decal layer (ink_lift)
+INK_SLOPE = 0.2  # a lift over the decal layer fades by this much per m of skin around it (4 mm over 2 cm: ink_lift, hill)
+INK_BRAKE = 0.2  # ... and grows by this much per m around a spot it may not lift
+CELL = 0.0002  # m: how far hill may be off
 INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
 FACE_MIN = 0.0005  # m: the least height of a triangle's interior over a shown body shape (face_floors)
 
@@ -974,10 +976,30 @@ def no_turn(Y, O, Fw, A, Nx=None):
     return O
 
 
+def hill(v, foot, h, slope):
+    """v (a lift per vertex) as a hill over the skin: a vertex rises at least by what any other one gets, less `slope` x the
+    distance of their skin points (foot; h: height over the skin, up to 6 cm). Whatever lies over the same spot rises
+    alike, and no lift ends in a cliff. In each small cell of skin the highest vertex speaks for all."""
+    out = v.copy()
+    near = np.nonzero(np.abs(h) < 0.06)[0]
+    up = near[v[near] > 1e-6]
+    if not len(up):
+        return out
+    up = up[np.argsort(-v[up])]
+    top = up[np.unique(np.round(foot[up] / (CELL / slope)).astype(int), axis=0, return_index=True)[1]]
+    t = cKDTree(foot[top])
+    for c in range(0, len(near), 4000):  # (blocks: bounded memory)
+        m = near[c : c + 4000]
+        D = cKDTree(foot[m]).sparse_distance_matrix(t, v[up[0]] / slope, output_type="coo_matrix")
+        np.maximum.at(out, m[D.row], v[top][D.col] - slope * D.data)
+    return out
+
+
 def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None, X=None, shown=None, rise=None):
-    """Lift vertices of Y (in place) that are lower than `want` over the decal layer `ink`, along the skin normal; every
-    vertex of the garment over the same skin spot (feet within INK_STACK; `free` ones) rises as much, so the garment's
-    own stacked parts (lining, shell, seams) keep their order; spread over the mesh neighbours as in clear. Along the
+    """Lift vertices of Y (in place) that are lower than `want` over the decal layer `ink`, along the skin normal, as a
+    hill over the skin (`free` ones, INK_SLOPE), so the garment's own stacked parts (lining, shell, seams) keep their
+    order and a strap gets no steps: spread over 4 mesh neighbours and cut where a triangle would turn, the lift fell from
+    4 to 0 mm over one edge (Heavy Hearts' harness on EBB: 107 such edges, 368 -> 1166 layer flips, 1.9 -> 3.0x). Along the
     skin's normal, not the layer's: a lift along the layer's at a patch edge or in a valley drove EVE's Kriostech
     bodysuit crotch into turned triangles that the unfold then dragged 19 - 23 mm (stretch 3.5 -> 5.0x).
     Not followed (decided anew each pass, as the garment moves): the layer across a valley (crotch, butt cleft: its
@@ -986,13 +1008,12 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
     this layer's. The chest is cleared like the rest: the character creator's default breast size shows the layer's
     base shape, no morph (female_cco 'breast': defaultIndex 1 'Default', morph None), and that sits on the default
     chest (vanilla 1 - 2 mm, Solo's own 0.5 - 3 mm: Solo's Pt5 top had 35 % of its surface left under it).
-    Fw (welded triangles): where a lift would turn a triangle over, it is damped there (no_turn):
+    Fw (welded triangles): where a lift would turn a triangle over, it is damped there (no_turn, INK_BRAKE around it):
     the crotch of a bodysuit hugging the skin (EBB, Angel) turned, and the unfold dragged it to 5.5x stretch.
     rise: how far earlier lifts of the same fit moved each vertex (updated): INK_MOVE caps the sum. Capped per call only, a
     vertex at a layer's rim rose 4 mm in each (Maniekk Pt5 top1 on EBB: 8 mm at the collar, stretch 3.5 -> 5.5x)."""
 
-    def low():  # -> (how much each vertex is below its want, layer point, layer direction, skin foot, skin height,
-        # skin direction)
+    def low():  # -> (how much each vertex is below its want, skin foot, skin height, skin direction)
         hi, qi, ni = height(Y, ink)[:3]
         hs, fo, ns = height(Y, bt)[:3]
         hq = height(qi, bt)[0]
@@ -1003,10 +1024,9 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         ok = free & (want > -0.5) & (dq < 0.06) & (~side | rim)
         if not whole:
             ok &= (hq <= INK_FAR) & (hi >= want - INK_MOVE)
-        qi, ni = np.where(rim[:, None], Y - ns * hi[:, None], qi), np.where(rim[:, None], ns, ni)
-        return np.where(ok, want - hi, 0.0).clip(0), qi, ni, fo, hs, ns
+        return np.where(ok, want - hi, 0.0).clip(0), fo, hs, ns
 
-    def held(O, fo, hs):  # O damped where it would turn a triangle, by the same share for the whole stack
+    def held(O, fo, hs):  # O damped where it would turn a triangle, less and less around it
         # in all at most INK_MOVE per vertex: a stack lifted pass after pass by an inner part that stays under the
         # layer (Maniekk Pt5 pants' waistband on EBB: a seam stack 7 mm up, stretch 3.3x)
         D = Y + O - Y0 + rise
@@ -1018,50 +1038,35 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         # (its height over the nearest shape counts: rising off the thigh it comes closer to the lower legs' rim, a shape
         # of its own since with_legs, which took the lift away: Angel, 372 of 2826 vertices left in the tattoo layer)
         low_h = lambda Z: np.min([shown_height(Z, sh)[0] for sh in shown or [bt]], axis=0)
+        O0, mag = O.copy(), np.linalg.norm(O, axis=1)
         O[mv[low_h(Y[mv] + O[mv]) < low_h(Y[mv]) - 0.0001]] = 0
-        O0 = O.copy()
-        mag = np.linalg.norm(O0, axis=1)
-        d = np.where(mag > 1e-9, 1 - np.linalg.norm(no_turn(Y, O, Fw, A, Nx), axis=1) / np.maximum(mag, 1e-9), 0.0)
-        O = O0 * (1 - R.stack_lift(d.clip(0, 1), fo, hs, INK_STACK))[:, None]
-        for c in rigid:  # a hard part keeps its shape: it moves by the smallest move any of its vertices may make
-            k = np.nonzero(lab == c)[0]
-            if len(k):
-                O[k] = O[k[np.linalg.norm(O[k], axis=1).argmin()]]
+        cut = mag - np.linalg.norm(no_turn(Y, O, Fw, A, Nx), axis=1)
+        if (cut > 1e-6).any():
+            top = mag.max()
+            low_to = top - hill(np.where(cut > 1e-6, top - mag + cut, 0.0), fo, hs, INK_BRAKE)
+            O = O0 * (np.minimum(mag, low_to) / np.maximum(mag, 1e-9))[:, None]
+        else:
+            O = O0
+        return whole_pieces(O)
+
+    def whole_pieces(O):  # hard parts and small loose pieces (a buckle, a heart) keep their shape: moved as one, by the
+        # largest move among their vertices (what lies under them rises less, never more)
+        for k in pieces:
+            O[k] = O[k[(O[k] ** 2).sum(1).argmax()]]
         return O
 
+    pieces = [] if lab is None else np.split(np.argsort(lab, kind="stable"), np.cumsum(np.unique(lab, return_counts=True)[1])[:-1])
+    pieces = [k for k in pieces if lab[k[0]] in rigid or np.linalg.norm(np.ptp(Y[k], axis=0)) < RIGID_SIZE]
     Y0 = Y.copy()
     rise = np.zeros_like(Y) if rise is None else rise
     Nx = None if X is None or Fw is None else np.cross(X[Fw[:, 1]] - X[Fw[:, 0]], X[Fw[:, 2]] - X[Fw[:, 0]])
 
-    for _ in range(3):
-        need, _, _, fo, hs, ns = low()
+    for _ in range(6):  # (3 left the edge of EVE's chest layer 0.4 mm short)
+        need, fo, hs, ns = low()
         if not (need > 5e-5).any():
             break
-        need = np.where(free, R.stack_lift(need, fo, hs, INK_STACK), 0.0)
-        req = ns * need[:, None]
-        O = req.copy()
-        if A is not None:
-            deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
-            for _ in range(4):
-                S = 0.6 * (A @ O) / deg
-                keep = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
-                O = np.where(keep[:, None], req, S)
-            O[~free] = 0
-        for c in rigid:
-            k = lab == c
-            if (need[k] > 0).any():
-                O[k] = req[k][np.linalg.norm(req[k], axis=1).argmax()]
-        Y += held(O, fo, hs)
-    for _ in range(2):  # what the spread-out passes left too low (a curved layer): straight up, vertex by vertex
-        need, qi, ni, fo, hs = low()[:5]
-        m = need > 5e-5
-        for c in rigid:
-            m[lab == c] = False
-        if not m.any():
-            break
-        O = np.zeros_like(Y)
-        O[m] = qi[m] + ni[m] * want[m, None] - Y[m]
-        Y += held(O, fo, hs)
+        need = np.where(free, hill(need, fo, hs, INK_SLOPE), 0.0)
+        Y += held(whole_pieces(ns * need[:, None]), fo, hs)
     rise += Y - Y0
 
 
