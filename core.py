@@ -1345,18 +1345,33 @@ def _output_beside(game, out_dir):
 
 def drop_old_output(res, shown, log):
     """Take older refits of this outfit out of the output folder. The tool up to 2.1 kept the version of a new-style
-    Nexus name in the file name, so its refits would stay beside the new one, and the older one wins in the game."""
+    Nexus name in the file name and left out the mod id of an old-style one, so its refits would stay beside the new one,
+    and the older one wins in the game. Only a readable .archive that holds the same clothes goes (with its .xl and
+    .zip): two mods can both have a 'Main File'."""
     d, me = os.path.dirname(res), os.path.splitext(os.path.basename(res))[0]
     m = re.match(r"!*([A-Za-z]+Refit_)(.+)$", me)
     if not m or not outfit_id(shown)[1]:
         return
-    old = re.compile(r"!*%s(_v?\d\w*)?\.(archive|xl|zip)" % re.escape(m[1] + m[2]), re.I)
+    n = re.sub(r"\W+", "_", nexus_parts(shown)[0]).strip("_") or "outfit"  # the name 2.1 gave it
+    n = n if len(n) <= 60 else n[:52] + "_" + hashlib.sha1(n.encode()).hexdigest()[:7]
+    old = re.compile(r"!*%s(%s(_v?\d\w*)?|%s(_v?\d{1,2}(_\d{1,2}[a-z]?)+)?)\.(archive|xl|zip)" % (m[1], re.escape(m[2]), re.escape(n)), re.I)
+
+    def same_clothes(p):
+        """Is at least half of what p replaces in the new refit too?"""
+        try:
+            has = rdar.Rdar(p).hashes()
+            return bool(has) and 2 * len(has & rdar.Rdar(res).hashes()) >= len(has)
+        except Exception:
+            return False
+
     try:
         there = {}
         for f in sorted(os.listdir(d)):
             if old.fullmatch(f) and os.path.splitext(f)[0].lower() != me.lower():
                 there.setdefault(os.path.splitext(f)[0].lower(), []).append(f)
         for fs in there.values():  # an .archive and its .xl go together
+            if not any(f.lower().endswith(".archive") and same_clothes(os.path.join(d, f)) for f in fs):
+                continue
             change_files({}, [os.path.join(d, f) for f in fs])
             log("Took the older refit of this outfit out of the output folder: %s" % ", ".join(fs))
     except OSError as e:  # the new refit is fine all the same

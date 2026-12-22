@@ -1472,9 +1472,9 @@ def check_outfit_names(core, refit):
             ("!!!AngelRefit_Other.archive", "Other"),
         ]
         for d in (md, out):
-            for f, _ in old:
+            for (f, _), words in zip(old, ("dress", "one", "long", "other")):
                 with open(os.path.join(d, f), "w") as h:
-                    h.write("old_" + f)
+                    h.write(words)
         core._save_installed(
             [core._entry(os.path.join(md, f), game, "refit", o) for f, o in old]
         )
@@ -1493,9 +1493,13 @@ def check_outfit_names(core, refit):
         assert old[0][0] not in refits(out), (refits(out), msgs)
         assert old[1][0] in got and "!!!AngelRefit_Main_File_5678.archive" in got, (got, msgs)
         assert old[2][0] not in got and old[3][0] in got and len(got) == 5, (got, msgs)
+        # the output folder (Mod Organizer 2, Vortex): 2.1's name without the mod id goes when it holds the same clothes
+        got = refits(out)
+        assert old[2][0] not in got and old[1][0] in got and old[3][0] in got, (got, msgs)
         run([outfit("Main File-1234-1-1-1800000000.zip", "one")], True, msgs.append)
         got = refits(md)
         assert old[1][0] not in got and "!!!AngelRefit_Main_File_1234.archive" in got, (got, msgs)
+        assert old[1][0] not in refits(out) and old[3][0] in refits(out), (refits(out), msgs)
         assert "!!!AngelRefit_Main_File_5678.archive" in got, (got, msgs)
         # one list with an old and a new version (either order), and the same download twice: the newest, once
         msgs = []
@@ -1508,6 +1512,12 @@ def check_outfit_names(core, refit):
         assert [bool(r[1]) for r in res] == [True, False, False], (res, msgs)
         with open(os.path.join(md, "!!!AngelRefit_Dress_35404.archive")) as f:
             assert f.read() == "newest", msgs
+        with open(os.path.join(out, "!!!AngelRefit_Coat_v1_1.archive"), "w") as f:  # 2.1 kept a version in the file's own name
+            f.write("coat")
+        with open(os.path.join(out, "!!!AngelRefit_Coat_777.archive"), "w") as f:  # another mod's
+            f.write("coat")
+        run([outfit("Coat v1.2-1234-1-2-1800000000.zip", "coat")], False, msgs.append)
+        assert [f for f in refits(out) if "Coat" in f] == ["!!!AngelRefit_Coat_1234.archive", "!!!AngelRefit_Coat_777.archive"], (refits(out), msgs)
         # two outfits of the same name from elsewhere (no mod id): both stay; a new version of one replaces it
         run([outfit("Top.zip", "topA", "a"), outfit("Top.zip", "topB", "b")], True, msgs.append)
         got = [f for f in refits(md) if "Top" in f]
