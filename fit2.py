@@ -1166,10 +1166,13 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # (below INK_MIN a gentler slope, not one flat floor: a garment's own stacked parts keep their order)
     wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
     whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
+    # pasties stay where they are: their rim is sunk into the skin and doesn't rise with the rest (Kwek's on Solo 2.0: 7.5x
+    # stretch for 1.4 % of their surface under the layer)
+    lift = ink and (whole or not chest_pieces(Y, bt))
 
     def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
         h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
-        if ink:
+        if lift:
             ink_lift(Y, A, ink, bt, wi, vis, whole, lab, rig, inv[F] if len(E) else None, X, shown or [tgt])
         return h
 
