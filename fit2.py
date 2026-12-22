@@ -59,6 +59,8 @@ INK_FACING = 0.5  # the layer's and the skin's directions away from the body agr
 # the nearest layer part is across a valley
 INK_SLOPE = 0.2  # a lift over the decal layer fades by this much per m of skin around it (4 mm over 2 cm: ink_lift, hill)
 INK_BRAKE = 0.2  # ... and grows by this much per m around a spot it may not lift
+INK_STACK = 0.003  # m: the underside of a strap this close to its outside (skin points) may lie in the decal layer (ink_lift, under)
+INK_FOLD = 0.01  # m: a lift goes along the skin's direction averaged this far around the vertex (ink_lift, out)
 CELL = 0.0002  # m: how far hill may be off
 INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
 FACE_MIN = 0.0005  # m: the least height of a triangle's interior over a shown body shape (face_floors)
@@ -997,7 +999,7 @@ def hill(v, foot, h, slope):
 
 def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None, X=None, shown=None, rise=None):
     """Lift vertices of Y (in place) that are lower than `want` over the decal layer `ink`, along the skin normal, as a
-    hill over the skin (`free` ones, INK_SLOPE), so the garment's own stacked parts (lining, shell, seams) keep their
+    hill over the skin (INK_SLOPE; wanted by `free` ones only), so the garment's own stacked parts (lining, shell, seams) keep their
     order and a strap gets no steps: spread over 4 mesh neighbours and cut where a triangle would turn, the lift fell from
     4 to 0 mm over one edge (Heavy Hearts' harness on EBB: 107 such edges, 368 -> 1166 layer flips, 1.9 -> 3.0x). Along the
     skin's normal, not the layer's: a lift along the layer's at a patch edge or in a valley drove EVE's Kriostech
@@ -1024,7 +1026,50 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         ok = free & (want > -0.5) & (dq < 0.06) & (~side | rim)
         if not whole:
             ok &= (hq <= INK_FAR) & (hi >= want - INK_MOVE)
-        return np.where(ok, want - hi, 0.0).clip(0), fo, hs, ns
+        need = np.where(ok, want - hi, 0.0).clip(0)
+        need[under(np.nonzero(need > 5e-5)[0], fo, hs, ns)] = 0
+        return need, fo, hs, ns
+
+    def under(low, fo, hs, ns):  # those of the vertices `low` that nobody sees: the underside of cloth that has an outside
+        # facing the other way above it (a strap, a lined top), and what lies under another part (a panel's tucked-in edge). Lifted for them, the straps of Heavy Hearts' harness rose
+        # although their outside was clear of the layer all along (Siren: 43 mm2 of it under the layer without any lift)
+        if Fw is None or not len(low):
+            return low[:0]
+        n = np.cross(Y[Fw[:, 1]] - Y[Fw[:, 0]], Y[Fw[:, 2]] - Y[Fw[:, 0]])
+        vn = np.zeros_like(Y)
+        for k in range(3):
+            np.add.at(vn, Fw[:, k], n)
+        face = (_unit(vn) * ns).sum(1)
+        # what may lie above: the vertices and, on a coarse mesh, points of its triangles: (skin point, height, facing, part)
+        big = np.nonzero(np.linalg.norm(Y[Fw] - np.roll(Y[Fw], 1, 1), axis=2).max(1) > INK_STACK)[0]
+        mix = lambda v: np.concatenate([v, np.einsum("sk,fk...->fs...", _FS, v[Fw[big]]).reshape(-1, *v.shape[1:])])
+        F1, H1, C1 = mix(fo), mix(hs), mix(face)
+        L1 = None if lab is None else np.concatenate([lab, np.repeat(lab[Fw[big, 0]], len(_FS))])
+        near = np.nonzero(np.abs(C1) > 0.3)[0]
+        t, hid = cKDTree(F1[near]), np.zeros(len(Y), bool)
+        for c in range(0, len(low), 4000):  # (blocks: bounded memory)
+            m = low[c : c + 4000]
+            D = cKDTree(fo[m]).sparse_distance_matrix(t, INK_STACK, output_type="coo_matrix")
+            i, j = m[D.row], near[D.col]
+            other = (face[i] * C1[j] < 0) & (np.abs(face[i]) > 0.3)
+            if lab is not None:
+                other |= lab[i] != L1[j]
+            hid[i[(H1[j] > hs[i] + 0.0003) & other]] = True
+        return low[hid[low]]
+
+    def out(need, ns):  # the skin direction averaged over INK_FOLD around each lifted vertex: under the bust one side of a
+        # strap took the breast's and the other the ribs', and they changed places (Angel, Heavy Hearts: 31 -> 336)
+        at, cell = np.unique(np.round(Y / (INK_FOLD / 5)).astype(int), axis=0, return_inverse=True)
+        cell = cell.ravel()
+        n = np.bincount(cell)
+        P, S = (np.stack([np.bincount(cell, V[:, k]) for k in range(3)], 1) for V in (Y, ns))
+        t, up, d = cKDTree(P / n[:, None]), np.nonzero(need > 1e-6)[0], np.zeros_like(Y)
+        for c in range(0, len(up), 4000):  # (blocks: bounded memory)
+            m = up[c : c + 4000]
+            D = cKDTree(Y[m]).sparse_distance_matrix(t, INK_FOLD, output_type="coo_matrix")
+            w = 1 - D.data / INK_FOLD
+            d[m] = np.stack([np.bincount(D.row, w * S[D.col, k], len(m)) for k in range(3)], 1) / np.bincount(D.row, w * n[D.col], len(m)).clip(1e-9)[:, None]
+        return d
 
     def held(O, fo, hs):  # O damped where it would turn a triangle, less and less around it
         # in all at most INK_MOVE per vertex: a stack lifted pass after pass by an inner part that stays under the
@@ -1063,10 +1108,16 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
 
     for _ in range(6):  # (3 left the edge of EVE's chest layer 0.4 mm short)
         need, fo, hs, ns = low()
+        # the hill is made of the whole lift so far, not of each pass's rest: those added up to a slope of their own, and the
+        # lower of two layers passed the upper one (seams of the Kriostech bodysuit, a button piece on the Pt28 pants).
+        # (over the skin and in space: in a fold the skin points of two neighbours are far apart)
+        done = np.linalg.norm(Y - Y0 + rise, axis=1)
+        # Vertices hidden in the body rise with them: a panel's edge tucked in under the next one stayed behind, a notch
+        # beside every lifted vertex (groin seams of the Kriostech bodysuit)
+        need = hill(hill(done + need, fo, hs, INK_SLOPE), Y, hs, INK_SLOPE) - done
         if not (need > 5e-5).any():
             break
-        need = np.where(free, hill(need, fo, hs, INK_SLOPE), 0.0)
-        Y += held(whole_pieces(ns * need[:, None]), fo, hs)
+        Y += held(whole_pieces(out(need, ns) * need[:, None]), fo, hs)
     rise += Y - Y0
 
 

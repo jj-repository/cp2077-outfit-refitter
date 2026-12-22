@@ -776,6 +776,27 @@ def run(src, tgt, female=True):
             np.linalg.norm(Q1 - Q0, axis=1).max() > 0.0005 and off.max() < 0.1,
             "%d vertices lifted up to %.1f mm, edge lengths off by up to %.0f %%" % (len(Pp), np.linalg.norm(Q1 - Q0, axis=1).max() * mm, 100 * off.max()),
         )
+        # ... and two layers half a millimetre apart rise together: the order of a seam's two sides (2 mm mesh, the upper one
+        # shifted by half a mesh) stays, wherever the layer ends or its height changes under them
+        gx, gy = [g.ravel() for g in np.meshgrid(np.arange(-20, 21) * 0.002, np.arange(-20, 21) * 0.002, indexing="ij")]
+        lo = hi2 = 0
+        for c in np.nonzero((Qi[:, 1] > 0.9) & (Qi[:, 1] < 1.4))[0][::150]:
+            q, n = (v[0] for v in fit2.height(Qi[[c]], fit2.base(tgt))[1:3])
+            t1 = fit2._unit(np.cross(n, [0.0, 1.0, 0.0]))
+            Ys = []
+            for h, off in ((0.0020, 0.0), (0.0025, 0.001)):
+                _, qs, ns, _ = fit2.height(q + (gx + off)[:, None] * t1 + (gy + off)[:, None] * np.cross(n, t1) + 0.002 * n, fit2.base(tgt))
+                Ys.append(qs + ns * h)
+            Y = np.vstack(Ys)
+            d2, near = fit2.cKDTree(Ys[1]).query(Ys[0], k=4)
+            fit2.ink_lift(Y, None, ink, fit2.base(tgt), np.repeat([0.0010, 0.0011], len(gx)), np.ones(len(Y), bool))
+            h = fit2.height(Y, fit2.base(tgt))[0]
+            lo, hi2 = lo + (d2 < 0.002).sum(), hi2 + ((h[: len(gx), None] > h[len(gx) :][near]) & (d2 < 0.002)).sum()
+        add(
+            "two layers keep their order over the tattoo layer",
+            hi2 <= 0.004 * lo,
+            "0.5 mm apart: the lower one passes the upper one at %d of %d places" % (hi2, lo),
+        )
         # ... and however often one fit lifts (clear, unfold, follow, attach), no vertex rises more than INK_MOVE in all
         Y, rise = Qi.copy(), np.zeros_like(Qi)
         for _ in range(2):
