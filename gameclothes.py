@@ -364,8 +364,13 @@ def unpack(path, dest, game, tag, log):
                 out.write(b if i else rdar.seg_raw(b, size))
     if not todo:
         return None
+    # two garments of one layer are not worn together, so with those there is no 'over' and 'under'
+    layers = [g[:2] for g in dict.fromkeys(todo.values()) if g[:2] in LAYERS]
+    together = 1 < len(layers) == len(set(layers))
+    if len(layers) > 1 and not together:
+        log("  Each garment is refit for itself. (To keep clothes you wear over each other apart, refit just those together: at most one bodysuit, top, jacket and trousers.)")
     slots = {p: layer_slot(os.path.basename(p).replace("_pwa_", "_").replace("_pma_", "_")) for p in todo}
-    return {p: s for p, s in slots.items() if s}, set()
+    return {p: s for p, s in slots.items() if s}, {p for p, g in todo.items() if g and together}
 
 
 def take_out_of_older(archive, game, wk, log):

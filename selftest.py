@@ -1729,6 +1729,15 @@ def check_game_clothes(core, refit):
         assert any("t1_011" in m and "other people" in m for m in said) and any("Angel body pack" in m for m in said), said
         slots, apart = gc.unpack(gc.clothes_file(ids, True), os.path.join(t, "b"), game, "angel", said.append)
         assert os.path.isfile(os.path.join(t, "b", g["top"][0])) and not os.path.exists(os.path.join(t, "b", g["tank"][0]))
+        # worn over each other: one garment per layer is kept apart (shadow meshes aside), two tops are not worn together
+        slots, apart = gc.unpack(gc.clothes_file([i for i in ids if i != "t1_011_tank__plain"], True), os.path.join(t, "d"), game, "eve", said.append)
+        assert apart == set(g["suit"] + g["top"] + g["coat"] + g["jeans"][:1]), apart
+        order = [slots[g[k][0]] for k in ("suit", "top", "coat")]
+        assert refit.under(*order[:2]) and refit.under(*order[1:]) and refit.under(order[0], slots[g["jeans"][0]]), slots
+        real_shared, gc.SHARED = gc.SHARED, set()
+        slots, apart = gc.unpack(gc.clothes_file(ids, True), os.path.join(t, "e"), game, "eve", said.append)
+        gc.SHARED = real_shared
+        assert not apart and "for itself" in said[-1], (apart, said)
         assert gc.unpack(gc.clothes_file(["t1_011_tank__plain"]), os.path.join(t, "c"), game, "angel", said.append) is None
         # like a download: install, refit again for another body, uninstall
         os.remove(os.path.join(md, "Angel body pack.archive"))

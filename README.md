@@ -139,6 +139,8 @@ trousers, coats, shoes, also those of patch 2.5. Pick your body mod first. The l
 in the game that use it. Search for an item's name, pick what you wear and click **Refit selected**. All of it becomes one refit
 file, which **Uninstall...** and **Refit again...** treat like any other.
 
+- Clothes you wear over each other, for example the netrunner suit under a tank top and a coat: refit just those together, at
+  most one bodysuit, top, jacket and trousers. The tool then keeps them apart, so the lower one doesn't poke through.
 - Clothes that a mod in your game already replaces, for example your body mod's own pack, stay with that mod and are not
   in the list. Untick **Only clothes no installed mod already replaces** to see them and refit them too.
 - Grey lines can't be refit: other people in the game wear the same clothes, and theirs would change with V's.
@@ -501,6 +503,9 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
     `s1_063`, `s1_066`, `s1_088`, `s1_204`), the trauma gloves (`g1_012`) and the netrunner devices (`i1_122`).
   - What a mod in the game already replaces is left to that mod (`--covered` refits it too). A mod whose name says it's for
     another body doesn't count.
+  - Layers: the kind of garment says what is worn over what (`t0` under `t1` under `t2`, `l1` over `t0`). When a choice has at most
+    one of each, every upper piece clears the ones under it like in an outfit with ArchiveXL slots; with two tops in it each
+    garment is refit for itself, because they are not worn together.
   - A garment is only ever in one refit: a newer one takes it out of the older one.
   - The far-away shapes that some looks name (`proxyMesh`) are not in the game's files, so there is nothing to refit.
   - Only female V's clothes for now.

@@ -1476,6 +1476,15 @@ class App:
             wraplength=860,
             justify="left",
         ).pack(anchor="w", padx=8, pady=4)
+        ttk.Label(
+            w,
+            text=T(
+                "Clothes you wear over each other: refit just those together, at most one bodysuit, top, jacket and trousers. "
+                "The tool then keeps them apart, so the lower one doesn't poke through."
+            ),
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", padx=8, pady=(0, 4))
         fr = ttk.Frame(w)
         fr.pack(fill="x", padx=8, pady=2)
         ttk.Label(fr, text=T("Search:")).pack(side="left")
