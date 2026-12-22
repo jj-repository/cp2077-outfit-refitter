@@ -20,7 +20,7 @@ target body are skipped and listed. A mesh WolvenKit can't re-import is dropped;
 refit.
 """
 
-import base64, filecmp, glob, hashlib, json, os, re, shutil, struct
+import base64, filecmp, glob, hashlib, json, os, re, shutil, struct, time
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -29,16 +29,19 @@ from scipy.spatial.transform import Rotation
 import rdar
 from core import (
     REFIT_NAME,
+    STEPS,
     ToolError,
     bodies,
     body_name,
     change_files,
     check_names,
+    count_files,
     free_name,
     male_body,
     run,
     run_group,
     shape_cage,
+    step,
     stop_here,
     stopped,
     unbundle,
@@ -1562,7 +1565,9 @@ def repair_buffers(done, meshes, pack, glbs, work, wk, game, log, skipped, moves
     (copied skin weights) says so in the log."""
     import tempfile
 
-    for s, t in list(done):
+    say = step(log, STEPS[6], len(done))
+    for n, (s, t) in enumerate(list(done)):
+        say(n)
         p = os.path.join(pack, t)
         if t not in glbs or not rdar.bad_buffers(*rdar.loose_mesh(p), meshes[s]):
             continue
@@ -2179,13 +2184,14 @@ def mesh_gate(name, new, src, patched):
     return None
 
 
-def buffer_gate(arch, src_of, patched=None):
+def buffer_gate(arch, src_of, patched=None, tick=lambda n: None):
     """Final check of the packed archive -> list of problems (empty = safe to use).
     src_of: {mesh path in the archive: the mesh file it was made from}.
     patched: the mesh paths that get appearances from an .xl patch (None: appearances are not checked)."""
     r = rdar.Rdar(arch)
     bad = [] if r.crc_ok else ["archive index checksum wrong"]
-    for name, head, segs in rdar.archive_meshes(arch):
+    for n, (name, head, segs) in enumerate(rdar.archive_meshes(arch)):
+        tick(n)
         sm = src_of.get(rdar.low(name))
         if head is None:
             bad.append(name + ": header can't be decoded")
@@ -2926,7 +2932,7 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
 ATTACH_DRIFT = 0.002  # m: a strap is held to the hard part only when its first fit left it this far (90 % of the contacts)
 
 
-def attach_soft(runs, log):
+def attach_soft(runs, log, tick=lambda n: None):
     """Fit 2.0: a soft mesh (straps) fastened to a hard part of the same outfit (a backpack: every piece on one
     bone, stats 'hard') is fit again so it stays on it, and keeps its own skin weights even with 'Make clothes move
     with the body' (with the chest's weights the straps, and the pack hanging on them, bounce with breast physics): the two are refit one by one, the strap follows the skin, the
@@ -2936,7 +2942,8 @@ def attach_soft(runs, log):
     import fit2
 
     hard = {t: r[2].get("hard", 0.0) for t, r in runs.items()}
-    for t, (args, more, _, judge) in runs.items():
+    for n, (t, (args, more, _, judge)) in enumerate(runs.items()):
+        tick(n)
         if hard[t] >= 0.5:
             continue
         tree = cKDTree(glb_points(args[0]))
@@ -2970,16 +2977,18 @@ def attach_soft(runs, log):
 GS_ADDON = re.compile(r"garment[ _-]?support|(^|[^a-z])gs([^a-z]|$)", re.I)
 
 
-def one_by_one(files, od, wk, game):
+def one_by_one(files, od, wk, game, tick=None):
     """Serialize a folder's .ent / .app files into od with few WolvenKit calls. -> those still to do one at a time."""
     os.makedirs(od, exist_ok=True)
     out = {f: os.path.join(od, os.path.basename(f) + ".json") for f in files}
-    done = run_group(lambda fs: [wk, "convert", "serialize", *fs, "-o", od], out, game)
+    done = run_group(lambda fs: [wk, "convert", "serialize", *fs, "-o", od], out, game, tick)
     return [f for f in files if f not in done]
 
 
-def export_meshes(files, d, wk, game):
+def export_meshes(files, d, wk, game, log=lambda m: None, progress=lambda f: None):
     """Export .mesh files with few WolvenKit calls. -> {file: its .glb}; missing: to be exported on its own."""
+    say = step(log, STEPS[3], len(files), progress, 0.1, 0.2)
+    tick = lambda: say(lambda: count_files(d, ".glb"))
     sets = []  # a call writes into one folder: files of the same name go into different ones
     for f in files:
         name = os.path.splitext(os.path.basename(f))[0].lower()
@@ -2993,7 +3002,7 @@ def export_meshes(files, d, wk, game):
         od = os.path.join(d, "set%d" % i)
         os.makedirs(od, exist_ok=True)
         out = {f: os.path.join(od, os.path.splitext(os.path.basename(f))[0] + ".glb") for f in s.values()}
-        for f in run_group(lambda fs: [wk, "export", *fs, "-o", od, "-gp", game], out, game):
+        for f in run_group(lambda fs: [wk, "export", *fs, "-o", od, "-gp", game], out, game, tick):
             glbs[f] = out[f]
     return glbs
 
@@ -3206,8 +3215,9 @@ def refit_mod(
     nameless = [os.path.basename(a) for a in arcs if not rdar.Rdar(a).names]
     # the game loads the archives by name and the first one wins (a '0_' Garment Support add-on beats the main file):
     # unpacked in reverse order, the version the game shows is written last. ponytail: plain name order
+    say = step(log, STEPS[1], sum(len(rdar.Rdar(a).files) for a in arcs), progress, 0.0, 0.05)
     for a in sorted(arcs, key=os.path.basename, reverse=True):
-        unbundle(wk, a, src, game)
+        unbundle(wk, a, src, game, tick=lambda: say(lambda: count_files(src)))
     for a, paths in shown_versions(arcs, game).items():
         try:
             check_names(a)
@@ -3251,9 +3261,11 @@ def refit_mod(
         os.path.join(src, "**", "*.app"), recursive=True
     ):
         folders.setdefault(os.path.join(js, os.path.dirname(os.path.relpath(f, src))), []).append(f)
-    for od, f in ((od, f) for od, fs in folders.items() for f in one_by_one(fs, od, wk, game)):
+    say = step(log, STEPS[2], sum(map(len, folders.values())), progress, 0.05, 0.1)
+    tick = lambda: say(lambda: count_files(js, ".json"))
+    for od, f in ((od, f) for od, fs in folders.items() for f in one_by_one(fs, od, wk, game, tick)):
         try:
-            run([wk, "convert", "serialize", f, "-o", od], game)
+            run([wk, "convert", "serialize", f, "-o", od], game, tick=tick)
         except RuntimeError:
             unread.append(os.path.basename(f))
     for f in glob.glob(os.path.join(js, "**", "*.json"), recursive=True):
@@ -3446,9 +3458,11 @@ def refit_mod(
         log("  %s: copied unchanged (%s)" % (os.path.basename(t), why))
 
     cloth = {s for s, _ in jobs if b"meshMeshParamCloth" in open(meshes[s], "rb").read()}
-    exported = export_meshes(list(dict.fromkeys(meshes[s] for s, _ in jobs if s not in cloth)), glbd, wk, game)
+    exported = export_meshes(list(dict.fromkeys(meshes[s] for s, _ in jobs if s not in cloth)), glbd, wk, game, log, progress)
+    say = step(log, STEPS[4], len(jobs))
     for n, (s, t) in enumerate(jobs):
-        progress(0.8 * n / len(jobs))
+        say(n)
+        progress(0.2 + 0.6 * n / len(jobs))
         own = None
         if s in cloth:
             # cloth physics: the simulation keeps its own copy of the shape; a changed mesh can crash the game
@@ -3696,9 +3710,10 @@ def refit_mod(
         if s in slots and (apart is None or s in apart):
             worn.append((slots[s], parts))
     if ENGINE == 2:
-        attach_soft(runs, log)
+        attach_soft(runs, log, step(log, STEPS[4], len(runs)))
     if glbs:
-        imp = run([wk, "import", raw, "-o", pack, "-k"], game, ok="Imported")
+        since, say = time.time(), step(log, STEPS[5], len(glbs), progress, 0.8, 0.85)
+        imp = run([wk, "import", raw, "-o", pack, "-k"], game, ok="Imported", tick=lambda: say(lambda: count_files(pack, ".mesh", since)))
         m = re.search(r"Imported (\d+)/(\d+)", imp)
         if not m:
             raise ToolError(
@@ -3738,7 +3753,8 @@ def refit_mod(
     ) or bool(retagged)  # an existing path is replaced: load first
     tmp = os.path.join(work, "packout")
     os.makedirs(tmp, exist_ok=True)
-    run([wk, "pack", pack, "-o", tmp], game, ok="Finished packing")
+    say = step(log, STEPS[7])
+    run([wk, "pack", pack, "-o", tmp], game, ok="Finished packing", tick=lambda: say(lambda: sum(os.path.getsize(p) for p in glob.glob(os.path.join(tmp, "*")))))
     arch = (glob.glob(os.path.join(tmp, "*.archive")) or [None])[0]
     if not arch:
         raise ToolError("WolvenKit could not pack the refit into an .archive file.")
@@ -3748,7 +3764,7 @@ def refit_mod(
     xl_text, xl_new = xl_extra(xl, done)
     # (the new path gets the patches of the mesh it was made from; a patch file that holds no appearances gives none)
     patched = {t for s, t in done if s == t or app_state(s, t) in ("yes", "unknown")}
-    bad = buffer_gate(arch, {t: meshes[s] for s, t in done}, patched)
+    bad = buffer_gate(arch, {t: meshes[s] for s, t in done}, patched, step(log, STEPS[6], len(done)))
     if bad:  # never hand out an archive with broken buffers
         raise ToolError(
             "the safety check found broken data, so no file was written: "

@@ -599,6 +599,7 @@ class App:
         self.add(files, "added from the command line")
         self.show_body()
         try:
+            core.mend_changes(self.log)
             core.installed(self.log)  # a damaged list is named right away
         except OSError as e:
             self.log(core.explain(e) or str(e))
@@ -1297,6 +1298,7 @@ class App:
 
     def show_help(self):
         w = tk.Toplevel(self.root)
+        w.withdraw()
         w.title(T("Outfit Refitter - Help"))
         w.transient(self.root)
         t = tk.Text(
@@ -1309,6 +1311,13 @@ class App:
         t.pack(fill="both", expand=True)
         t.insert("end", LANG.get("@help") or HELP_TEXT)
         t["state"] = "disabled"
+        w.update_idletasks()
+        x, y, wide, high = work_area(self.root)  # 1366 x 768 at 150 %: all of it on the screen, its title bar too
+        high -= int(48 * self.root.winfo_fpixels("1i") / 96)
+        a, b = min(w.winfo_reqwidth(), wide - 16), min(w.winfo_reqheight(), high)
+        at = lambda want, low, room: max(low, min(want, low + room))
+        w.geometry("%dx%d+%d+%d" % (a, b, at(self.root.winfo_rootx() + 30, x, wide - 16 - a), at(self.root.winfo_rooty(), y, high - b)))
+        w.deiconify()
         return w
 
     def support_report(self):
@@ -1805,7 +1814,7 @@ class App:
         one_archive=False,
         pasties_side=0,
     ):
-        put = lambda m: q.put(("log", m))
+        put = lambda m: q.put(("log", tr(m)))  # the lines about a long step are in the window's language
         try:
             pick = {}
             if not again:  # which colour / version, before the long work starts; the window answers through reply

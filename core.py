@@ -312,8 +312,47 @@ _FLAGS = (
 )  # CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS (keeps a running game smooth)
 
 
-def run(args, game=None, ok=None):
-    """Run a tool hidden at low priority. ok: text that marks success even on a non-zero exit (WolvenKit import)."""
+def step(log, what, total=0, progress=None, a=0.0, b=0.0):
+    """For a step of the work that can take long: -> tick(n), to be called often with how many of total are done (a number, or
+    a function that counts them). After 15 seconds and then every now and again it says in the log how far the step is
+    and about how long it still takes; progress goes from a to b. A step that can't be counted has total 0.
+    tick returns the last n, so run() sees that something still happens."""
+    t0 = last = time.monotonic()
+    wait, seen = 15, 0
+
+    def tick(n=0):
+        nonlocal last, wait, seen
+        stop_here()
+        now = time.monotonic()
+        if now - last < wait:
+            return seen
+        seen = n() if callable(n) else n
+        last = time.monotonic()  # counting takes time as well
+        wait = min(600, max(30, (last - t0) / 20))
+        if total and progress:
+            progress(a + (b - a) * min(1.0, seen / total))
+        if total and 0 < seen < total:
+            log(STEP_LEFT % (what, seen, total, max(1, round((last - t0) * (total - seen) / seen / 60))))
+        else:
+            log(STEP_ON % what)
+        return seen
+
+    return tick
+
+
+def count_files(folder, end="", since=0.0):
+    """How many files with that ending are in folder, written at or after the time since."""
+    return sum(
+        1
+        for dp, _, fs in os.walk(folder)
+        for f in fs
+        if f.lower().endswith(end) and (not since or os.path.getmtime(os.path.join(dp, f)) >= since)
+    )
+
+
+def run(args, game=None, ok=None, tick=None):
+    """Run a tool hidden at low priority. ok: text that marks success even on a non-zero exit (WolvenKit import).
+    tick: called every second while it works (step()); a tool that still gets something done is never stopped."""
     stop_here()
     env = dict(os.environ, **_ENV)
     if game:
@@ -329,8 +368,18 @@ def run(args, game=None, ok=None):
         stdin=subprocess.DEVNULL,
     )
     _RUNNING.add(p)
+    end, was = time.monotonic() + TOOL_TIMEOUT, None
     try:
-        out, err = p.communicate(timeout=TOOL_TIMEOUT)
+        while True:
+            try:
+                out, err = p.communicate(timeout=min(1, TOOL_TIMEOUT) if tick else TOOL_TIMEOUT)
+                break
+            except subprocess.TimeoutExpired:
+                n = tick() if tick else None
+                if n != was:
+                    end, was = time.monotonic() + TOOL_TIMEOUT, n
+                if not tick or time.monotonic() > end:
+                    raise
     except subprocess.TimeoutExpired:
         p.kill()
         p.communicate()
@@ -338,6 +387,10 @@ def run(args, game=None, ok=None):
             "%s did not finish within %d minutes and was stopped. Try again; if it happens again, use "
             "'Report Issues'." % (os.path.basename(str(args[0])), TOOL_TIMEOUT // 60)
         )
+    except BaseException:  # 'Stop' seen by tick
+        p.kill()
+        p.communicate()
+        raise
     finally:
         _RUNNING.discard(p)
     if p.returncode and not (ok and ok in out):
@@ -362,15 +415,15 @@ def check_names(archive):
         )
 
 
-def unbundle(wk, archive, dest, game, only=None):
+def unbundle(wk, archive, dest, game, only=None, tick=None):
     """The one way to unpack an .archive (or the game's own content folder) into dest, its file names checked first.
     only: an expression for the names wanted."""
     if not os.path.isdir(archive):
         check_names(archive)
-    return run([wk, "unbundle", archive, "-o", dest] + (["-r", only] if only else []), game)
+    return run([wk, "unbundle", archive, "-o", dest] + (["-r", only] if only else []), game, tick=tick)
 
 
-def run_group(cmd, files, game):
+def run_group(cmd, files, game, tick=None):
     """One WolvenKit call for many files: starting it reads the game's whole file list, far longer than one file takes.
     cmd: paths -> arguments; files: {file: the output it gives}, outputs not there yet. -> the files that were done.
     When a call fails or takes too long, its outputs are thrown away: the caller then does the files one by one, so a
@@ -384,7 +437,7 @@ def run_group(cmd, files, game):
         if n == 1:
             continue
         try:
-            run(cmd(part), game)
+            run(cmd(part), game, tick=tick)
         except (RuntimeError, ToolError):  # ToolError: it took too long
             stop_here()
             for f in part:
@@ -1447,7 +1500,19 @@ NO_SOURCE_BODY = (
     "Click 'Body file...' next to 'Outfit made for' and pick the %s download (zip / 7z / rar) or its "
     ".archive%s. It is only read, never installed."
 )
-USER_TEXTS = (DAMAGED, NO_DOTNET, NO_BODY, NO_SOURCE_BODY)  # the window shows these in its language (gui.tr)
+STEP_LEFT = "%s: %s of %s done, about %s min left"
+STEP_ON = "%s: still working ..."
+STEPS = (
+    "Unpacking the download",
+    "Unpacking the outfit",
+    "Reading the outfit's files",
+    "Reading the clothes",
+    "Refitting",
+    "Writing the clothes",
+    "Checking the refit",
+    "Packing the refit",
+)
+USER_TEXTS = (DAMAGED, NO_DOTNET, NO_BODY, NO_SOURCE_BODY, STEP_LEFT, STEP_ON) + STEPS  # the window shows these in its language (gui.tr)
 PASSWORD = "%s is locked with a password. Unpack it yourself and add the unpacked folder."
 
 
@@ -1594,8 +1659,9 @@ def _unzip64(path, dest, names):
             os.remove(tmp)
 
 
-def _extract(path, dest, only, kind):
+def _extract(path, dest, only, kind, log=lambda m: None):
     """One download's files into dest, whatever its name says it is."""
+    tick = step(log, STEPS[0])
     name = os.path.basename(path)
     os.makedirs(dest, exist_ok=True)
     if kind == "archive":  # a bare .archive with another ending
@@ -1613,7 +1679,9 @@ def _extract(path, dest, only, kind):
                     if big:
                         _unzip64(path, dest, names)
                     else:
-                        z.extractall(dest, names)
+                        for n in names:
+                            tick()
+                            z.extract(n, dest)
                     return
         except (zipfile.BadZipFile, NotImplementedError, EOFError, zlib.error, struct.error, IndexError):
             pass  # perhaps 7-Zip or Windows can still read it
@@ -1623,9 +1691,9 @@ def _extract(path, dest, only, kind):
         raise ToolError(DAMAGED % name if kind == "zip" else NO_7Z)
     try:
         if z:
-            run([z, "x", "-y", "-o" + dest, path] + ([only, "-r"] if only else []))
+            run([z, "x", "-y", "-o" + dest, path] + ([only, "-r"] if only else []), tick=tick)
         else:  # tar matches --include against the whole path inside the download
-            run([tar, "-x", "-f", path, "-C", dest] + (["--include", "*" + only] if only else []))
+            run([tar, "-x", "-f", path, "-C", dest] + (["--include", "*" + only] if only else []), tick=tick)
     except RuntimeError as e:
         if re.search(r"password|passphrase|encrypted", str(e), re.I):
             raise ToolError(PASSWORD % name)
@@ -1650,13 +1718,13 @@ def unpack(path, dest, only=None, log=lambda m: None, depth=0):
                 if known
                 else "%s is not a zip, 7z, rar, folder or .archive." % os.path.basename(path)
             )
-        _extract(path, dest, only, kind)
+        _extract(path, dest, only, kind, log)
         root = dest
     every = lambda: [os.path.join(dp, f) for dp, _, fs in os.walk(root) for f in fs]
     if depth >= 3 or any(f.lower().endswith(".archive") for f in every()):
         return root
     if only and root == dest:  # the downloads inside were not unpacked with the pattern
-        _extract(path, dest, None, kind)
+        _extract(path, dest, None, kind, log)
     inner = sorted(f for f in every() if f.lower().endswith((".zip", ".7z", ".rar")))
     wrong = None
     for f in inner:
@@ -2087,16 +2155,62 @@ def installed(log=lambda m: None):
     try:
         with open(p, encoding="utf-8") as f:
             lst = json.load(f)
-        if isinstance(lst, list) and all(isinstance(e, dict) and "file" in e and "folder" in e for e in lst):
-            return lst
+        good = [_whole(e) for e in lst if _usable(e)] if isinstance(lst, list) else []
+        if isinstance(lst, list) and len(good) == len(lst):
+            return good
     except FileNotFoundError:
         return []
-    except ValueError:  # cut short, or not text
-        pass
+    except (ValueError, RecursionError):  # cut short, or not text
+        good = []
     bad = p[:-5] + time.strftime("_%Y-%m-%d_%H%M%S") + ".bad"
     os.replace(p, bad)
-    log(BAD_LIST % bad)
-    return []
+    if good:
+        _save_installed(good)
+        log("%d of %d lines in the list of what this tool installed were damaged and are left out. The list as it was: %s" % (len(lst) - len(good), len(lst), bad))
+    else:
+        log(BAD_LIST % bad)
+    return good
+
+
+def _usable(e):
+    """Does an entry of the uninstall list say which file it is about?"""
+    return isinstance(e, dict) and all(isinstance(e.get(k), str) and e[k] and "\0" not in e[k] for k in ("file", "folder"))
+
+
+def _whole(e):
+    """An entry of the uninstall list (edited by hand, damaged) without what has the wrong type, so nothing that reads it stops."""
+    e = {k: v for k, v in e.items() if k not in ("rel", "kind", "outfit", "date") or isinstance(v, str)}
+    e.setdefault("date", "")
+    st = e.get("stamp")
+    if st is not None and not (isinstance(st, list) and len(st) == 2 and all(isinstance(x, (int, float)) for x in st)):
+        del e["stamp"]
+    if "again" in e:
+        rs = again_parts(e["again"])
+        rs = [_whole_part(r) for r in rs] if isinstance(rs, list) else [None]
+        if None in rs:
+            del e["again"]  # then it counts as one the list says nothing about
+        elif e["again"].get("pack"):
+            e["again"] = {**e["again"], "pack": rs}
+        else:
+            e["again"] = rs[0]
+    return e
+
+
+def _whole_part(r):
+    """The same for how one refit was made: a wrong option is as not picked. None: what it was made from is not to be read."""
+    if not isinstance(r, dict) or not all(isinstance(r.get(k), str) and "\0" not in r[k] for k in ("source", "made", "body")):
+        return None
+    out = dict(r)
+    for k in "addons", "pick":
+        out[k] = [x for x in r.get(k) or () if isinstance(x, str) and "\0" not in x] if isinstance(r.get(k), list) else []
+    for k in "replace_own", "copy_moves", "partly":
+        out[k] = bool(r.get(k)) if isinstance(r.get(k), (bool, int)) else False
+    for k in "chest_room", "butt_room":
+        out[k] = chest_room_value(True, r.get(k))
+    for k in "pasties_shift", "pasties_side":
+        out[k] = pasties_value(True, r.get(k))
+    out["chest"] = r["chest"] if r.get("chest") in CHEST_SHAPES else ""
+    return out
 
 
 def _save_installed(lst):
@@ -2136,10 +2250,16 @@ def change_files(put, gone=(), then=lambda: None):
     last step (saving the uninstall list). When anything fails (the game holds a file open, the disk is full, the list
     can't be written) everything is as before and the error goes on to the caller.
     The .archive goes first and comes last, so not even a crash in between leaves one without its .xl.
-    ponytail: after such a crash the files stand there as .old / .new, which the game doesn't load; nothing puts them back"""
+    A note in the tool's folder names the files while it goes on, so mend_changes() can put them right after such a crash."""
     last = lambda p: p.lower().endswith(".archive")
     aside, new = [], []
+    note = os.path.join(DATA, "changing_p%d_%d.json" % (os.getpid(), threading.get_ident()))
+    plan = {
+        "put": {os.path.abspath(p): _stamp_of(src) for p, src in put.items()},
+        "had": {os.path.abspath(p): _stamp_of(p) for p in [*put, *gone] if os.path.exists(p)},
+    }
     try:
+        _write_note(note, plan)
         for dst, src in put.items():
             _copy(src, dst + ".new")
         for p in sorted(dict.fromkeys([*put, *gone]), key=last, reverse=True):
@@ -2150,6 +2270,7 @@ def change_files(put, gone=(), then=lambda: None):
             os.replace(p + ".new", p)
             new.append(p)
         then()
+        _write_note(note, {**plan, "done": True})
     except BaseException:
         for p in reversed(new):
             _drop(p)
@@ -2157,9 +2278,69 @@ def change_files(put, gone=(), then=lambda: None):
             os.replace(p + ".old", p)
         for p in put:
             _drop(p + ".new")
+        _drop(note)
         raise
     for p in aside:
         _drop(p + ".old")
+    _drop(note)
+
+
+def _write_note(path, d):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path + ".part", "w", encoding="utf-8") as f:
+        json.dump(d, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(path + ".part", path)
+
+
+def mend_changes(log=lambda m: None):
+    """Files a hard stop (power cut, Task Manager) in the middle of change_files() left as .old / .new: back to how it was
+    before or, when only the cleaning up was missing, that is done. Only files its note names and that still are, by size
+    and time, what the note says; when one is in use now, the next start tries again."""
+    is_ = lambda p, stamp: os.path.isfile(p) and _stamp_of(p) == stamp
+    count = []
+
+    def away(p):
+        os.chmod(p, 0o600)
+        os.remove(p)
+        count.append(p)
+
+    for note in glob.glob(os.path.join(glob.escape(DATA), "changing_p*_*.json*")):
+        try:
+            if _running(int(os.path.basename(note).split("_")[1][1:])):
+                continue
+            if note.endswith(".part"):  # stopped while writing it: nothing was changed yet
+                _drop(note)
+                continue
+            with INSTALL_LOCK:
+                with open(note, encoding="utf-8") as f:
+                    d = json.load(f)
+                put, had = d["put"], d["had"]
+                lst = {_key(e): e.get("stamp") for e in installed(log)}  # it is written last: with it the change is done
+                key = os.path.normcase
+                done = d.get("done") or (all(lst.get(key(p)) == s for p, s in put.items()) if put else not any(key(p) in lst for p in had))
+                files = sorted({*put, *had}, key=lambda p: p.lower().endswith(".archive"))  # an .archive goes first and comes last
+                for p in reversed(files):
+                    if p in put and not done and not os.path.exists(p + ".new") and is_(p, put[p]) and (p not in had or is_(p + ".old", had[p])):
+                        away(p)  # the new file, already in its place
+                for p in files:
+                    if p in had and is_(p + ".old", had[p]):
+                        if done:
+                            away(p + ".old")
+                        elif not os.path.exists(p):
+                            os.replace(p + ".old", p)
+                            count.append(p)
+                    for q in (p + ".new", p + ".new.part") if p in put else ():
+                        if os.path.isfile(q):
+                            away(q)
+                _drop(note)
+        except OSError as e:
+            log("Files of a change that was cut off can't be put right yet: %s" % (explain(e) or e))
+        except (ValueError, LookupError, TypeError, AttributeError):  # not a note of ours any more
+            _drop(note)
+    if count:
+        log("The tool was stopped in the middle of changing files last time: %d file(s) put right." % len(count))
 
 
 def _inside(path, folder):
@@ -2676,6 +2857,7 @@ def run_batch(
     cancel = cancel or threading.Event()
     _JOB.cancel = cancel
     clean_old_work()
+    mend_changes(log)
     if do_install:
         installed(log)  # a damaged list is named before anything is refit
     made = src if isinstance(src, dict) else dict.fromkeys(inputs, src)

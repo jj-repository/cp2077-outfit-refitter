@@ -211,7 +211,7 @@ def check_hard_files(core, refit):
         assert info["fix"] == {p: {"names": ["x", "y"]} for p in ("base\\b.mesh", "base\\c.mesh")}, info["fix"]
         names, fail, calls = core.bodies()["decals"], [], []
 
-        def tool(args, game=None, ok=None):
+        def tool(args, game=None, ok=None, tick=None):
             if args[1] == "unbundle":
                 for n in names:
                     p = os.path.join(args[4], n + ".morphtarget")
@@ -762,7 +762,7 @@ def check_archive_names(core, refit, rdar):
         assert size or rdar.Rdar(p).names == names, rdar.Rdar(p).names
         return p
 
-    def tool(args, game=None, ok=None):  # WolvenKit
+    def tool(args, game=None, ok=None, tick=None):  # WolvenKit
         got.append(os.path.basename(args[2]))
         raise RuntimeError("made up")
 
@@ -1226,6 +1226,20 @@ def check_small_screen(core, gui):
             assert bool(app.more) == (part < 0.8), "own window for the options at %s: %r" % (part, app.more)
             for i in root.tk.call("after", "info"):
                 root.after_cancel(i)
+        for room in (int(root.winfo_fpixels("1i") / 96 * 480), 4000):  # 768 px at 150 % without the task bar; a big screen
+            gui.work_area = lambda r: (0, 0, 4000, room)
+            init = tk.Toplevel.__init__
+            tk.Toplevel.__init__ = lambda self, *a, **k: (init(self, *a, **k), self.attributes("-alpha", 0))[0]
+            try:
+                h = app.show_help()
+            finally:
+                tk.Toplevel.__init__ = init
+            root.update()
+            shut = next(c for c in h.winfo_children() if c.winfo_class() == "TButton")
+            low = shut.winfo_rooty() + shut.winfo_height()
+            assert low <= room and shut.winfo_height() > 10 and (room < 4000 or h.winfo_height() >= h.winfo_reqheight()), (
+                "the Help window's button ends at %d on a screen with room for %d" % (low, room))
+            h.destroy()
         app.moves.set(True), app.butt_on.set(True), app.butt.set("+2.0")
         app.poll()
         assert app.more["text"] == "More options... (1)" and app.butt_mm() == 2.0 and str(app.butt_box["state"]) == "readonly", app.more["text"]
@@ -1412,6 +1426,39 @@ def check_damaged_list(core):
             assert len(bad) == 1 and open(os.path.join(core.DATA, bad[0])).read() == text, (text, bad)
             assert any("damaged" in m and bad[0] in m for m in msgs), msgs
             assert len(core.installed()) == 1
+        # wrong types: what can be used stays, nothing that reads the list stops
+        d = os.path.join(t, "dress.zip")
+        open(d, "w").close()
+        md = core.mod_dir(game)
+        made = lambda **k: dict({"source": d, "made": "vanilla", "body": "angel"}, **k)
+        again = [5, [], {}, {"pack": 5}, {"pack": [5]}, {"source": 5}, made(body=[]), made(made=None), made(), {"pack": [made(), made(addons=3)]},
+                 made(addons=5, pick="x", chest={}, replace_own=[], copy_moves="yes", chest_room="nan", butt_room=[], pasties_shift={}, pasties_side=None)]
+        rows = [{"file": "AngelRefit_%d.archive" % i, "folder": md, "kind": "refit", "again": x} for i, x in enumerate(again)]
+        rows += [{"file": "AngelRefit_x%d.archive" % i, "folder": md, "kind": "refit", **x} for i, x in enumerate(
+            [{"rel": 5, "date": 5, "outfit": [], "stamp": "x"}, {"stamp": [1]}, {"stamp": [None, {}]}, {"kind": []}])]
+        for e in rows:
+            open(os.path.join(md, e["file"]), "w").close()
+        for more in ([], [None, 5, {"file": 5, "folder": md}, {"file": "a", "folder": None}]):
+            with open(p, "w") as f:
+                json.dump(rows + more, f)
+            said = []
+            got = core.installed(said.append)
+            assert len(got) == len(rows) and len(core.installed()) == len(rows) and len(said) == bool(more), (len(got), said)
+            assert sum(core.again_problem(e) is None for e in core.installed_refits(game)) == 3, [core.again_problem(e) for e in got]
+            assert all(isinstance(e["date"], str) for e in got)
+        run = core.run_batch
+        core.run_batch = lambda files, *a, **k: [(f, None, "nothing to refit", False) for f in files]
+        try:
+            res = core.refit_again(core.installed_refits(game), "eve", game, t, lambda m: None)
+        finally:
+            core.run_batch = run
+        assert sum(r[2] == "nothing to refit" for r in res) >= 2, res
+        core.uninstall(core.installed(), lambda m: None, game=game)
+        assert core.installed() == [] and not [f for f in os.listdir(md) if "Refit_x" in f or "Refit_1." in f], os.listdir(md)
+        with open(p, "w") as f:
+            f.write("[" * 100000)
+        assert core.installed() == []
+        core._save_installed([])
         os.remove(p)
         os.mkdir(p)  # can't be opened
         try:
@@ -1522,7 +1569,7 @@ def check_chest_shape(refit):
     t = tempfile.mkdtemp(prefix="outfitrefit_shape_")
     data, real, broken = core.DATA, refit.run, []
 
-    def tool(args, game=None, ok=None):  # WolvenKit: .app = the JSON itself
+    def tool(args, game=None, ok=None, tick=None):  # WolvenKit: .app = the JSON itself
         f, d = args[3], args[args.index("-o") + 1]
         back = args[2] == "serialize"
         shutil.copy(f, os.path.join(d, os.path.basename(f) + ".json" if back else os.path.basename(f)[:-5]))
@@ -1631,7 +1678,7 @@ def check_one_archive(core, refit, gui):
     find, core.mo2_instance = core.mo2_instance, lambda: None
     tool, meshes, root = refit.run, core.rdar.archive_meshes, None
 
-    def pack(args, game=None, ok=None):  # WolvenKit's 'pack': the names of all files
+    def pack(args, game=None, ok=None, tick=None):  # WolvenKit's 'pack': the names of all files
         names = [f[:-5] for _, _, fs in os.walk(args[2]) for f in fs]
         with open(os.path.join(args[4], "all.archive"), "w") as f:
             f.write(" ".join(sorted(names)))
@@ -2182,7 +2229,7 @@ def check_groups(core, refit):
     keep = core.run
     calls, cancel = [], threading.Event()
 
-    def run(args, game=None, ok=None):
+    def run(args, game=None, ok=None, tick=None):
         core.stop_here()
         files, od = args[2 : args.index("-o")], args[args.index("-o") + 1]
         calls.append(len(files))
@@ -2217,6 +2264,126 @@ def check_groups(core, refit):
         core._JOB.cancel = None
         core.run = keep
         shutil.rmtree(t, ignore_errors=True)
+
+
+def check_cut_off(core):
+    """The tool is killed at every step of an install over an older refit and of an uninstall: the next start leaves either
+    everything as before or the finished change, no .old / .new, and touches nothing that isn't its own."""
+    if getattr(sys, "frozen", False):
+        return  # needs python to be killed in
+    t = tempfile.mkdtemp(prefix="outfitrefit_cut_")
+    data = core.DATA
+    child = """
+import os, sys
+sys.path.insert(0, %r)
+import core
+core.DATA, game, new, n = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+def cut(f):
+    def g(*a, **k):
+        global n
+        n -= 1
+        if n == 0:
+            os._exit(9)
+        return f(*a, **k)
+    return g
+os.replace, os.remove, core.shutil.copy2 = cut(os.replace), cut(os.remove), cut(core.shutil.copy2)
+if new:
+    core.install(core.refit_files(new), game, print, "Dress")
+else:
+    core.uninstall(core.installed(), print, game=game)
+""" % os.path.dirname(os.path.abspath(core.__file__))
+    try:
+        for new_xl in (True, None):  # an install, an uninstall
+            for n in range(1, 40):
+                shutil.rmtree(t)
+                core.DATA, game, out = (os.path.join(t, x) for x in ("data", "game", "out"))
+                md = core.mod_dir(game)
+                os.makedirs(md), os.makedirs(out)
+                arch = os.path.join(out, "!!!AngelRefit_Dress.archive")
+
+                def write(p, s):
+                    with open(p, "w") as f:
+                        f.write(s)
+
+                state = lambda: ({f: open(os.path.join(md, f)).read() for f in os.listdir(md)}, core.installed())
+                write(arch, "one"), write(core.xl_beside(arch), "one xl")
+                core.install(core.refit_files(arch), game, lambda m: None, "Dress")
+                write(os.path.join(md, "mine.archive.old"), "mine")
+                write(os.path.join(md, "mine.archive.new"), "mine")
+                before = state()
+                write(arch, "two!")
+                write(core.xl_beside(arch), "two xl") if new_xl else os.remove(core.xl_beside(arch))
+                r = subprocess.run([sys.executable, "-c", child, core.DATA, game, arch if new_xl is not None else "", str(n)],
+                                   capture_output=True, text=True, creationflags=0x08000000)
+                assert r.returncode in (0, 9), r.stderr
+                said = []
+                core.mend_changes(said.append)
+                now = state()
+                want = {"mine.archive.old": "mine", "mine.archive.new": "mine"}
+                if new_xl is not None:
+                    want["!!!AngelRefit_Dress.archive"] = "two!"
+                if new_xl:
+                    want["!!!AngelRefit_Dress.xl"] = "two xl"
+                left = [f for f in os.listdir(core.DATA) if f.startswith("changing")]
+                assert now[0] in (before[0], want) and not left, (new_xl, n, now[0], left)
+                assert r.returncode or (now[0] == want and not said), (new_xl, n, now[0], said)
+                assert (now[1] == before[1]) == (now[0] == before[0]), (new_xl, n, now[1])
+                if not r.returncode:
+                    break
+            assert n > 5, (new_xl, n)
+        # another program's file of that name and a note that is none
+        write(os.path.join(md, "x.archive"), "old"), write(os.path.join(md, "x.archive.old"), "not what the note says")
+        write(os.path.join(core.DATA, "changing_p0_1.json"), json.dumps({"put": {os.path.join(md, "x.archive"): [1, 1]}, "had": {os.path.join(md, "x.archive"): [2, 2]}}))
+        write(os.path.join(core.DATA, "changing_p0_2.json"), "[]")
+        was = state()
+        core.mend_changes()
+        assert state() == was and not [f for f in os.listdir(core.DATA) if f.startswith("changing")]
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_long_steps(core):
+    """A step that takes long says so in the log, with how much is done and the time left, in the window's language. 'Stop'
+    ends it and the program it runs. A tool that still gets something done isn't stopped for taking long."""
+    import gui, types
+
+    clock, said, bar, cancel = [0.0], [], [], threading.Event()
+    keep = core.time, core.TOOL_TIMEOUT, dict(gui.LANG)
+    ping = lambda s: ["ping", "-n", str(s + 1), "127.0.0.1"]
+    try:
+        core.time = types.SimpleNamespace(monotonic=lambda: clock[0])
+        tick = core.step(said.append, core.STEPS[4], 100, bar.append, 0.2, 0.8)
+        for at, n in (0, 0), (14, 5), (16, 10), (20, 11), (47, lambda: 50), (4000, 100):
+            clock[0] = at
+            tick(n)
+        assert said == ["Refitting: 10 of 100 done, about 2 min left", "Refitting: 50 of 100 done, about 1 min left", "Refitting: still working ..."], said
+        assert [round(b, 2) for b in bar] == [0.26, 0.5, 0.8], bar
+        for code in gui.languages():
+            gui.use_lang(code)
+            for m in said:
+                assert (gui.tr(m) == m) == (code == "en"), (code, gui.tr(m))
+        core.time = keep[0]
+        core._JOB.cancel = cancel
+        t0 = time.time()
+        threading.Timer(1, cancel.set).start()
+        try:
+            core.run(ping(20), tick=core.step(said.append, "x"))
+            assert False, "'Stop' was ignored"
+        except core.ToolError:
+            assert time.time() - t0 < 5 and not core._RUNNING
+        core._JOB.cancel, core.TOOL_TIMEOUT = None, 2
+        count = iter(range(99))
+        core.run(ping(4), tick=lambda: next(count))
+        try:
+            core.run(ping(9), tick=lambda: 1)
+            assert False, "a tool that hangs was not stopped"
+        except core.ToolError as e:
+            assert "did not finish" in str(e)
+    finally:
+        core._JOB.cancel = None
+        core.time, core.TOOL_TIMEOUT = keep[:2]
+        gui.LANG.clear(), gui.LANG.update(keep[2])
 
 
 def write_cr2w(names, refs, chunks):
@@ -2595,7 +2762,7 @@ def check_dotnet(core):
                 os.environ[k] = v
         real = core.run
 
-        def crash(args, game=None, ok=None):
+        def crash(args, game=None, ok=None, tick=None):
             raise RuntimeError(
                 "WolvenKit.CLI.exe --version failed:\nUnhandled exception. System.DllNotFoundException\n   at "
                 r"C:\Program Files\dotnet\shared\Microsoft.NETCore.App\10.0.0\System.Private.CoreLib.dll"
@@ -6300,6 +6467,18 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError) as e:
         log("FAIL damaged uninstall list is kept and named: %s" % (e,))
         fails.append("damaged list")
+    try:
+        check_long_steps(core)
+        log("long steps: how far, how long still, 'Stop' OK")
+    except (AssertionError, OSError, AttributeError, TypeError) as e:
+        log("FAIL long steps: %s" % (e,))
+        fails.append("long steps")
+    try:
+        check_cut_off(core)
+        log("killed in the middle of installing / uninstalling: put right at the next start OK")
+    except (AssertionError, OSError, AttributeError) as e:
+        log("FAIL killed in the middle of installing / uninstalling: %s" % (e,))
+        fails.append("cut off")
     try:
         check_outfit_names(core, __import__("refit"))
         log("updated outfits replace their older refit, same-named mods stay apart OK")
