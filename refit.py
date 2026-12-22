@@ -103,6 +103,7 @@ BODY_SUFFIX = re.compile(
     re.I,
 )
 
+
 # ---------------- glb geometry (WolvenKit glb export) ----------------
 
 ACC_N = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
@@ -3421,7 +3422,8 @@ def refit_mod(
         # the front), so a fit to either one alone pokes through where the other sticks out (tested in game).
         also = None
         if c_tgt == cages[tgt]:
-            also = shape_cage(cages[tgt], tgt, bodies()["bodies"][tgt].get("uncovered"))
+            b = bodies()["bodies"][tgt]
+            also = shape_cage(cages[tgt], tgt, b.get("uncovered") or b.get("uncovered_key"))
             also = also if also != cages[tgt] else None
         if also and not both_said and ENGINE != 2:
             both_said.append(1)

@@ -1029,6 +1029,8 @@ def shape_cage(cage, key, tag):
     full body's chest submeshes (hide=...), as the body mod's .xl does. The normal shape when the body has no such
     add-on (or tag is None)."""
     b = bodies()["bodies"][key]
+    if tag == "GarmentSupport":  # bodies.json 'uncovered_key': the chest is a shape key of the full body itself
+        return ";".join(p + "|gs" if os.path.basename(p).lower() == "t0_000_pwa_base__full.glb" else p for p in cage.split(";"))
     g = (
         glob.glob(
             os.path.join(os.path.dirname(cage.split(";")[0]), "shapes", tag, "*.glb")
@@ -1739,7 +1741,7 @@ def guess_body(texts):
             return m.group(2 if m.re.groups else 0), tag
     for t in texts:  # another body; 'Eve' / 'angel' that aren't hints above (e.g. a character's name) don't count
         for m in VARIANT_BODY.finditer(t):
-            if m.group(2).lower() not in tags:
+            if m.group(2).lower() not in tags or tags[m.group(2).lower()].get("held"):
                 return m.group(2), None
     return None
 
@@ -1752,6 +1754,8 @@ def variant_warning(texts, log, src="vanilla"):
     word, tag = g
     if tag and {bodies()["bodies"][t].get("game") for t in (tag, src)} == {True}:
         return  # 'vanilla' = the normal body of either V (a download for both: 'Vanilla Fem and Vanilla Male')
+    if tag and bodies()["bodies"][tag].get("held"):
+        tag = None  # not offered in the window yet: 'Outfit made for' can't be set to it
     if tag is None and src == "vanilla":
         log(
             "This looks like a version made for another body (%s). Refits work best from the outfit's normal "

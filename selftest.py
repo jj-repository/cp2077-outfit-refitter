@@ -2291,6 +2291,32 @@ def check_slim_thin(core, refit):
     assert m[1] in {k for k, _ in skipped} and len(jobs) == 2, (jobs, skipped)
 
 
+def check_new_bodies(core, refit):
+    """Bodies of 2.3: each download's .archive is found as that body only, outfits made for it are told apart from vanilla
+    and from ordinary words, and its refits get the name the game looks for."""
+    import fnmatch
+
+    bs = core.bodies()["bodies"]
+    guess = lambda n: (core.guess_body([n]) or ("", None))[1]
+    jobs = lambda ms, dyn, s, t: sorted(refit.plan_jobs(dict.fromkeys(ms, ""), dyn, core.xl_name(s), core.xl_name(t))[0])
+    fam, base = {"d\\top_{body}.mesh"}, "d\\top_base_body.mesh"
+    for tag, files, made, ends in (
+        ("rb", ["05_Hyst_Refit_ForcedBigBooty.archive"], ["Some Dress - RB", "Dress_RB"], "rb"),
+    ):
+        for f in files:
+            got = [t for t, b in bs.items() if any(fnmatch.fnmatch(f.lower(), p.lower()) for p in b.get("archives", []))]
+            assert got == [tag], (f, got)
+        for n in made:
+            assert guess(n) == tag, (n, guess(n))
+        got = jobs([base], fam, "vanilla", tag)
+        assert got == [(base, "d\\top_%s.mesh" % ends)], (tag, got)
+    for n, want in (("Dress Vanilla", "vanilla"), ("Vanilla Bigfoot Coat", "vanilla"), ("Big Coat", None), ("Flat Boots", None)):
+        assert guess(n) == want, (n, guess(n))
+    # Hyst RB: with nothing worn its chest is the body's own squash shape, as big as its page asks for
+    full = "c\\t0_000_pwa_base__full.glb"
+    assert refit.shape_cage(full + ";c\\arm.glb", "rb", bs["rb"]["uncovered_key"]) == full + "|gs;c\\arm.glb"
+
+
 def check_male_target(core, refit):
     """A male V target (bodies.json sex m: Gymfiend) refits the outfit's male meshes and skips its female ones, with
     ArchiveXL {gender} = m; a female target the other way round."""
@@ -5427,6 +5453,12 @@ def quick_checks(core, rdar, log, fails):
     except AssertionError as e:
         log("FAIL SLIM THIN body: %s" % (e,))
         fails.append("slim thin")
+    try:
+        check_new_bodies(core, __import__("refit"))
+        log("Hyst RB: downloads found, names told apart, refits named for them OK")
+    except AssertionError as e:
+        log("FAIL Hyst RB: %s" % (e,))
+        fails.append("new bodies")
     try:
         check_male_target(core, __import__("refit"))
         log(

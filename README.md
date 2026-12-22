@@ -658,6 +658,7 @@ python outfit_refitter.py --game-clothes t0_005 "trench coat" --body eve [--cove
 `--body`: the body to refit to; `--from`: the body the outfit is made for (`vanilla`, `angel`, `eve`; default
 `vanilla`); `--body-file TAG=FILE`: a body's `.archive` or download when it is not installed in the game;
 `slimthin` (SLIM THIN, Nexus 33451: one entry for its VTK and its KS-UV download) is not offered in the window yet;
+`rb` (Hyst RB "More Realistic Butt", Nexus 4420) is not offered in the window yet;
 `--game-clothes NAME ...`: clothes of the game itself, by a part of their name in `--list` or of an item's name in the
 game (`--new`: only those of patch 2.5); `--replace-own`: also refit and replace the outfit's own version for that body; `--copy-moves`: clothes move with the body. Bodies with the switch `weights_differ` (Ishtar, ELEGY, Songbird, Lush) always get it.
 
