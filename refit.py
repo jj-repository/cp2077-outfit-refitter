@@ -235,7 +235,7 @@ _SHAPE = {}
 
 def forget_bodies():
     """Empty every cache that holds body shapes (a body was read again from a changed body file)."""
-    for c in (_SHAPE, _FIELD, _SURF, _SUV, _BSKIN, _TREES, _TIPS, _CORR):
+    for c in (_SHAPE, _FIELD, _SURF, _SUV, _BSKIN, _TREES, _TIPS, _CORR, _TRIS):
         c.clear()
 
 
@@ -550,44 +550,41 @@ def stack_lift(need, foot, h, reach):
 def closest_on_triangles(X, A, B, C):
     """Barycentric (u, v, w) of the point of each triangle (A, B, C) closest to X (Ericson, Real-Time Collision
     Detection 5.1.5; vectorised over any leading shape)."""
-    ab, ac, ap = B - A, C - A, X - A
-    d1, d2 = (ab * ap).sum(-1), (ac * ap).sum(-1)
-    bp, cp = X - B, X - C
-    d3, d4 = (ab * bp).sum(-1), (ac * bp).sum(-1)
-    d5, d6 = (ab * cp).sum(-1), (ac * cp).sum(-1)
+    n = np.broadcast_shapes(X.shape, A.shape)
+    return np.stack(_closest(*([V[..., k] for k in range(3)] for V in (np.broadcast_to(X, n), A, B, C))), -1)
+
+
+def _closest(x, a, b, c):
+    """closest_on_triangles, every point as its three coordinate arrays -> u, v, w (one array per coordinate: 5 times
+    faster than (n, 3) arrays. Order of the sums and of the overrides: a refit must stay the same to the last bit)."""
+    dot = lambda p, q: p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+    less = lambda p, q: [i - j for i, j in zip(p, q)]
+    ab, ac = less(b, a), less(c, a)
+    p = less(x, a)
+    d1, d2 = dot(ab, p), dot(ac, p)
+    p = less(x, b)
+    d3, d4 = dot(ab, p), dot(ac, p)
+    p = less(x, c)
+    d5, d6 = dot(ab, p), dot(ac, p)
     va, vb, vc = d3 * d6 - d5 * d4, d5 * d2 - d1 * d6, d1 * d4 - d3 * d2
     den = va + vb + vc
     den = np.where(np.abs(den) < 1e-30, 1e-30, den)
     v, w = vb / den, vc / den
-    U = np.stack([1 - v - w, v, w], -1)
-    z, one = np.zeros_like(d1), np.ones_like(d1)
-    safe = lambda x: np.where(x == 0, 1e-30, x)
-    for (
-        m,
-        val,
-    ) in (  # edges, then corners (later ones win, as in the book's early returns)
-        ((vc <= 0) & (d1 >= 0) & (d3 <= 0), (d1 / safe(d1 - d3), 0)),
-        ((vb <= 0) & (d2 >= 0) & (d6 <= 0), (d2 / safe(d2 - d6), 1)),
-        (
-            (va <= 0) & (d4 - d3 >= 0) & (d5 - d6 >= 0),
-            ((d4 - d3) / safe(d4 - d3 + d5 - d6), 2),
-        ),
+    U = [1 - v - w, v, w]
+    e, f = d4 - d3, d5 - d6
+    for m, t, den, i, j in (  # edges, then corners (later ones win, as in the book's early returns)
+        ((vc <= 0) & (d1 >= 0) & (d3 <= 0), d1, d1 - d3, 0, 1),
+        ((vb <= 0) & (d2 >= 0) & (d6 <= 0), d2, d2 - d6, 0, 2),
+        ((va <= 0) & (e >= 0) & (f >= 0), e, e + d5 - d6, 1, 2),
     ):
-        t, e = val
-        cand = [
-            np.stack([1 - t, t, z], -1),
-            np.stack([1 - t, z, t], -1),
-            np.stack([z, 1 - t, t], -1),
-        ][e]
-        U[m] = cand[m]
-    for m, c in (
-        ((d1 <= 0) & (d2 <= 0), 0),
-        ((d3 >= 0) & (d4 <= d3), 1),
-        ((d6 >= 0) & (d5 <= d6), 2),
-    ):
-        U[m] = np.stack(
-            [one, z, z] if c == 0 else [z, one, z] if c == 1 else [z, z, one], -1
-        )[m]
+        m = np.nonzero(m)
+        s = den[m]
+        s[s == 0] = 1e-30
+        t = t[m] / s
+        U[3 - i - j][m], U[i][m], U[j][m] = 0, 1 - t, t
+    for m, i in (((d1 <= 0) & (d2 <= 0), 0), ((d3 >= 0) & (d4 <= d3), 1), ((d6 >= 0) & (d5 <= d6), 2)):
+        m = np.nonzero(m)
+        U[i][m], U[i - 1][m], U[i - 2][m] = 1, 0, 0
     return U
 
 
@@ -633,38 +630,92 @@ def read_index(d, j, b, ai):
     return np.frombuffer(d, dt, a["count"], start).astype(np.int64)
 
 
+_TRIS = {}  # skin_height: per body shape [its positions, triangle data (_tris), last answers]
+
+
+def forget_answers():
+    """Drop skin_height's kept answers (every fit starts without: they take up to 30 MB per shape)."""
+    for v in _TRIS.values():
+        v[2] = None
+
+
+def _tris(P, F):
+    """What _nearest needs of the triangles F: corners (9 rows), centre, unit normal, the furthest corner from the centre.
+    A sliver has no normal to rely on: 0 and inf, it is never ruled out."""
+    A, B, C = (P[F[:, i]] for i in range(3))
+    M, n = P[F].mean(1), np.cross(B - A, C - A)
+    a = np.linalg.norm(n, axis=1)
+    thin = a <= 0.01 * np.max([((B - A) ** 2).sum(1), ((C - A) ** 2).sum(1), ((C - B) ** 2).sum(1)], axis=0)
+    n[thin], a[thin] = 0, 1
+    r = np.linalg.norm(P[F] - M[:, None], axis=2).max(1)
+    r[thin] = np.inf
+    return np.hstack([A, B, C]).T.copy(), M.T.copy(), (n / a[:, None]).T.copy(), r
+
+
+def _nearest(X, d, ti, T):
+    """The closest point of the candidate triangles ti (n, k), d: distances of their centres, in their order (the first of
+    equally close ones counts) -> (triangle, barycentric weights, point, distance). Worked out only for triangles that
+    can be the closest: the plane and the circle round the centre lie nearer than the first centre."""
+    ABC, M, N, r = T
+    x = [X[:, i : i + 1] for i in range(3)]
+    p = sum((x[i] - M[i][ti]) * N[i][ti] for i in range(3)) ** 2
+    lb = np.maximum(np.sqrt(np.maximum(d * d - p, 0)) - r[ti], 0) ** 2 + p
+    i, j = np.nonzero(lb <= (d[:, :1] + 1e-6) ** 2)
+    t = ti[i, j]
+    x = X[i].T
+    c = ABC[:, t]
+    U = _closest(x, c[:3], c[3:6], c[6:])
+    c = [U[0] * c[m] + U[1] * c[3 + m] + U[2] * c[6 + m] for m in range(3)]
+    D = np.sqrt((x[0] - c[0]) ** 2 + (x[1] - c[1]) ** 2 + (x[2] - c[2]) ** 2)
+    n = np.arange(len(X))
+    best = np.nonzero(D == np.minimum.reduceat(D, np.searchsorted(i, n))[i])[0]
+    best = best[np.searchsorted(i[best], n)]
+    return t[best], np.stack(U, 1)[best], np.stack(c, 1)[best], D[best]
+
+
 def skin_height(X, tgt, k=24, faces=False):
     """Signed distance of points X to body tgt's surface (closest point on its triangles, among the k nearest by
     centre; sign from the interpolated normal) -> (height, closest skin point, unit direction away from the skin);
-    faces=True: also (the closest triangle's vertex indices into surface(tgt), barycentric weights of the point)."""
+    faces=True: also (the closest triangle's vertex indices into surface(tgt), barycentric weights of the point).
+    Answers are kept per shape (a fit asks for the same points dozens of times while it moves a few): each point has one
+    place in a table, by a hash of its bits; a newer one there takes the place."""
+    stop_here()
     P, N, F, tree = surface(tgt)
-    h, q, n = np.zeros(len(X)), np.zeros_like(X), np.zeros_like(X)
-    fv, bu = np.zeros((len(X), 3), np.int64), np.zeros((len(X), 3))
-    for s in range(
-        0, len(X), 20000
-    ):  # in blocks: the k candidate triangles per point take memory
-        stop_here()
-        x = X[s : s + 20000]
-        ti = tree.query(x, k=k)[1]
-        f = F[ti]
-        U = closest_on_triangles(x[:, None], P[f[..., 0]], P[f[..., 1]], P[f[..., 2]])
-        c = (U[..., None] * P[f]).sum(-2)
-        dd = np.linalg.norm(x[:, None] - c, axis=-1)
-        best = dd.argmin(1)
-        r = np.arange(len(x))
-        cq, u, fb = c[r, best], U[r, best], f[r, best]
-        nn = (u[:, :, None] * N[fb]).sum(1)
-        sg = np.sign(((x - cq) * nn).sum(1))
-        sg[sg == 0] = 1
-        d = x - cq
-        ln = np.linalg.norm(d, axis=1)
-        dirn = np.where(
-            (ln > 1e-7)[:, None], d / np.maximum(ln, 1e-12)[:, None] * sg[:, None], nn
-        )
-        h[s : s + 20000], q[s : s + 20000] = dd[r, best] * sg, cq
-        n[s : s + 20000] = dirn / np.linalg.norm(dirn, axis=1, keepdims=True)
-        fv[s : s + 20000], bu[s : s + 20000] = fb, u
-    return (h, q, n, fv, bu) if faces else (h, q, n)
+    kept = _TRIS.get((tgt, k))
+    if kept is None or kept[0] is not P:
+        kept = _TRIS[tgt, k] = [P, _tris(P, F), None]
+    if kept[2] is None or len(kept[2][0]) < min(len(X), 1 << 18):
+        n = 1 << min(max((2 * len(X)).bit_length(), 16), 18)
+        kept[2] = np.full((n, 3), -1, np.int64), np.zeros((n, 10)), np.zeros(n, np.int64)  # bits, answer, triangle (-1: a nan)
+    bits, ans, tri = kept[2]
+    B = np.ascontiguousarray(X, np.float64).view(np.int64).reshape(-1, 3)
+    at = (B.view(np.uint64) * np.array([0x9E3779B97F4A7C15, 0xC2B2AE3D27D4EB4F, 0x165667B19E3779F9], np.uint64)).sum(1)
+    at = (at >> np.uint64(65 - len(bits).bit_length())).astype(np.int64)
+    new = np.nonzero((bits[at] != B).any(1))[0]
+    A, t = ans[at], tri[at]
+    if len(new):
+        _, one, inv = np.unique(at[new], return_index=True, return_inverse=True)
+        one = new[one]
+        twin = (B[new] == B[one][inv]).all(1)
+        todo = np.sort(np.concatenate([one, new[~twin]]))  # (in the order of the garment: a little faster)
+        for s in range(0, len(todo), 2048):  # (small blocks stay in the processor's cache)
+            stop_here()
+            m = todo[s : s + 2048]
+            x = B[m].view(np.float64)
+            t[m], u, cq, dd = _nearest(x, *tree.query(x, k=k), kept[1])
+            nn = (u[:, :, None] * N[F[t[m]]]).sum(1)
+            sg = np.sign(((x - cq) * nn).sum(1))
+            sg[sg == 0] = 1
+            d = x - cq
+            ln = np.linalg.norm(d, axis=1)
+            dirn = np.where(
+                (ln > 1e-7)[:, None], d / np.maximum(ln, 1e-12)[:, None] * sg[:, None], nn
+            )
+            A[m] = np.column_stack([dd * sg, cq, dirn / np.linalg.norm(dirn, axis=1, keepdims=True), u])
+        A[new[twin]], t[new[twin]] = A[one[inv[twin]]], t[one[inv[twin]]]
+        bits[at[one]], ans[at[one]], tri[at[one]] = B[one], A[one], t[one]
+    h, q, n = A[:, 0].copy(), A[:, 1:4].astype(X.dtype), A[:, 4:7].astype(X.dtype)
+    return (h, q, n, F[t], A[:, 7:].copy()) if faces else (h, q, n)
 
 
 def crossings(inner, outer, tgt, reach=0.006):

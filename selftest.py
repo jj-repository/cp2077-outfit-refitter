@@ -922,6 +922,47 @@ def check_stop(core, refit):
         refit.surface = keep
 
 
+def check_nearest_skin(refit):
+    """skin_height leaves out triangles that can't be the closest and keeps answers: the same bits as working out every one of
+    the 24 candidates, on a bumpy skin with slivers and doubled triangles, for points near, far, twice and asked again."""
+    import numpy as np
+
+    rnd, keep = np.random.default_rng(3), refit.surface
+    x, y = (v.ravel() for v in np.meshgrid(np.linspace(-0.2, 0.2, 40), np.linspace(-0.2, 0.2, 40)))
+    P = np.c_[x, y, 0.03 * np.sin(20 * x) * np.cos(15 * y)] + rnd.normal(0, 0.001, (1600, 3))
+    q = np.array([i * 40 + j for i in range(39) for j in range(39)])
+    F = np.vstack([np.c_[q, q + 1, q + 40], np.c_[q + 1, q + 41, q + 40], np.c_[q, q + 1, q + 1][:50], np.c_[q, q + 1, q + 2][:300]])
+    F = np.vstack([F, F[:200]])
+    N = np.tile([0.0, 0.0, 1.0], (1600, 1))
+    tree = refit.cKDTree(P[F].mean(1))
+    refit.surface = lambda spec: (P, N, F, tree)
+    try:
+        X = np.vstack([P[F[::3]].mean(1) + rnd.normal(0, s, (len(F[::3]), 3)) for s in (0, 1e-4, 0.003, 0.05)] + [P])
+        X = np.vstack([X, X[::5]])
+        T = P[F[tree.query(X, k=24)[1]]]
+        U = refit.closest_on_triangles(X[:, None], T[:, :, 0], T[:, :, 1], T[:, :, 2])
+        C = (U[..., None] * T).sum(-2)
+        D = np.linalg.norm(X[:, None] - C, axis=-1)
+        r, best = np.arange(len(X)), D.argmin(1)
+        for Y, k in ((X, r), (X[::2], r[::2]), (X[::-1], r[::-1])):
+            h, c, _, fv, u = refit.skin_height(Y, "bumpy", faces=True)
+            b = best[k]
+            for a, w in ((np.abs(h), D[k, b]), (c, C[k, b]), (u, U[k, b]), (P[fv], T[k, b])):
+                assert np.array_equal(a, w), "another skin point than before: %d of %d" % ((a != w).any(tuple(range(1, a.ndim))).sum(), len(Y))
+    finally:
+        refit.surface = keep
+        refit._TRIS.clear()
+    import fit2
+
+    for lo, hi, n in ((-5, 5, 2), (0, 65536, 2), (-200000, 200000, 3), (-(2**40), 2**40, 3)):  # (the last: too wide to pack)
+        A = rnd.integers(lo, hi, (300, n))[rnd.integers(0, 300, 900)]
+        A = A if lo else np.vstack([A, [lo] * n, [hi - 1] * n]).astype(np.uint16)
+        for kw in ({}, dict(return_index=True, return_inverse=True), dict(return_counts=True)):
+            old, new = np.unique(A, axis=0, **kw), fit2._uniq(A, **kw)
+            for a, b in zip(old, new) if kw else ((old, new),):
+                assert np.array_equal(np.squeeze(a), np.squeeze(b)), "_uniq: other rows than np.unique"
+
+
 def check_bad_downloads(core, refit, gui):
     """A damaged download is reported before the body shapes are read, the others are still refit, in the list's
     order; and the window shows core's most common errors in its language."""
@@ -6508,6 +6549,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, core.ToolError) as e:
         log("FAIL 'Stop' during a fit: %s" % (e,))
         fails.append("stop")
+    try:
+        check_nearest_skin(__import__("refit"))
+        log("the fast search for the nearest skin finds the same points as the slow one OK")
+    except AssertionError as e:
+        log("FAIL nearest skin: %s" % (e,))
+        fails.append("nearest skin")
     try:
         check_bad_downloads(core, __import__("refit"), __import__("gui"))
         log("damaged downloads named before the long part, common errors in the window's language OK")

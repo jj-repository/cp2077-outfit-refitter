@@ -107,13 +107,13 @@ def _uniq(A, **kw):
     """np.unique(A, axis=0, **kw) of whole numbers: each row packed into one number, about 10 times faster."""
     if not len(A):
         return np.unique(A, axis=0, **kw)
-    lo = A.min(0)
-    n = [int(x) for x in A.max(0) - lo + 1]
+    lo = A.min(0).astype(np.int64)
+    n = [int(x) for x in A.max(0).astype(np.int64) - lo + 1]
     if float(np.prod(n, dtype=float)) > 4e18:
         return np.unique(A, axis=0, **kw)
     k = np.zeros(len(A), np.int64)
     for c, m in enumerate(n):
-        k = k * m + (A[:, c] - lo[c])
+        k = k * m + (A[:, c].astype(np.int64) - lo[c])
     out = np.unique(k, **kw)
     u, rest = (out[0], out[1:]) if kw else (out, ())
     rows = np.empty((len(u), len(n)), A.dtype)
@@ -438,31 +438,26 @@ LEG_LOW, SHIN = 0.10, 0.28  # m above the ground: below it a legs mesh does not 
 # and high-heel mesh lie up to 26 mm apart below 0.14 m, 5 mm at 0.2 m, none above 0.28 m); SHIN: for cloth on the foot
 FOOT_TOP = 0.14  # m: cloth at the skin below it covers the foot or ankle (on_foot)
 LEG_TOP = 0.54  # m above the ground: the legs meshes end below the knee (0.52 - 0.53); Songbird's go on to the hip
-_KEPT = {}  # height's last answers, (spec, number of points) -> [points, h, q, n, rim]; emptied by every fit
 
 
 def height(X, spec):
     """refit.skin_height with the open rims of the body shape handled: -> (height, skin point, direction away from
-    the skin, on the rim). Past a rim (the neck opening) the distance has no sign: it counts as above the skin.
-    Points that did not move since the last call for this shape keep their answer (a fit asks for the same garment
-    against every shown shape dozens of times while it moves a few vertices)."""
-    k = _KEPT.get((spec, len(X)))
-    if k is None:
-        k = _KEPT[spec, len(X)] = [np.full((len(X), 3), np.nan), np.zeros(len(X)), np.zeros((len(X), 3)), np.zeros((len(X), 3)), np.zeros(len(X), bool)]
-    m = np.nonzero((k[0] != X).any(1))[0]
-    if len(m):
-        h, q, n, fv, bu = R.skin_height(X[m], spec, faces=True)
-        rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
-        if is_legs(spec):  # (always one file)
-            # above the knee a legs mesh is no body: the full one is judged there. From Songbird's hip plates a skirt 2 mm
-            # over the hip counted as 54 mm inside and was pushed 69 mm out
-            off = (X[m, 1] > LEG_TOP) | (X[m, 1] < (SHIN if spec.endswith("|shin") else LEG_LOW))
-            h[off], rim = REACH, rim | off  # (nothing there, however near the mesh runs)
-        flip = rim & (h < 0)
-        h[flip], n[flip] = -h[flip], -n[flip]
-        for a, v in zip(k, (X[m], h, q, n, rim)):
-            a[m] = v
-    return tuple(a.copy() for a in k[1:])
+    the skin, on the rim). Past a rim (the neck opening) the distance has no sign: it counts as above the skin."""
+    if is_legs(spec):  # (always one file)
+        # above the knee a legs mesh is no body: the full one is judged there. From Songbird's hip plates a skirt 2 mm
+        # over the hip counted as 54 mm inside and was pushed 69 mm out
+        on = (X[:, 1] <= LEG_TOP) & (X[:, 1] >= (SHIN if spec.endswith("|shin") else LEG_LOW))
+        if not on.all():  # (nothing there, however near the mesh runs: REACH away, on the rim, no direction)
+            out = np.full(len(X), REACH), X.copy(), np.zeros_like(X), ~on
+            if on.any():
+                for a, v in zip(out, height(X[on], spec)):
+                    a[on] = v
+            return out
+    h, q, n, fv, bu = R.skin_height(X, spec, faces=True)
+    rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
+    flip = rim & (h < 0)
+    h[flip], n[flip] = -h[flip], -n[flip]
+    return h, q, n, rim
 
 
 def is_legs(spec):
@@ -1080,7 +1075,6 @@ def face_floors(Y, Fw, shown, want, cand, hs0, kept):
         new = c[(at[c] != Y[T[c]]).any((1, 2))]
         if len(new):
             h, _, _, rim = height(np.einsum("sk,fkd->fsd", _FS, Y[T[new]]).reshape(-1, 3), s)
-            _KEPT.pop((s, len(h)), None)  # sample points: kept here, per triangle
             at[new], hk[new] = Y[T[new]], np.where(rim, 1.0, h).reshape(len(new), -1)
         d = np.where(hs0[c] > 0, fl[c] - hk[c], 0.0)
         need = (d[:, :, None] * share[None]).max(1)  # (triangles, 3)
@@ -1485,7 +1479,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
-    _KEPT.clear()
+    R.forget_answers()
     cut = np.cumsum([len(P) for P in Ps])[:-1]
     X0 = np.vstack(Ps)
     F = None
