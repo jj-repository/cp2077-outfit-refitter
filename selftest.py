@@ -2266,6 +2266,74 @@ def check_groups(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_one_call(core, refit):
+    """All .ent / .app files of a mod with very many folders are read with one WolvenKit call, also files of the same
+    name. A normal outfit is read as before, a call per folder with its .ent files first.
+    A file it dies at costs only itself, 'Stop' ends it."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_ser_")
+    keep, calls, order, cancel = refit.run, [], [], threading.Event()
+
+    def run(args, game=None, ok=None, tick=None):
+        core.stop_here()
+        assert args[1:3] == ["convert", "serialize"] and len(" ".join(args)) < 1000, args
+        calls.append(args[3])
+        what = args[3]
+        for f in [what] if os.path.isfile(what) else sorted(glob.glob(os.path.join(what, "**", "*.*"), recursive=True)):
+            if not f.endswith((".ent", ".app")):
+                continue
+            with open(f) as h, open(f + ".json", "w") as o:
+                text = h.read()
+                o.write('{"cut' if "bad" in text else json.dumps(text))
+            if "bad" in text:
+                raise RuntimeError("died")
+            tick()
+        order.append([f[-4:] for f in sorted(os.listdir(what)) if f.endswith((".ent", ".app"))])
+
+    refit.run = run
+    try:
+        src = os.path.join(t, "src")
+        for i in range(refit.MANY_FOLDERS + 1):
+            os.makedirs(os.path.join(src, "d%d" % i))
+            for n in "app.app", "mesh.ent", "mesh.app", "x.mesh":
+                with open(os.path.join(src, "d%d" % i, n), "w") as f:
+                    f.write("%d %s" % (i, n))
+        for bad, n in ((), 1), ({(7, "mesh.ent"), (50, "app.app")}, 8):
+            for i, name in {(7, "mesh.ent"), (50, "app.app")}:
+                with open(os.path.join(src, "d%d" % i, name), "w") as f:
+                    f.write("bad" if (i, name) in bad else "%d %s" % (i, name))
+            js = os.path.join(t, "js%d" % n)
+            os.makedirs(js)
+            calls.clear()
+            unread = refit.serialize_all(src, js, "wk", "g")
+            assert sorted(unread) == sorted(x for _, x in bad) and len(calls) <= n, (unread, calls)
+            got = {os.path.relpath(p, js): json.load(open(p)) for p in glob.glob(os.path.join(js, "**", "*.json"), recursive=True)}
+            assert got == {os.path.join("d%d" % i, x + ".json"): "%d %s" % (i, x) for i in range(refit.MANY_FOLDERS + 1) for x in ("app.app", "mesh.ent", "mesh.app") if (i, x) not in bad}
+            assert sorted(os.listdir(t)) == sorted({"src", "js1", "js%d" % n}) and not glob.glob(os.path.join(src, "**", "*.json"), recursive=True)
+        assert all(x == sorted(x, reverse=True) for x in order) and order, "the .ent files come first: they spell out the .app files' paths"
+        shutil.rmtree(os.path.join(src, "d0"))  # as many folders as a normal outfit may have
+        done, group = [], refit.run_group
+        refit.run_group = lambda args, out, game, tick=None: done.append(args(list(out))) or list(out)
+        try:
+            assert refit.serialize_all(src, js, "wk", "g") == []
+        finally:
+            refit.run_group = group
+        assert sorted(done) == sorted(
+            ["wk", "convert", "serialize", *(os.path.join(src, "d%d" % i, x) for x in ("mesh.ent", "app.app", "mesh.app")), "-o", os.path.join(js, "d%d" % i)]
+            for i in range(1, refit.MANY_FOLDERS + 1)
+        ), done[:2]
+        core._JOB.cancel = cancel
+        cancel.set()
+        try:
+            refit.serialize_all(src, js, "wk", "g")
+            assert False, "'Stop' was ignored"
+        except core.ToolError:
+            pass
+    finally:
+        core._JOB.cancel = None
+        refit.run = keep
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_cut_off(core):
     """The tool is killed at every step of an install over an older refit and of an uninstall: the next start leaves either
     everything as before or the finished change, no .old / .new, and touches nothing that isn't its own."""
@@ -6457,6 +6525,7 @@ def quick_checks(core, rdar, log, fails):
         fails.append("notes")
     try:
         check_groups(core, __import__("refit"))
+        check_one_call(core, __import__("refit"))
         log("several files per WolvenKit call OK")
     except (AssertionError, OSError) as e:
         log("FAIL several files per WolvenKit call: %s" % (e,))

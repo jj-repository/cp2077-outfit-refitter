@@ -2942,15 +2942,20 @@ def attach_soft(runs, log, tick=lambda n: None):
     import fit2
 
     hard = {t: r[2].get("hard", 0.0) for t, r in runs.items()}
+    held = {}  # a hard part's points before and after, read once
+    for t, h in hard.items():
+        if h >= 0.9:
+            A0 = glb_points(runs[t][0][0])
+            held[t] = A0, glb_points(runs[t][0][1]), A0.min(0), A0.max(0)
     for n, (t, (args, more, _, judge)) in enumerate(runs.items()):
         tick(n)
         if hard[t] >= 0.5:
             continue
-        tree = cKDTree(glb_points(args[0]))
+        S0 = glb_points(args[0])
+        tree, lo, hi = cKDTree(S0), S0.min(0) - fit2.ATTACH, S0.max(0) + fit2.ATTACH
         Pa, Da = [], []
-        for t2, (a2, _, _, _) in runs.items():
-            if t2 != t and hard[t2] >= 0.9:
-                A0, A1 = glb_points(a2[0]), glb_points(a2[1])
+        for t2, (A0, A1, a, b) in held.items():
+            if t2 != t and (a <= hi).all() and (b >= lo).all():  # else it is too far away to touch it
                 near = tree.query(A0)[0] < fit2.ATTACH
                 Pa.append(A0[near])
                 Da.append(A1[near] - A0[near])
@@ -2977,12 +2982,85 @@ def attach_soft(runs, log, tick=lambda n: None):
 GS_ADDON = re.compile(r"garment[ _-]?support|(^|[^a-z])gs([^a-z]|$)", re.I)
 
 
+# ponytail: all mods could be read in one call (5 - 20 times faster), but it finds more names than a call per folder (the
+# .app and the .ent files of a mod in different folders), so a refit could come out differently. Of 359 clothing archives
+# the one with the most folders has 18.
+MANY_FOLDERS = 100
+
+
 def one_by_one(files, od, wk, game, tick=None):
     """Serialize a folder's .ent / .app files into od with few WolvenKit calls. -> those still to do one at a time."""
     os.makedirs(od, exist_ok=True)
     out = {f: os.path.join(od, os.path.basename(f) + ".json") for f in files}
     done = run_group(lambda fs: [wk, "convert", "serialize", *fs, "-o", od], out, game, tick)
     return [f for f in files if f not in done]
+
+
+def serialize_all(src, js, wk, game, tick=lambda n: None):
+    """Every .ent / .app file in folder src as JSON in js, which mirrors src (two .app files of the same name don't overwrite each other).
+    -> names of those WolvenKit can't read. A folder at a time; with more than MANY_FOLDERS all in one WolvenKit call,
+    as starting it takes longer than hundreds of files ('Wear NPC Clothing', 1,900 folders: minutes instead of 3 hours).
+    That call reads them from one folder of numbered links, the .ent files first: a path stored as a number only gets
+    its name when a file read before in the same call spells it out. When the call dies, what it did is kept and it goes
+    on behind the file it died at, which is tried once more alone."""
+    files = [f for end in ("ent", "app") for f in glob.glob(os.path.join(src, "**", "*." + end), recursive=True)]
+    folders = {}
+    for f in files:
+        folders.setdefault(os.path.join(js, os.path.dirname(os.path.relpath(f, src))), []).append(f)
+    if len(folders) <= MANY_FOLDERS:
+        say, unread = lambda: tick(lambda: count_files(js, ".json")), []
+        for od, f in ((od, f) for od, fs in folders.items() for f in one_by_one(fs, od, wk, game, say)):
+            try:
+                run([wk, "convert", "serialize", f, "-o", od], game, tick=say)
+            except RuntimeError:
+                unread.append(os.path.basename(f))
+        return unread
+    to = {f: os.path.join(js, os.path.relpath(f, src) + ".json") for f in files}
+    todo, alone, tmp = files, [], js.rstrip("\\/") + "_links"
+
+    def read(fs):
+        """-> did WolvenKit get through?"""
+        shutil.rmtree(tmp, ignore_errors=True)
+        os.makedirs(tmp)
+        at = {}
+        for i, f in enumerate(fs):
+            link = os.path.join(tmp, "%06d%s" % (i, f[-4:].lower()))
+            at[f] = link + ".json"  # WolvenKit writes each beside its file
+            try:
+                os.link(f, link)
+            except OSError:  # a disk without links
+                shutil.copy(f, link)
+        had = len(files) - len(fs)
+        ok = True
+        try:
+            run([wk, "convert", "serialize", tmp, "-r", r"\.(ent|app)$"], game,
+                tick=lambda: tick(lambda: had + count_files(tmp, ".json")))
+        except (RuntimeError, ToolError):  # ToolError: it took too long
+            stop_here()
+            ok = False
+        for f, p in at.items():
+            if os.path.isfile(p):
+                try:
+                    if not ok:  # the one it was writing may be cut short
+                        with open(p, encoding="utf-8") as h:
+                            json.load(h)
+                    os.makedirs(os.path.dirname(to[f]), exist_ok=True)
+                    os.replace(p, to[f])
+                except ValueError:
+                    os.remove(p)
+        return ok
+
+    while todo:
+        ok = read(todo)
+        todo = [f for f in todo if not os.path.isfile(to[f])]
+        if ok:
+            break
+        alone += todo[:1]
+        todo = todo[1:]
+    for f in alone + todo:
+        read([f])
+    shutil.rmtree(tmp, ignore_errors=True)
+    return [os.path.basename(f) for f in files if not os.path.isfile(to[f])]
 
 
 def export_meshes(files, d, wk, game, log=lambda m: None, progress=lambda f: None):
@@ -3253,25 +3331,17 @@ def refit_mod(
         log("No clothing meshes in this mod.")
         return None
     # ArchiveXL dynamic families: paths are hashed in the binary files, WolvenKit resolves them when serializing
-    dyn, unread = set(), []
+    dyn = set()
     js = os.path.join(work, "json")
     os.makedirs(js, exist_ok=True)
-    folders = {}  # mirrored: two .app files of the same name don't overwrite each other
-    for f in glob.glob(os.path.join(src, "**", "*.ent"), recursive=True) + glob.glob(
-        os.path.join(src, "**", "*.app"), recursive=True
-    ):
-        folders.setdefault(os.path.join(js, os.path.dirname(os.path.relpath(f, src))), []).append(f)
-    say = step(log, STEPS[2], sum(map(len, folders.values())), progress, 0.05, 0.1)
-    tick = lambda: say(lambda: count_files(js, ".json"))
-    for od, f in ((od, f) for od, fs in folders.items() for f in one_by_one(fs, od, wk, game, tick)):
-        try:
-            run([wk, "convert", "serialize", f, "-o", od], game, tick=tick)
-        except RuntimeError:
-            unread.append(os.path.basename(f))
+    unread = serialize_all(src, js, wk, game, step(log, STEPS[2], count_files(src, (".ent", ".app")), progress, 0.05, 0.1))
     for f in glob.glob(os.path.join(js, "**", "*.json"), recursive=True):
+        text = open(f, encoding="utf-8", errors="ignore").read()
+        if "{body}" not in text and not (cross and "{gender}" in text):
+            continue  # most files: the search below is slow
         for m in re.finditer(
             r"\*?[A-Za-z0-9_\\/.\-{}]+\{%s\}[A-Za-z0-9_\\/.\-{}]*\.mesh" % ("(?:body|gender)" if cross else "body"),
-            open(f, encoding="utf-8", errors="ignore").read(),
+            text,
         ):
             dyn.add(norm_path(m.group()))
     shape_tags = shapes_by_mesh(js)
