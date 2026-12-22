@@ -3,7 +3,7 @@ r"""Outfit Refitter: refit Cyberpunk 2077 clothing mods to the body mod you use.
 outfit_refitter.py [outfit ...]                      open the window (files dropped on the exe are pre-added)
 outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file TAG=FILE] [--install] [--out DIR]
                    [--game DIR] [--replace-own] [--copy-moves] [--zip] [--chest-room MM] [--butt-room MM]
-                   [--pasties-shift MM]
+                   [--pasties-shift MM] [--chest-shape natural|normal]
     --body: the body to refit to, --from: the body the outfit is made for (vanilla, angel, eve; default vanilla),
     --body-file: a body's .archive or download when it is not installed in the game,
     --replace-own: also refit parts the outfit already has a version for that body of, and replace that version,
@@ -11,7 +11,10 @@ outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file 
     --zip: also pack each refit into its own zip for Vortex / Mod Organizer 2,
     --chest-room: room at the chest in mm, -2 .. +6 (positive = looser, negative = tighter; default 0),
     --butt-room: room at the butt in mm, -2 .. +6 (the same as --chest-room, around the butt),
-    --pasties-shift: move pasties (small chest pieces) along the skin, -30 .. +30 mm (positive = up; default 0).
+    --pasties-shift: move pasties (small chest pieces) along the skin, -30 .. +30 mm (positive = up; default 0),
+    --chest-shape: natural = fit the tops to the body's natural chest and let the game show it, normal = use the body's
+    normal chest also for outfits made for another chest shape (default: what the outfit asks for). With it, --from may
+    be the same body as --body: only the tops whose chest shape changes are refit.
 outfit_refitter.py --selftest ...                    see selftest.py
 outfit_refitter.py --version
 In the windowed .exe, --refit / --selftest / --version output goes to %TEMP%\OutfitRefitter_console.log.
@@ -29,12 +32,15 @@ def cli_refit(a):
     s = core.load_settings()
     game = opt(a, "--game") or s.get("game") or core.find_game()
     tag = opt(a, "--body", "angel")
-    valued = ("--game", "--body", "--out", "--from", "--body-file", "--chest-room", "--butt-room", "--pasties-shift")
+    valued = ("--game", "--body", "--out", "--from", "--body-file", "--chest-room", "--butt-room", "--pasties-shift", "--chest-shape")
     files = [
         x
         for i, x in enumerate(a)
         if not x.startswith("--") and (i == 0 or a[i - 1] not in valued)
     ]
+    chest = opt(a, "--chest-shape", "")
+    if chest not in core.CHEST_SHAPES:
+        raise core.ToolError("--chest-shape is 'natural' or 'normal', not '%s'." % chest)
     body_files = dict(s.get("body_archive", {}))
     body_files.update(x.split("=", 1) for x in opt_all(a, "--body-file"))
     res = core.run_batch(
@@ -52,6 +58,7 @@ def cli_refit(a):
         chest_room=core.chest_room_value(True, opt(a, "--chest-room", "0")),
         pasties_shift=core.pasties_value(True, opt(a, "--pasties-shift", "0")),
         butt_room=core.chest_room_value(True, opt(a, "--butt-room", "0")),
+        chest=chest,
     )
     print("\nResult for each outfit:")
     for r in res:

@@ -2434,12 +2434,11 @@ MESH_PATH = re.compile(r"\*?[A-Za-z0-9_\\/.\-{}]+\.mesh")
 ENT_PATH = re.compile(r"\*?[A-Za-z0-9_\\/.\-{}]+\.ent\b")
 
 
-def shapes_by_mesh(js):
-    """{mesh path as written in the outfit (lower case, {body} kept): chest shape tag} from the serialized .app /
-    .ent JSON in folder js: every appearance with a visual tag like hyst_boobs_squish makes the body mod show that
-    chest shape while it is worn (the body's .xl hides the normal chest, shows the add-on). The appearance's meshes
-    are its own components and those of the mesh .ent files it names as parts."""
-    ents, out = {}, {}
+def appearances(js):
+    """Every appearance with a visual tag list in the serialized .app / .ent JSON in folder js, as (JSON file, its
+    content, the appearance, function -> its mesh paths as written). The appearance's meshes are its own components
+    and those of the mesh .ent files it names as parts."""
+    ents = {}
     files = glob.glob(os.path.join(js, "**", "*.json"), recursive=True)
     for f in files:  # mesh .ent (relative path as the game writes it) -> its mesh paths
         if f.lower().endswith(".ent.json"):
@@ -2449,28 +2448,100 @@ def shapes_by_mesh(js):
             )
             ents[rel] = MESH_PATH.findall(txt)
 
+    def meshes_of(o):
+        txt = json.dumps(o).replace("\\\\", "\\")
+        found = MESH_PATH.findall(txt)
+        for e in ENT_PATH.findall(txt):
+            found += ents.get(e.lstrip("*").replace("/", "\\").lower(), [])
+        return found
+
     def walk(o):
         if isinstance(o, dict):
             if "visualTags" in o:
-                tags = SHAPE_TAG.findall(json.dumps(o["visualTags"]))
-                if tags:
-                    txt = json.dumps(o).replace("\\\\", "\\")
-                    found = MESH_PATH.findall(txt)
-                    for e in ENT_PATH.findall(txt):
-                        found += ents.get(e.lstrip("*").replace("/", "\\").lower(), [])
-                    for m in found:
-                        out.setdefault(norm_mesh(m), tags[0])
+                yield o
             for v in o.values():
-                walk(v)
+                yield from walk(v)
         elif isinstance(o, list):
             for v in o:
-                walk(v)
+                yield from walk(v)
 
     for f in files:
         try:
-            walk(json.load(open(f, encoding="utf-8", errors="ignore")))
+            doc = json.load(open(f, encoding="utf-8", errors="ignore"))
         except ValueError:
-            pass
+            continue
+        for o in walk(doc):
+            yield f, doc, o, lambda o=o: meshes_of(o)
+
+
+def shapes_by_mesh(js):
+    """{mesh path as written in the outfit (lower case, {body} kept): chest shape tag} from the serialized .app /
+    .ent JSON in folder js: every appearance with a visual tag like hyst_boobs_squish makes the body mod show that
+    chest shape while it is worn (the body's .xl hides the normal chest, shows the add-on)."""
+    out = {}
+    for _, _, o, found in appearances(js):
+        tags = SHAPE_TAG.findall(json.dumps(o["visualTags"]))
+        for m in found() if tags else ():
+            out.setdefault(norm_mesh(m), tags[0])
+    return out
+
+
+def names_mesh(pat, rel, xls):
+    """Does path pat of an appearance (norm_mesh; may hold ArchiveXL tokens) mean mesh rel for one of the {body} names xls?"""
+    if "{" not in pat:
+        return pat == rel.lower()
+    rx = re.escape(pat).replace(re.escape("{body}"), "(%s)" % "|".join(map(re.escape, xls)))
+    return bool(re.fullmatch(re.sub(r"\\\{\w+\\\}", "[a-z0-9_]+", rx), rel.lower()))
+
+
+def on_chest(pts, src):
+    """Does a garment (points pts, made for body shape src) cover the chest?"""
+    d = cKDTree(breast_tips(src)).query(pts)[0]
+    return int((d < 0.12).sum()) >= 20
+
+
+def retag(js, src, pack, want, meshes, xls, wk, game, tmp):
+    """'Chest shape': the game shows the chest an appearance's visual tag names, so the refit of an outfit whose chest
+    shape was changed carries the outfit's .app / .ent files again with that tag. Every appearance in js that shows one
+    of meshes gets the chest tag want (None: no chest tag, the body's normal chest); other tags stay. The changed
+    files go from their folder src to pack. xls: the bodies' {body} names. -> the changed files' paths.
+    Raises ToolError when a file read back after writing isn't exactly the outfit's with the new tags."""
+    docs = {}
+    for f, doc, o, found in appearances(js):
+        have = o["visualTags"]
+        tags = have.get("tags") if isinstance(have, dict) else None
+        if tags is None:
+            continue
+        keep = [t for t in tags if not SHAPE_TAG.search(json.dumps(t))]
+        new = keep + ([{"$type": "CName", "$storage": "string", "$value": want}] if want else [])
+        if new == tags:
+            continue
+        if any(names_mesh(k, m, xls) for k in set(map(norm_mesh, found())) for m in meshes):
+            have["tags"] = new
+            docs[f] = doc
+    out = []
+    for n, (f, doc) in enumerate(docs.items()):
+        rel = os.path.relpath(f, js)[: -len(".json")]
+        d = os.path.join(tmp, str(n))
+        os.makedirs(os.path.join(d, "back"))
+        jf = os.path.join(d, os.path.basename(f))
+        with open(jf, "w", encoding="utf-8") as h:
+            json.dump(doc, h)
+        try:
+            run([wk, "convert", "deserialize", jf, "-o", d], game)
+            got = jf[: -len(".json")]
+            run([wk, "convert", "serialize", got, "-o", os.path.join(d, "back")], game)
+            back = json.load(open(os.path.join(d, "back", os.path.basename(f)), encoding="utf-8"))
+        except (RuntimeError, OSError, ValueError):
+            back = {}
+        if back.get("Data") != doc["Data"]:
+            raise ToolError(
+                "the outfit's file %s could not be changed safely, so no file was written. Set 'Chest shape' back to "
+                "'Automatic' for this outfit." % os.path.basename(rel)
+            )
+        os.makedirs(os.path.dirname(os.path.join(pack, rel)), exist_ok=True)
+        shutil.copy(got, os.path.join(pack, rel))
+        out.append(rel)
     return out
 
 
@@ -2734,6 +2805,7 @@ def refit_mod(
     incomplete=None,
     warnings=None,
     butt_room=0,
+    chest="",
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
     incomplete: a list that gets a line for every part that was left out although it belongs to the refit (it could
@@ -2751,6 +2823,11 @@ def refit_mod(
     (fit2.chest_pieces) slide that far along the skin; the log names them (fit 2.0 only).
     butt_room: 'Adjust room at the butt' in mm (-2 .. +6), the same around the butt (fit2.chest_room with
     butt_tips).
+    chest: 'Chest shape': "" = the shape the outfit's own files ask for; "natural" = tops are fit to the body's natural
+    chest (bodies.json 'uncovered') and the game shows it while they are worn; "normal" = the body's normal chest, also
+    for an outfit that asks for another shape. The refit then holds the outfit's .app files with the changed tag
+    (retag), and the outfit's own version for tgt is refit too. Only with a choice may src_body be tgt: just the tops
+    whose shape changes are refit.
     -> path of the written refit archive, or None if nothing needed a refit.
     Raises ToolError when nothing could be refit or the final safety check fails."""
     # A body that bends elsewhere than the game's (bodies.json 'weights_differ') needs its own weights on the clothes
@@ -2760,6 +2837,7 @@ def refit_mod(
     if not copy_moves and bodies()["bodies"][tgt].get("weights_differ"):
         copy_moves = True
         log("Clothes move with the body: used although it is off, %s bends differently from the game's body." % bodies()["bodies"][tgt]["name"])
+    chest = chest if bodies()["bodies"][tgt].get("uncovered") else ""
     sx, tx = xl_name(src_body), xl_name(tgt)
     # fit2.fit's room: a plain number (the chest) as before, (chest, butt) only when the butt is adjusted
     room = (chest_room / 1000.0, butt_room / 1000.0) if butt_room else chest_room / 1000.0
@@ -2825,6 +2903,9 @@ def refit_mod(
         ):
             dyn.add(norm_path(m.group()))
     shape_tags = shapes_by_mesh(js)
+    # 'natural' needs an appearance of the outfit's own to hold the tag
+    shown_by = {norm_mesh(m) for _, _, _, found in appearances(js) for m in found()} if chest == "natural" else ()
+    changed = set()  # meshes refit for another chest shape than the outfit asks for
     xl = xl_info(xl_files(origin or arcs, set(meshes)), log)
     # only a real file counts as the outfit's own version for the target body. A path its .xl merely links to
     # another body's mesh (..._angel -> ..._ebb) is refit like a missing one: the real file takes the link's place
@@ -2835,7 +2916,7 @@ def refit_mod(
         else " (tick 'Replace the outfit's own version' to refit it anyway)",
     )
     g = "m" if male_body(tgt) else "w"
-    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own, own_version, g)
+    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own or bool(chest), own_version, g)
     if unread:
         w = unread_warning(unread, jobs, skipped)
         log("Warning: " + w)
@@ -2933,7 +3014,7 @@ def refit_mod(
         % (len(jobs), body_name(src_body), body_name(tgt))
     )
     replaced = [t for s, t in jobs if s != t and t in meshes]
-    if replaced:
+    if replaced and (replace_own or not chest):  # (a chest choice replaces only tops, each named below)
         log(
             "  replacing the outfit's own %s version of: %s"
             % (body_name(tgt), ", ".join(os.path.basename(t) for t in replaced))
@@ -2999,7 +3080,7 @@ def refit_mod(
 
         c_src, c_tgt = (
             shape_cage(cages[src_body], src_body, tag),
-            shape_cage(cages[tgt], tgt, tag),
+            shape_cage(cages[tgt], tgt, None if chest == "normal" else tag),
         )
         # untagged (the game's own chest): also clear the uncovered chest (the character creator's 'Big' chest).
         # In game both show under clothes (Angel: the natural chest is lower at the bottom, the normal one fuller at
@@ -3014,7 +3095,7 @@ def refit_mod(
                 "  Fit to both of %s's chest shapes (under clothes and bare), with extra room under the breasts"
                 % body_name(tgt)
             )
-        if tag and (c_src != cages[src_body] or c_tgt != cages[tgt]):
+        if not chest and tag and (c_src != cages[src_body] or c_tgt != cages[tgt]):
             log(
                 "  %s: the outfit switches the chest to its '%s' shape; fit to that shape%s"
                 % (
@@ -3044,6 +3125,33 @@ def refit_mod(
             except Exception:
                 skipped.append((s, "WolvenKit can't read this mesh"))
                 continue
+        if chest == "natural" and on_chest(pts, c_src):
+            nat = bodies()["bodies"][tgt]["uncovered"]
+            c = shape_cage(cages[tgt], tgt, nat)
+            if c == cages[tgt] or not any(names_mesh(k, m, (sx, tx)) for k in shown_by for m in (s, t)):
+                w = "%s: 'Chest shape: natural' is not possible, %s; it was refit as with 'Automatic'" % (
+                    os.path.basename(t),
+                    "your version of %s has no natural chest" % body_name(tgt)
+                    if c == cages[tgt]
+                    else "the outfit has no file that can tell the game to show that chest",
+                )
+                log("  " + w)
+                if warnings is not None:
+                    warnings.append(w)
+            else:
+                c_tgt, also = c, None
+                if tag != nat:
+                    changed.add(t)
+                    log("  %s: fit to %s's natural chest ('Chest shape'); the game shows it while this is worn" % (os.path.basename(t), body_name(tgt)))
+        elif chest == "normal" and shape_cage(cages[tgt], tgt, tag) != cages[tgt]:
+            changed.add(t)
+            log("  %s: fit to %s's normal chest ('Chest shape') instead of the '%s' shape the outfit asks for" % (os.path.basename(t), body_name(tgt), tag.replace("hyst_boobs_", "")))
+        if src_body == tgt and c_src == c_tgt:
+            skipped.append((s, "nothing to change for the chest shape you picked"))
+            continue
+        if chest and not replace_own and s != t and t in meshes and t not in changed:
+            skipped.append((t, own_version))
+            continue
         stem = os.path.splitext(os.path.basename(s))[0]
         if (
             "_fpp" in stem.lower()
@@ -3223,6 +3331,10 @@ def refit_mod(
     for s, why in skipped:
         log("  skipped %s: %s" % (os.path.basename(s), why))
     failed = failed_pieces(skipped)
+    changed &= {t for _, t in done}
+    retagged = retag(js, src, pack, bodies()["bodies"][tgt]["uncovered"] if chest == "natural" else None, changed, (sx, tx), wk, game, os.path.join(work, "tags")) if changed else []
+    if retagged:
+        log("  the chest shape is set in: %s" % ", ".join(os.path.basename(x) for x in retagged))
     if not done:
         if failed:
             raise ToolError("none of the meshes could be refit (see the list above).")
@@ -3232,7 +3344,7 @@ def refit_mod(
         incomplete.extend("%s keeps its old shape: %s" % (os.path.basename(s), why) for s, why in failed)
     static = any(
         s == t or t in meshes for s, t in done
-    )  # an existing path is replaced: load first
+    ) or bool(retagged)  # an existing path is replaced: load first
     tmp = os.path.join(work, "packout")
     os.makedirs(tmp, exist_ok=True)
     run([wk, "pack", pack, "-o", tmp], game, ok="Finished packing")

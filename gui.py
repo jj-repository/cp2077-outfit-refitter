@@ -172,6 +172,11 @@ Steps, in order
 6. Install: tick 'Install into the game when done' if the tool should put the refit straight into your game. If the original outfit is not in your game yet, the tool installs it too, from the same download. Leave it unticked to only save the file in the output folder; then nothing goes into your game.
    Some outfit downloads already contain a ready-made version for the body you picked under 'Your body mod' (for example an Angel version made by the outfit's author). The tool leaves that version alone and only refits the parts that have none. If the author's version doesn't fit well (for example it clips), tick 'Replace the outfit's own version': the tool then refits those parts too, and its version is used instead. Uninstall the refit to get the outfit's own version back.
    'Make clothes move with the body': tight clothes then follow the body exactly when V moves, also with rig or breast physics mods (the log tells you if you have such mods). Loose parts like a hanging skirt keep their own movement. It's on by default; untick it only if a part moves wrong (for example a skirt sticks to the legs).
+   'Chest shape': which chest the game shows while the outfit is worn. It belongs to the outfits selected in the list, like 'Outfit made for', and the tool remembers it for each outfit. It is only active for a body mod with a second chest shape (Angel, EVE and the EBB bodies).
+   - Automatic: what the outfit asks for. Right for most outfits.
+   - Natural chest: tops are refit to your body's natural chest, as it looks without clothes, and the game shows that shape while they are worn. For tops you want in a 'natural state' version.
+   - Normal chest: your body's normal chest under clothes, also for an outfit that was made for the natural (or squished) chest.
+   With Natural or Normal the tool also refits the outfit's own version of a top for your body when that one has the other chest. If the outfit already fits your body and only the chest should change, set 'Outfit made for' to your body mod.
    'Adjust room at the chest': only for when the chest still pokes through after a refit, or a top sits too loose there. Tick it, pick a value from -2.0 to +6.0 mm and refit the outfit again. Plus makes the clothing looser over the chest, minus makes it tighter than the tool's normal fit; nothing else changes. Tighter can clip when V moves. Unticked, or 0.0, is the normal fit.
    'Adjust room at the butt': only for when the butt still pokes through after a refit, or the clothing sits too loose there. Tick it, pick a value from -2.0 to +6.0 mm and refit the outfit again. Plus makes the clothing looser over the butt, minus makes it tighter than the tool's normal fit; nothing else changes. Tighter can clip when V moves. Unticked, or 0.0, is the normal fit.
    'Move pasties up / down': only for pasties and other small pieces that sit on the breast. If they sit too high or too low after a refit, tick it, pick how far to move them (from -30 to +30 mm, plus is up) and refit again. They slide along the skin and stay as close to it as before; tops, bras and everything else are not changed. The log says which pieces were moved. Unticked, or 0, is the normal place.
@@ -193,7 +198,7 @@ Good to know
 - If something is skipped (for example glasses or props), the log says so; the rest of the outfit is still refit.
 - Outfits with several layers (for example a top, a shirt and a jacket): the tool keeps each layer 1 mm above the one under it, so the shirt doesn't poke through the jacket. It knows the order from the outfit's own files (when the outfit uses ArchiveXL outfit slots such as TorsoUnder / TorsoMiddle / TorsoOuter). Add the outfit's download, not only its .archive, so the tool can read them.
 - Chest size: Hyst tells you to set V's chest size ('Breast') to 'Big' for Angel and EVE. With 'Big', the game shows the bare chest shape also under clothes, together with the normal one. Refits fit both shapes and leave a little more room under the breasts, so nothing pokes through, also when V moves. With another chest size, tops can sit a little looser under the breasts.
-- Some outfits switch Angel's or EVE's chest to a different shape while they're worn ('natural' or 'squish', Hyst's shape add-ons). The tool sees that and fits those outfits to that shape; the log says so.
+- Some outfits switch Angel's or EVE's chest to a different shape while they're worn ('natural' or 'squish', Hyst's shape add-ons). The tool sees that and fits those outfits to that shape; the log says so. With 'Chest shape' you can pick another one.
 - A download with several colours of the same clothes: the tool refits the colour installed in your game (or the first one, and says so).
 - Parts with cloth physics (some skirts and coats) stay unchanged, because changing them can crash the game. They may clip a little.
 - Layered outfits: when something is worn over a piece, the game squashes that piece toward the body. The tool fits that squashed shape to your body too.
@@ -364,7 +369,7 @@ class App:
         )
         for row, label, var, info, role in (
             (2, "Outfit made for:", self.src, self.src_info, "src"),
-            (4, "Your body mod:", self.body, self.body_info, "body"),
+            (5, "Your body mod:", self.body, self.body_info, "body"),
         ):
             ttk.Label(f, text=T(label)).grid(
                 row=row, column=0, sticky="w", pady=(6, 0)
@@ -379,16 +384,26 @@ class App:
                 row=row, column=2, pady=(6, 0)
             )
             info.grid(row=row + 1, column=1, columnspan=2, sticky="w", padx=4)
+        # 'Chest shape': like 'Outfit made for' for the outfits selected in the list (active / greyed out by poll())
+        self.shape_names = [T("Automatic"), T("Natural chest"), T("Normal chest")]  # core.CHEST_SHAPES
+        cf = ttk.Frame(f)
+        ttk.Label(f, text=T("Chest shape:")).grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.shape = tk.StringVar(value=self.shape_names[0])
+        self.shape_box = ttk.Combobox(cf, textvariable=self.shape, values=self.shape_names, state="readonly", width=22)
+        self.shape_box.pack(side="left")
+        self.shape_box.bind("<<ComboboxSelected>>", lambda e: self.picked_shape())
+        cf.grid(row=4, column=1, columnspan=2, sticky="w", padx=4, pady=(6, 0))
         ttk.Label(f, text=T("Output folder:")).grid(
-            row=6, column=0, sticky="w", pady=(6, 0)
+            row=7, column=0, sticky="w", pady=(6, 0)
         )
         self.out = tk.StringVar(value=self.s.get("out") or core.DEFAULT_OUT)
         ttk.Entry(f, textvariable=self.out, state="readonly").grid(
-            row=6, column=1, sticky="ew", padx=4, pady=(6, 0)
+            row=7, column=1, sticky="ew", padx=4, pady=(6, 0)
         )
-        self.button(f, "Change...", self.pick_out).grid(row=6, column=2, pady=(6, 0))
+        self.button(f, "Change...", self.pick_out).grid(row=7, column=2, pady=(6, 0))
         f.columnconfigure(1, weight=1)
         self.made = {}  # outfit in the list -> body tag it is made for
+        self.shapes = {}  # outfit in the list -> its 'Chest shape' (core.CHEST_SHAPES)
         self.src_new = self.src_tag()  # the same for outfits added next whose name says nothing
 
         box = ttk.LabelFrame(
@@ -398,9 +413,11 @@ class App:
         ttk.Style().configure("Outfits.Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + 5)
         lb = ttk.Frame(box)
         lb.pack(fill="both", expand=True, padx=6, pady=(4, 0))
-        # one row per outfit (its id is the path): the name, and the body it is made for
-        self.lst = ttk.Treeview(lb, height=6, columns=("made",), style="Outfits.Treeview")
-        self.lst.column("#0", width=330, stretch=True)
+        # one row per outfit (its id is the path): the name, the body it is made for, its chest shape
+        self.lst = ttk.Treeview(lb, height=6, columns=("made", "shape"), style="Outfits.Treeview")
+        self.lst.column("#0", width=215, stretch=True)
+        self.lst.column("shape", width=125, stretch=False)
+        self.lst.heading("shape", text=T("Chest shape:").rstrip(" :\u00a0\uff1a"), anchor="w")
         self.lst.column("made", width=170, stretch=False)
         self.lst.heading("made", text=T("Outfit made for:").rstrip(" :\u00a0\uff1a"), anchor="w")
         lsb = ttk.Scrollbar(lb, command=self.lst.yview)
@@ -413,7 +430,7 @@ class App:
         )
         ttk.Label(
             box,
-            text=T("'Outfit made for' above changes the outfits selected here; with none selected, all of them."),
+            text=T("'Outfit made for' and 'Chest shape' above change the outfits selected here; with none selected, all of them."),
             foreground="#555",
         ).pack(anchor="w", padx=6)
         b = ttk.Frame(box)
@@ -543,6 +560,14 @@ class App:
         ttk.Label(o6, text=T("mm (+ is up)")).pack(side="left")
         self.pasties_state = None
         for fr, txt in (
+            (
+                cf,
+                "Which chest the game shows while the outfit is worn. Automatic = what the outfit asks for. Natural "
+                "chest = tops are refit to your body's natural chest, as it looks without clothes, and the game shows "
+                "that shape while they are worn. Normal chest = your body's normal chest under clothes, also for an "
+                "outfit made for another shape. To change only the chest of an outfit that already fits your body, "
+                "set 'Outfit made for' to your body mod.",
+            ),
             (
                 o,
                 "Puts the finished outfit into your game for you. If the original outfit is missing, "
@@ -816,6 +841,7 @@ class App:
         for f in new:
             self.lst.insert("", "end", iid=f, text=os.path.basename(f))
             self.set_made(f, self.src_new)
+            self.set_shape(f, self.s.get("chest_shape", {}).get(core.outfit_name(f), ""))
             self.rec("action", "%s outfit: %s" % (how, f))
             self.guess_source(f)
         if new:  # selected, so 'Outfit made for' is about them
@@ -837,7 +863,26 @@ class App:
         t = self.made[sel[0]] if sel else self.src_new
         if t != self.src_tag():
             self.src.set(self.bname(t))
+        self.shape.set(self.shape_names[core.CHEST_SHAPES.index(self.shapes[sel[0]] if sel else "")])
         self.show_body()
+
+    def set_shape(self, f, c):
+        c = c if c in core.CHEST_SHAPES else ""  # from the settings file
+        self.shapes[f] = c
+        self.lst.set(f, "shape", self.shape_names[core.CHEST_SHAPES.index(c)])
+
+    def picked_shape(self):
+        """'Chest shape' picked: for the selected outfits, with none selected for all; kept for the next time the same
+        outfit is added."""
+        c, sel = core.CHEST_SHAPES[self.shape_names.index(self.shape.get())], list(self.lst.selection())
+        keep = self.s.setdefault("chest_shape", {})
+        for f in sel or self.files():
+            self.set_shape(f, c)
+            keep.pop(core.outfit_name(f), None)
+            if c:
+                keep[core.outfit_name(f)] = c
+        self.rec("action", "chest shape set to: %s (%s)" % (c or "automatic", ", ".join(map(core.shown_name, sel)) or "all"))
+        self.save()
 
     def guess_source(self, f):
         """Set 'made for' of an added outfit from its name (the user can change it). Names that say nothing leave it."""
@@ -1016,7 +1061,7 @@ class App:
         for f in self.lst.selection():
             self.rec("action", "removed outfit: %s" % f)
             self.lst.delete(f)
-            del self.made[f]
+            del self.made[f], self.shapes[f]
         self.show_made()
 
     def out_dir(self):
@@ -1051,7 +1096,7 @@ class App:
                 chest_room=self.room_mm(),
                 butt_room=self.butt_mm(),
                 pasties_shift=self.pasties_mm(),
-                **{"from": self.src_new, "made": dict(self.made)},
+                **{"from": self.src_new, "made": dict(self.made), "chest": self.chest_shapes()},
             )
             text = support.build(
                 self.session,
@@ -1197,7 +1242,7 @@ class App:
         if not files:
             self.msg("info", T("Add at least one outfit first."))
             return
-        if all(self.made[f] == self.tag() for f in files):
+        if all(self.made[f] == self.tag() and not self.chest_shapes().get(f) for f in files):
             self.msg(
                 "info",
                 T(
@@ -1211,7 +1256,7 @@ class App:
         self.save()
         self.rec(
             "action",
-            "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
+            "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, chest shape %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
             "output %s"
             % (
                 len(files),
@@ -1221,6 +1266,7 @@ class App:
                 "ticked" if self.own.get() else "unticked",
                 "ticked" if self.moves.get() else "unticked",
                 "ticked" if self.zip.get() else "unticked",
+                ", ".join(self.chest_shapes().get(f) or "automatic" for f in files),
                 "%+.1f mm" % self.room_mm() if self.room_mm() else "not adjusted",
                 "%+.1f mm" % self.butt_mm() if self.butt_mm() else "not adjusted",
                 "%+d mm" % self.pasties_mm() if self.pasties_mm() else "no",
@@ -1257,6 +1303,7 @@ class App:
             self.room_mm(),
             self.pasties_mm(),
             self.butt_mm(),
+            self.chest_shapes(),
         )
         # the worker gets only the queue and plain values, never the window objects (Tk is not thread-safe)
         self.worker = threading.Thread(
@@ -1282,6 +1329,7 @@ class App:
         chest_room=0.0,
         pasties_shift=0,
         butt_room=0.0,
+        chest="",
     ):
         put = lambda m: q.put(("log", m))
         try:
@@ -1303,6 +1351,7 @@ class App:
                 chest_room,
                 pasties_shift,
                 butt_room,
+                chest,
             )
             ok = [r for r in res if r[1]]
             put("")
@@ -1364,6 +1413,14 @@ class App:
         """Room at the chest / pasties are female V options: off for Male V (whatever a female session saved)."""
         return not self.male()
 
+    def has_shapes(self):
+        """Does 'Your body mod' have another chest shape than its normal one?"""
+        return bool(core.bodies()["bodies"][self.tag()].get("uncovered"))
+
+    def chest_shapes(self):
+        """{outfit: its 'Chest shape'}; empty when 'Your body mod' has only one."""
+        return dict(self.shapes) if self.has_shapes() else {}
+
     def room_mm(self):
         """'Adjust room at the chest' in mm: 0.0 when unticked, the text is no number, or Male V."""
         return core.chest_room_value(self.room_on.get() and self.chest_options(), self.room.get())
@@ -1377,6 +1434,9 @@ class App:
         return core.pasties_value(self.pasties_on.get() and self.chest_options(), self.pasties.get())
 
     def poll(self):
+        want = "readonly" if self.has_shapes() else "disabled"
+        if want != str(self.shape_box.cget("state")):
+            self.shape_box.config(state=want)
         f = self.chest_options()
         want = "readonly" if self.pasties_on.get() and f else "disabled"
         if want != self.pasties_state:

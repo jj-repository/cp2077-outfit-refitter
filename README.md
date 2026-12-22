@@ -206,6 +206,11 @@ first to see what's inside.
   under the breasts.
 - **Chest shape add-ons**: some outfits switch Angel's or EVE's chest to its *natural* or *squish* shape while they are
   worn. The tool sees that and fits those outfits to that shape (the log says so).
+- **Chest shape** (per outfit, like *Outfit made for*; command line `--chest-shape natural|normal`): *Automatic* is
+  what the outfit asks for. *Natural chest* refits tops to your body's natural (uncovered) chest and makes the game show
+  it while they are worn. *Normal chest* gives a top made for the natural or squished chest your body's normal chest.
+  For bodies with a second chest shape: Angel, EVE and the EBB bodies. To change only the chest of an outfit that
+  already fits your body, set *Outfit made for* to your body.
 - **Refits made before 1.9.1** can poke through at the lower breast on Angel / EVE with chest size *Big*. Refit those
   outfits again; the new refit replaces the old one.
 - **Colour versions**: if a download has several colours of the same clothes, the tool refits the one installed in your
@@ -431,6 +436,13 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   steps. Every vertex over the chest zone (within 9 cm of a breast tip, fading out to 14 cm) moves that much further
   from (or closer to) the skin, all layers and the squashed shape alike; outside the zone nothing moves. Tighter stops
   at 0.2 mm over every shown chest shape. Unticked or 0.0 is exactly the normal fit.
+- **Chest shape** (`refit_mod(chest=)`, `retag`): the target shape is picked with the same `shape_cage` as for tagged
+  outfits: `natural` = the body's `uncovered` shape (EVE: `hyst_boobs_nipple`) for meshes over the chest (`on_chest`),
+  `normal` = no add-on. The source shape stays what the outfit's tag says. The game picks the chest by the
+  appearance's visual tag, so the refit also holds the outfit's `.app` / `.ent` with that tag added or removed; the file
+  is read back and must match, else nothing is written. A mesh no appearance of the outfit shows (a replacer of a game
+  item) can't get the tag: it is refit as with *Automatic*, with a warning. Only tops whose shape changes replace the
+  outfit's own version for the body.
 - **Move pasties up / down** (option, off by default; `fit2.chest_pieces`, `shift_pieces`, `--pasties-shift`): -30 ..
   +30 mm. Only for a mesh that as a whole lies over the chest and is under 12 cm per breast side (pasties, nipple
   covers, tape): the piece slides that far along the skin (the skin point under its centre walks up the surface in
@@ -599,6 +611,7 @@ python outfit_refitter.py --selftest --home <empty folder> --out <folder>
        [--layers angel=<vanilla outfit>=<inner stem>,<stem>,<outer stem>] [--chest angel=<vanilla outfit>]
        [--replace-own angel=<outfit with its own Angel version>] [--motion angel=<vanilla outfit>]
        [--gui-source-own <outfit with its own Angel version>]
+       [--chest-shape "vanilla>ebb:natural=<outfit>"] [--chest-shape "vanilla>ebb:normal=<outfit with a chest tag>"]
 ```
 
 `--layers` refits a layered outfit and counts outer-layer vertices below an inner layer, in the 1.5 result
@@ -606,6 +619,7 @@ python outfit_refitter.py --selftest --home <empty folder> --out <folder>
 body as the game shows it in clothes (must be 0); `--replace-own` checks that an outfit's own version is left alone
 without the option and refit into a `!!!` archive with it; `--motion` moves the body's chest bones 2 cm and counts
 clothing vertices inside the moved body without and with **Make clothes move with the body** (must be 0 with it);
+`--chest-shape` refits with **Chest shape** and checks the `.app`'s tag and that tops clear the chest the game then shows;
 `--gui-source-own` ticks **Replace the outfit's own version** in the real window. It also checks the rig / breast
 physics mod detection and the rigid-part rule.
 

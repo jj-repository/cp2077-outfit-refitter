@@ -617,6 +617,8 @@ def build(session, settings, game, out, outfits, refits):
             "Zip for Vortex / MO2: %s"
             % ("ticked" if settings.get("make_zip") else "not ticked")
         )
+        shapes = ["%s = %s" % (core.shown_name(f), c) for f, c in (settings.get("chest") or {}).items() if c]
+        L.append("Chest shape: %s" % (", ".join(shapes) or "automatic"))
         L.append("Room at the chest: %s" % ("%+.1f mm" % settings["chest_room"] if settings.get("chest_room") else "not adjusted"))
         L.append("Room at the butt: %s" % ("%+.1f mm" % settings["butt_room"] if settings.get("butt_room") else "not adjusted"))
         L.append("Move pasties up / down: %s" % ("%+d mm" % settings["pasties_shift"] if settings.get("pasties_shift") else "not moved"))
