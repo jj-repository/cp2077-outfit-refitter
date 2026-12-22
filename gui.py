@@ -202,7 +202,7 @@ Good to know
 - Outfits with several layers (for example a top, a shirt and a jacket): the tool keeps each layer 1 mm above the one under it, so the shirt doesn't poke through the jacket. It knows the order from the outfit's own files (when the outfit uses ArchiveXL outfit slots such as TorsoUnder / TorsoMiddle / TorsoOuter). Add the outfit's download, not only its .archive, so the tool can read them.
 - Chest size: Hyst tells you to set V's chest size ('Breast') to 'Big' for Angel and EVE. With 'Big', the game shows the bare chest shape also under clothes, together with the normal one. Refits fit both shapes and leave a little more room under the breasts, so nothing pokes through, also when V moves. With another chest size, tops can sit a little looser under the breasts.
 - Some outfits switch Angel's or EVE's chest to a different shape while they're worn ('natural' or 'squish', Hyst's shape add-ons). The tool sees that and fits those outfits to that shape; the log says so. With 'Chest shape' you can pick another one.
-- A download with several colours of the same clothes: the tool refits the colour installed in your game (or the first one, and says so).
+- A download with several colours of the same clothes: the tool asks which one you wear and refits that one. The one in your game is already picked (otherwise the first one).
 - Parts with cloth physics (some skirts and coats) stay unchanged, because changing them can crash the game. They may clip a little.
 - Layered outfits: when something is worn over a piece, the game squashes that piece toward the body. The tool fits that squashed shape to your body too.
 - Angel and EVE show nipples also under clothes. Refits leave a little more room over the breast tips so they don't poke through.
@@ -290,6 +290,7 @@ class App:
         self.session, self.results = support.Session(), []
         self.root, self.q, self.busy = root, queue.Queue(), False
         self.cancel, self.worker = threading.Event(), None
+        self.asking = None  # the open 'Which version?' window
         root.report_callback_exception = self.on_error
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.s = core.load_settings()
@@ -787,6 +788,51 @@ class App:
             core.save_settings(self.s)
         except OSError as e:  # settings are a convenience: never stop the tool for them
             self.log(T("Could not save the settings: %s") % (core.explain(e) or e))
+
+    def ask_versions(self, found, reply):
+        """One question for all downloads that hold several colours / versions of the same clothes (core.find_versions):
+        a list for each, set to the one the tool would take. reply gets {outfit: [the ones picked]}; closing the window
+        takes them as they stand."""
+        w = self.asking = tk.Toplevel(self.root)
+        w.title(T("Which version?"))
+        w.transient(self.root)
+        ttk.Label(
+            w,
+            text=T(
+                "These downloads have several colours or versions of the same clothes. The game shows only one of them: "
+                "pick the one you wear. Already picked: the one in your game, otherwise the first one."
+            ),
+            wraplength=560,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=8, pady=6)
+        boxes = []
+        # ponytail: no scrolling, a list of more than about 25 rows would leave the screen
+        for f, groups in found.items():
+            for versions, default in groups:
+                files = [os.path.basename(v)[: -len(".archive")] for v in versions]
+                if len(set(files)) < len(files):  # one file name: the folders tell them apart
+                    files = [v[: -len(".archive")] for v in versions]
+                n = core.shown_name(f)
+                ttk.Label(w, text=n if len(n) < 45 else n[:42] + "...").grid(row=len(boxes) + 1, column=0, sticky="w", padx=8)
+                cb = ttk.Combobox(w, values=files, state="readonly", width=min(70, max(map(len, files)) + 2))
+                cb.current(versions.index(default))
+                cb.grid(row=len(boxes) + 1, column=1, sticky="ew", padx=8, pady=2)
+                boxes.append((f, versions, cb))
+
+        def ok():
+            got = {}
+            for f, versions, cb in boxes:
+                got.setdefault(f, []).append(versions[cb.current()])
+            self.rec("action", "versions picked: %s" % "; ".join(v for vs in got.values() for v in vs))
+            self.asking = None
+            w.destroy()
+            reply.put(got)
+
+        w.protocol("WM_DELETE_WINDOW", ok)
+        ttk.Button(w, text=T("Go on"), command=ok).grid(row=len(boxes) + 1, column=1, sticky="e", padx=8, pady=6)
+        w.columnconfigure(1, weight=1)
+        w.boxes, w.ok = boxes, ok  # for the self-test
+        return w
 
     def body_files(self):
         """{body tag: body file the user picked} (plain copy, safe to hand to the worker)."""
@@ -1403,6 +1449,21 @@ class App:
     ):
         put = lambda m: q.put(("log", m))
         try:
+            pick = {}
+            if not again:  # which colour / version, before the long work starts; the window answers through reply
+                made = src if isinstance(src, dict) else dict.fromkeys(files, src)
+                todo = [f for f in files if made[f] != tag or (chest and chest.get(f))]  # the others are left out
+                found = core.find_versions(todo, made, game, put, cancel)
+                if found:
+                    reply = queue.Queue()
+                    q.put(("ask", (found, reply)))
+                    while True:
+                        core.stop_here()
+                        try:
+                            pick = reply.get(timeout=0.2)
+                            break
+                        except queue.Empty:
+                            pass
             res = core.refit_again(
                 again,
                 tag,
@@ -1433,6 +1494,7 @@ class App:
                 pasties_shift,
                 butt_room,
                 chest,
+                pick,
             )
             ok = [r for r in res if r[1]]
             put("")
@@ -1545,7 +1607,12 @@ class App:
                     self.log(v)
                 elif kind == "prog":
                     self.prog["value"] = v
+                elif kind == "ask":
+                    self.ask_versions(*v)
                 else:
+                    if self.asking:  # stopped while the question was open
+                        self.asking.destroy()
+                        self.asking = None
                     self.busy = False
                     self.go.config(text=T("Refit"), state="normal")
                     self.prog["value"] = 1.0 if kind == "done" else self.prog["value"]
@@ -1625,6 +1692,7 @@ def drive(
     gc.collect()  # drop Tk objects of an earlier window while we are still on the main thread
     root = tk.Tk()
     app = App(root, [])
+    app.ask_versions = lambda found, reply: reply.put({})  # nobody there to answer: the default
     errors, lines = [], []
     messagebox.showerror = lambda title, msg, **kw: errors.append(
         msg
@@ -1737,6 +1805,7 @@ def drive_script(script, log, timeout_s=900):
     gc.collect()
     root = tk.Tk()
     app = App(root, [])
+    app.ask_versions = lambda found, reply: reply.put({})
     gen, t0, state = script(app, root), time.time(), {"ok": False}
 
     def stop(delay=0):

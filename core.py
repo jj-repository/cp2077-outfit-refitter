@@ -1555,12 +1555,13 @@ def mesh_ids(a):
         return set()
 
 
-def pick_variants(arcs, game, log):
+def pick_variants(arcs, game, log, ask=lambda group, default: default):
     """Archives holding (nearly) the same meshes are alternatives (colour / FOMOD options); the game loads only one of
     them. -> arcs with one per such group: the one in the game (the first in load order if several), else the first by
     name. Refitting every colour is pointless: their refits replace the same files, so again only one would show.
     An archive that shares only a few meshes with another one (a patch, an add-on) is no version of it: both are
-    refit, unless only one of them is in the game."""
+    refit, unless only one of them is in the game.
+    ask(versions, the one this picks) -> the one to use."""
     ids = {a: mesh_ids(a) for a in arcs}
     version = lambda a, b: len(ids[a] & ids[b]) >= 0.75 * max(len(ids[a]), len(ids[b]))
     groups = []
@@ -1593,13 +1594,16 @@ def pick_variants(arcs, game, log):
         for a in g:
             k = next((k for k in kinds if any(version(a, b) for b in k)), None)
             k.append(a) if k else kinds.append([a])
-        picks = []
+        picks, there = [], []  # there: the picks of which a version is in the game
         for g in kinds:
             inst = [a for a in g if name(a) in have]
-            pick = min(
+            first = min(
                 inst or g, key=name
             )  # archives load by name; the first one loaded wins
+            pick = ask(g, first) if len(g) > 1 else first
             picks.append(pick)
+            if inst:
+                there.append(pick)
             if len(g) == 1:
                 continue
             log(
@@ -1608,12 +1612,14 @@ def pick_variants(arcs, game, log):
                     len(g),
                     ", ".join(sorted(os.path.basename(a) for a in g)),
                     os.path.basename(pick),
-                    "the one in your game"
+                    "the one you picked"
+                    if pick != first
+                    else "the one in your game"
                     if inst
                     else "the first one. For another one, install that one first, or pick its .archive file",
                 )
             )
-        inst = [a for a in picks if name(a) in have]
+        inst = there
         if inst and len(inst) < len(picks):
             log(
                 "Skipping %s: it changes some of the same pieces as %s, and only that is in your game."
@@ -1632,28 +1638,80 @@ def pick_variants(arcs, game, log):
     return [a for a in arcs if a in keep]
 
 
-def prepare_input(path, dest, log, src="vanilla", game=None):
+def prepare_input(path, dest, log, src="vanilla", game=None, pick=(), seen=None, only=None):
     """zip/7z/rar/folder/.archive -> list of the .archive files to refit (copied/extracted under dest).
     Downloads with several body versions (Vanilla / EBB / Angel folders with the same files) -> the one for src
     (the body the outfit is made for), else the vanilla one. Warns when the chosen files look made for another body.
-    Several colour versions of the same clothes -> one (pick_variants)."""
+    Several colour versions of the same clothes -> one (pick_variants): the one named in pick (paths inside the
+    download), else the one in the game, else the first. seen: a list that gets ([those versions], the one used), as
+    paths inside the download. only: see unpack()."""
     os.makedirs(dest, exist_ok=True)
     if not os.path.isdir(path) and path.lower().endswith(".archive") and file_kind(path) in ("archive", None):
         shutil.copy(path, dest)
         variant_warning([shown_name(path)], log, src)
         return [os.path.join(dest, os.path.basename(path))]
-    root = unpack(path, dest, log=log)
+    root = unpack(path, dest, only, log)
     arcs = sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True))
     if not arcs:
         raise ToolError("No .archive file found in %s." % os.path.basename(path))
     ids = {a: mesh_ids(a) for a in arcs}
     shares = lambda a, b: bool(ids[a] & ids[b])
-    chosen = pick_variants(choose_archives(arcs, root, log, src, shares), game, log)
+
+    def ask(group, default):
+        same = lambda a, b: os.path.getsize(a) == os.path.getsize(b) and filecmp.cmp(a, b, shallow=False)
+        if all(same(a, group[0]) for a in group[1:]):  # the same file several times
+            return default
+        there = os.path.join(mod_dir(game), os.path.basename(default)) if game else ""
+        if os.path.isfile(there) and len({os.path.basename(a).lower() for a in group}) == 1:
+            default = next((a for a in group if same(a, there)), default)  # one name in several folders
+        rel = {a: os.path.relpath(a, root) for a in group}
+        got = next((a for a in group if rel[a] in pick), default)
+        if seen is not None:
+            seen.append((sorted(rel.values(), key=str.lower), rel[got]))
+        return got
+
+    chosen = pick_variants(choose_archives(arcs, root, log, src, shares, ask), game, log, ask)
     # the chosen files' own paths say more than the download's name, so they are looked at first
     variant_warning(
         [os.path.relpath(a, root) for a in chosen] + [shown_name(path)], log, src
     )
     return chosen
+
+
+def find_versions(inputs, made, game, log, cancel):
+    """Which of these downloads hold several versions of the same clothes: {input: [([versions], the one used without
+    asking), ...]}, paths inside the download, for prepare_input's pick. made: {input: body it is made for}.
+    ponytail: such a download is unpacked twice (only its .archive files here); one with a single .archive is not."""
+    import support
+
+    _JOB.cancel = cancel
+    out, older = {}, older_downloads(inputs)
+    try:
+        rdar.init_oodle(game)  # to read the file names in the archives
+    except Exception:
+        return out  # the refit says what is wrong with the game folder
+    for inp in inputs:
+        if inp in older or (os.path.isfile(inp) and inp.lower().endswith(".archive")):
+            continue
+        try:
+            n = sum(f.lower().endswith(".archive") for f in support.input_files(inp)[1])
+        except Exception:
+            n = 0  # named wrongly or damaged: unpacking it tells
+        if n == 1:
+            continue
+        stop_here()
+        log("Looking for several versions in %s ..." % os.path.basename(inp))
+        work, seen = _work_dir("look"), []
+        try:
+            prepare_input(inp, os.path.join(work, "in"), lambda m: None, made[inp], game, (), seen, "*.archive")
+        except Exception:
+            stop_here()
+            seen = []  # the refit of this outfit says why
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if seen:
+            out[inp] = seen
+    return out
 
 
 REFIT_NAME = re.compile(
@@ -1720,10 +1778,10 @@ def _plain_stem(path):
     return "".join(w for w in s if w not in words and not VARIANT_BODY.fullmatch(w))
 
 
-def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False):
+def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, ask=lambda group, default: default):
     """The .archive files to use out of a download's (paths under root, sorted). Several body versions -> the one
     for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list); shares: do
-    two of them hold a same mesh? (when the files can be read)"""
+    two of them hold a same mesh? (when the files can be read); ask: see pick_variants"""
     arcs = sorted(arcs)
     want = hint_rx(src)
     others = [hint_rx(t) for t in bodies()["bodies"] if t != src]
@@ -1747,13 +1805,14 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False):
             or [a for a in same if not other_body(folder(a))]
             or same
         )
-        chosen.append(van[0])
+        use = ask(van, van[0]) if len(van) > 1 else van[0]
+        chosen.append(use)
         log(
             "This download has %d versions of %s; using %s."
             % (
                 len(same),
-                os.path.basename(van[0]),
-                os.path.dirname(rel(van[0])) or "the main one",
+                os.path.basename(use),
+                os.path.dirname(rel(use)) or "the main one",
             )
         )
     # different names per body (Vanilla\a.archive + EBB\a_ebb.archive, or a_vanilla / a_rb side by side)
@@ -2247,6 +2306,7 @@ def run_batch(
     pasties_shift=0,
     butt_room=0.0,
     chest="",
+    pick=None,
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -2262,7 +2322,8 @@ def run_batch(
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod.
     butt_room: 'Adjust room at the butt' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
     chest: 'Chest shape', one of CHEST_SHAPES for all or {input: one}, see refit.refit_mod. With a choice an outfit made
-    for tag isn't left out: its tops are refit to the body's other chest shape."""
+    for tag isn't left out: its tops are refit to the body's other chest shape.
+    pick: {input: [versions to use]} for downloads with several versions of the same clothes, see find_versions."""
     import refit
 
     cancel = cancel or threading.Event()
@@ -2350,10 +2411,11 @@ def run_batch(
         log("=== %s ===" % os.path.basename(inp))
         work = _work_dir("job")
         try:
-            arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
+            mine, seen = (pick or {}).get(inp) or (), []
+            arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game, mine, seen)
             extra = [a for a, m in addon.items() if m == inp]
             for k, a in enumerate(extra):
-                arcs += prepare_input(a, os.path.join(work, "in%d" % (k + 1)), log, src, game)
+                arcs += prepare_input(a, os.path.join(work, "in%d" % (k + 1)), log, src, game, (pick or {}).get(a) or ())
             if extra:
                 arcs = pick_variants(arcs, game, log)
             left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
@@ -2411,6 +2473,7 @@ def run_batch(
                     again = dict(
                         source=os.path.abspath(inp),
                         addons=[os.path.abspath(a) for a in extra],
+                        pick=[used_one for _, used_one in seen],
                         made=src,
                         body=tag,
                         chest=chests.get(inp) or "",
@@ -2576,6 +2639,7 @@ def refit_again(
                 pasties,
                 butt,
                 each("chest"),
+                each("pick"),
             )
         except ToolError as e:  # e.g. the body mod is not found: the others may still work
             if cancel.is_set():

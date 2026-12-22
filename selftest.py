@@ -1079,6 +1079,96 @@ def check_outfit_names(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_versions(core, refit, gui):
+    """A download with several colours: the window asks once, before the refit, with the one in the game (else the first)
+    set; the one picked is refit and kept for 'Refit again'. Without a pick (command line) that default is used."""
+    import threading, tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_versions_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    ids, oodle, find = core.mesh_ids, core.rdar.init_oodle, core.mo2_instance
+    # an archive here is a text file: its first word is its mesh
+    core.mesh_ids = lambda a: set(open(a).read().split()[:1])
+    core.rdar.init_oodle = lambda game: None
+    core.mo2_instance = lambda: None
+    root = None
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+
+        def pack(name, files):
+            p = os.path.join(t, name)
+            with zipfile.ZipFile(p, "w") as z:
+                for f, words in files.items():
+                    z.writestr(f, words)
+            return p
+
+        names = pack("Dress.zip", {"Dress_Black.archive": "dress black", "Dress_Red.archive": "dress red", "Belt.archive": "belt"})
+        folders = pack("Coat.zip", {"Blue\\coat.archive": "coat blue", "White\\coat.archive": "coat white"})
+        twice = pack("Hat.zip", {"a\\hat.archive": "hat", "b\\hat.archive": "hat"})  # one file twice: no question
+        bodies = pack("Top.zip", {"Vanilla\\top.archive": "top", "EBB\\top.archive": "top ebb"})  # 'made for' decides
+        files = [names, folders, twice, bodies]
+        made = dict.fromkeys(files, "vanilla")
+        look = lambda: core.find_versions(files, made, game, lambda m: None, threading.Event())
+        got = look()
+        assert got == {
+            names: [(["Dress_Black.archive", "Dress_Red.archive"], "Dress_Black.archive")],
+            folders: [(["Blue\\coat.archive", "White\\coat.archive"], "Blue\\coat.archive")],
+        }, got
+        with open(os.path.join(md, "dress_red.archive"), "w") as f:
+            f.write("dress red")
+        with open(os.path.join(md, "coat.archive"), "w") as f:
+            f.write("coat white")
+        got = look()
+        assert got[names][0][1] == "Dress_Red.archive" and got[folders][0][1] == "White\\coat.archive", got
+        root = tk.Tk()
+        root.withdraw()
+        app = gui.App(root, [])
+        reply = __import__("queue").Queue()
+        w = app.ask_versions(got, reply)
+        w.withdraw()
+        shown = [(cb.get(), len(cb["values"])) for _, _, cb in w.boxes]
+        assert shown == [("Dress_Red", 2), ("White\\coat", 2)], shown
+        w.boxes[0][2].current(0)
+        w.ok()
+        pick = reply.get(timeout=5)
+        assert pick == {names: ["Dress_Black.archive"], folders: ["White\\coat.archive"]}, pick
+        msgs = []
+        run([names, folders], True, msgs.append, pick=pick)
+        words = sorted(m[0] for m in run.made)
+        assert words == ["belt dress black", "coat white"] and any("the one you picked" in m for m in msgs), (words, msgs)
+        run.made.clear()
+        run(None, True, msgs.append, again=core.installed_refits(game))
+        assert sorted(m[0] for m in run.made) == words, ("'Refit again' took another version", run.made)
+        run.made.clear()
+        core.uninstall(core.installed(), msgs.append)
+        run([names], False, msgs.append)
+        assert [m[0] for m in run.made] == ["belt dress red"], run.made
+        # the worker asks the window and waits for the answer
+        q, seen = __import__("queue").Queue(), {}
+        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-1]) or []
+        th = threading.Thread(target=gui.App.work, daemon=True, args=(
+            q, [names], "angel", game, out, False, {}, None, threading.Event(), made, False, False, False, 0.0, 0, 0.0, {}))
+        try:
+            th.start()
+            kind = ""
+            while kind != "ask":
+                kind, v = q.get(timeout=20)
+            v[1].put({names: ["Dress_Black.archive"]})
+            th.join(20)
+        finally:
+            core.run_batch = real
+        assert seen == {names: ["Dress_Black.archive"]}, seen
+    finally:
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA, core.mesh_ids, core.rdar.init_oodle, core.mo2_instance = data, ids, oodle, find
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_again(core, refit, gui):
     """'Refit again': every installed refit is made again from its own download with its own options, for the body now
     picked; one whose download is gone, one from before this feature and one that fails keep their old refit and don't
@@ -1314,7 +1404,7 @@ def check_made_batch(core, refit):
             return "wk", {src: "s", tgt: "t"}
 
         real = core.prepare_input
-        core.prepare_input = lambda p, d, log, src, game: (inputs.append((os.path.basename(p), src)), real(p, d, log, src, game))[1]
+        core.prepare_input = lambda p, d, log, src, *a: (inputs.append((os.path.basename(p), src)), real(p, d, log, src, *a))[1]
         try:
             made = dict(zip(files, ("vanilla", "eve", "angel", "ebb")))
             res = run(files, False, lambda m: None, made, setup)
@@ -4645,6 +4735,12 @@ def main(a):
     except (AssertionError, OSError, core.ToolError) as e:
         log("FAIL 'Refit again': %s" % (e,))
         fails.append("refit again")
+    try:
+        check_versions(core, __import__("refit"), __import__("gui"))
+        log("a download with several colours: the window asks, the pick is refit OK")
+    except (AssertionError, OSError, core.ToolError, __import__("queue").Empty) as e:
+        log("FAIL picking a colour / version: %r" % (e,))
+        fails.append("versions")
     try:
         check_made_for(core, __import__("gui"))
         check_made_batch(core, __import__("refit"))

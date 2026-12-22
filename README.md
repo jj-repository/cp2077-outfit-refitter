@@ -222,8 +222,9 @@ first to see what's inside.
   already fits your body, set *Outfit made for* to your body.
 - **Refits made before 1.9.1** can poke through at the lower breast on Angel / EVE with chest size *Big*. Refit those
   outfits again; the new refit replaces the old one.
-- **Colour versions**: if a download has several colours of the same clothes, the tool refits the one installed in your
-  game (or the first one, and says so). The game only shows one of them at a time anyway.
+- **Colour versions**: if a download has several colours of the same clothes, the tool asks which one you wear
+  and refits that one; the one in your game is already picked (otherwise the first one). The game only shows one of them
+  at a time anyway. The command line never asks: it takes the picked-by-itself one and says so.
 - **Cloth physics**: parts with cloth physics (some skirts, coats) are left unchanged, because changing them can crash
   the game. They may clip a little on another body.
 - **Layered outfits**: when something is worn over a piece, the game squashes that piece toward the body. The tool fits
@@ -499,8 +500,9 @@ Fit details (1.9):
   both name styles (`Name-<id>-<version>-<time>` and `Name <id> <version> <date>Z <code>`) and a browser's ` (1)`. The
   version is left out, so an updated outfit replaces its old refit. Without both mod ids the refits must also replace a
   same game file.
-- Archives of one download that share mesh paths are alternatives (colour / FOMOD options): one is refit, the installed
-  one first, else the first by name (archives load by name; the first loaded wins).
+- Archives of one download that share mesh paths are alternatives (colour / FOMOD options): one is refit, the one
+  picked in the window, else the installed one, else the first by name (archives load by name; the first loaded wins).
+  `core.find_versions` looks for them before the refit starts; a download with only one `.archive` isn't unpacked for it.
 - Meshes that are the body itself (`bodies.json` `meshes` and chest shapes) are never refit, even when bundled.
 - Meshes with `meshMeshParamCloth` (cloth physics) are copied unchanged: the wiki notes a changed cloth mesh crashes
   the game, even for a refit.
