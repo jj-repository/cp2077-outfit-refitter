@@ -949,7 +949,7 @@ def ensure_cages(key, sources, game, wk, log):
     except (OSError, ValueError):
         pass
     log(
-        "Reading the %s body shape from your files (one time, about a minute) ..."
+        "Reading the %s body shape from your files (one time, a few minutes) ..."
         % ("vanilla" if key == "vanilla" else body_name(key))
     )
     shutil.rmtree(d, ignore_errors=True)

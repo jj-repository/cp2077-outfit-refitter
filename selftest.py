@@ -681,8 +681,10 @@ def check_copy_wolvenkit(core):
 
 def check_small_screen(core, gui):
     """On a screen lower than the window wants to be (a laptop at 150 %), the whole window still fits: buttons,
-    progress bar and some of the log."""
+    progress bar and some of the log; the options then have a window of their own and still work. The body names are
+    not cut off."""
     import tkinter as tk
+    from tkinter import font
 
     data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_screen_")
     area = getattr(gui, "work_area", None)
@@ -691,17 +693,29 @@ def check_small_screen(core, gui):
         full = gui.App(root, []) and (root.update_idletasks() or root.winfo_reqheight())
         for i in root.tk.call("after", "info"):
             root.after_cancel(i)
-        root.destroy()
-        root = tk.Tk()
-        room = int(full * 0.85)
-        gui.work_area = lambda r: (0, 0, 1920, room)
-        app = gui.App(root, [])
-        root.update()
-        bottom = root.winfo_height()
-        assert bottom <= room, "window %d px high on a screen with room for %d" % (bottom, room)
-        for w, least in ((app.go, 10), (app.prog, 5), (app.log_box, 30)):
-            low = w.winfo_rooty() - root.winfo_rooty() + w.winfo_height()
-            assert w.winfo_height() >= least and low <= bottom, (str(w), w.winfo_height(), low, bottom)
+        for part in (0.9, 0.7, 0.6):
+            root.destroy()
+            root = tk.Tk()
+            room = int(full * part)
+            gui.work_area = lambda r: (0, 0, 1920, room)
+            app = gui.App(root, [])
+            for size in ("%dx%d" % (root.winfo_reqwidth(), root.winfo_reqheight()), "%dx%d" % root.minsize()):
+                root.update()
+                bottom = root.winfo_height()
+                assert bottom <= room, "window %d px high on a screen with room for %d" % (bottom, room)
+                for w, least in ((app.go, 10), (app.prog, 5), (app.lst, 30), (app.log_box, 30)):
+                    low = w.winfo_rooty() - root.winfo_rooty() + w.winfo_height()
+                    assert w.winfo_height() >= least and low <= bottom, (part, str(w), w.winfo_height(), low, bottom)
+                root.geometry(size)
+            assert bool(app.more) == (part < 0.8), "own window for the options at %s: %r" % (part, app.more)
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+        app.moves.set(True), app.butt_on.set(True), app.butt.set("+2.0")
+        app.poll()
+        assert app.more["text"] == "More options... (1)" and app.butt_mm() == 2.0 and str(app.butt_box["state"]) == "readonly", app.more["text"]
+        f = font.nametofont("TkDefaultFont", root=root)
+        wide = max(f.measure(app.bname(t)) for t in app.tags)
+        assert app.body_boxes[1].winfo_reqwidth() > wide + 16 and app.lst.column("made", "width") > wide, "body names cut off"
     finally:
         gui.work_area = area
         for i in root.tk.call("after", "info"):
@@ -709,6 +723,66 @@ def check_small_screen(core, gui):
         root.destroy()
         shutil.rmtree(core.DATA, ignore_errors=True)
         core.DATA = data
+
+
+def check_first_start(core, gui):
+    """First start: 'Your body mod' is the one in the game, a saved one stays. A body that needs more from the player
+    says so. An outfit for a body the tool can't refit from shows that in the list until a body is picked. No uninstall
+    while a refit runs. The hint about the .xl only when a refit has one."""
+    import tkinter as tk
+
+    old = {k: getattr(core, k) for k in ("DATA", "find_body_archive", "find_game", "is_game_dir", "game_root", "run_batch", "find_versions", "mo2_instance")}
+    show, said = gui.messagebox.showinfo, []
+    core.DATA = tempfile.mkdtemp(prefix="outfitrefit_first_")
+    gui.messagebox.showinfo = lambda t, m, **k: said.append(m)
+    core.find_game, core.is_game_dir, core.game_root = lambda: "G:\\Game", bool, lambda p: p
+    core.find_body_archive = lambda g, t, log=None: "05_%s.archive" % t if t in ("eve", "siren") else None
+    core.mo2_instance, core.find_versions = lambda: None, lambda *a: {}
+    root = None
+
+    def window(files=()):
+        nonlocal root
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        root = tk.Tk()
+        return gui.App(root, list(files))
+
+    try:
+        app = window()
+        assert app.tag() == "eve", app.tag()
+        app.body.set(app.bname("ebb"))
+        app.save()
+        assert window().tag() == "ebb", "a saved body was replaced"
+        assert not [t for t in app.tags if app.body_note(t)], "a note under a body that needs nothing"
+        assert "'Small'" in app.body_note("small") and "'Big'" in app.body_note("big") and app.body_note("freyja")
+        app = window(["Dress EVB.zip"])
+        row = app.files()[0]
+        assert app.lst.set(row, "made") == "EVB: not supported yet" and app.made[row] == "vanilla", app.lst.set(row, "made")
+        app.set_made(row, "eve")
+        assert app.lst.set(row, "made") == app.bname("eve") and not app.lst.item(row, "tags")
+        app.busy = True
+        assert app.uninstall() is None and said == ["Wait until the refit is done."], said
+        app.busy = False
+        x = os.path.join(core.DATA, "a.xl")
+        for want in (False, True):
+            core.run_batch = lambda files, *a, **k: [(files[0], x[:-3] + ".archive", "ok", False)]
+            app.start()
+            app.worker.join(20)
+            got = [v for k, v in iter(lambda: app.q.get_nowait() if not app.q.empty() else None, None) if k == "log"]
+            assert any("copy the .archive" in m for m in got) and any(".xl" in m for m in got) == want, got
+            app.busy = False
+            open(x, "w").close()
+    finally:
+        gui.messagebox.showinfo = show
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        for k, v in old.items():
+            setattr(core, k, v)
 
 
 def check_small_notes(core):
@@ -5611,6 +5685,12 @@ def quick_checks(core, rdar, log, fails):
     except AssertionError as e:
         log("FAIL the window on a low screen: %s" % (e,))
         fails.append("small screen")
+    try:
+        check_first_start(core, __import__("gui"))
+        log("first start: the body in the game, notes for bodies, outfits for unknown bodies OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL first start: %s" % (e,))
+        fails.append("first start")
     try:
         check_small_notes(core)
         log("notes about body archives, tattoos, Mod Organizer 2; old work folders OK")
