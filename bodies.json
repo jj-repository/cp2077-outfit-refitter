@@ -1,11 +1,13 @@
 {
-  "_help": "'nipples' = the base game's nipple mesh, shown on V with every body (the Hyst bodies leave it where the vanilla chest is, so it sticks out of Angel's upper breast by up to 2.6 mm); read from the game into every body's shape folder as part of the surface clothes must clear (fit 2.0). One entry per body; each works as source ('Outfit made for') and as target ('Your body mod'). Key = tool name of the body, also used in the output name (<Key>Refit_). 'xl' = the ArchiveXL {body} name (_<xl>.mesh), default = the key. 'archives' = file-name patterns of the body mod's .archive; it must replace the vanilla female body meshes listed in 'meshes'. 'game': true = the shape comes from the base game. 'hints' = words in an outfit's file name that mean 'made for this body' (a lower-case hint matches any case, one with capitals only exactly). 'shapes' = chest shape add-ons: ArchiveXL visual tag an outfit's .app can carry -> the body mod's mesh that then replaces submeshes 'shape_hide' of the full body (as the body's .xl does with hide: [0, 1, 2]). 'nipple_room' = extra mm of room over the breast tips (the body's nipple meshes stick out of its shape). 'uncovered' = the shape tag whose mesh is the body's chest with nothing worn over it (full body + the character creator's 'Big' chest morph; measured identical). The game shows it under clothes too (with chest size Big), so refits clear it as well as the normal shape. 'uncovered_key' = the same for a body that has no such mesh and no visual tag for it (RB): 'GarmentSupport', the shape key of its full body that is that chest (equal to its 'Big' chest morph within 0.05 mm), so there is no 'Chest shape' choice. 'underbreast_room' = extra mm under the breasts (the soft lower breast swings out further in animations than a garment 4 mm over it follows; 1.9 engine only). 'cap_red' (fit 2.0): the body's GarmentSupport shape key swaps the chest shape instead of shrinking the body, so a garment worn next to the skin gets its garment-support cap painted red over the chest: the body then keeps its normal chest under it and the garment is fit to that shape alone.",
+  "_help": "'nipples' = the base game's nipple mesh, shown on V with every body (the Hyst bodies leave it where the vanilla chest is, so it sticks out of Angel's upper breast by up to 2.6 mm); read from the game into every body's shape folder as part of the surface clothes must clear (fit 2.0). One entry per body; each works as source ('Outfit made for') and as target ('Your body mod'). Key = tool name of the body, also used in the output name (<Key>Refit_). 'xl' = the ArchiveXL {body} name (_<xl>.mesh), default = the key. 'archives' = file-name patterns of the body mod's .archive; it must replace the vanilla female body meshes listed in 'meshes'. 'game': true = the shape comes from the base game. 'hints' = words in an outfit's file name that mean 'made for this body' (a lower-case hint matches any case, one with capitals only exactly; a space in it also stands for '_', '-', '+' or nothing: 'ebb rb' = 'EBB-RB' = 'ebbrb'). 'shapes' = chest shape add-ons: ArchiveXL visual tag an outfit's .app can carry -> the body mod's mesh that then replaces submeshes 'shape_hide' of the full body (as the body's .xl does with hide: [0, 1, 2]). 'nipple_room' = extra mm of room over the breast tips (the body's nipple meshes stick out of its shape). 'uncovered' = the shape tag whose mesh is the body's chest with nothing worn over it (full body + the character creator's 'Big' chest morph; measured identical). The game shows it under clothes too (with chest size Big), so refits clear it as well as the normal shape. 'uncovered_key' = the same for a body that has no such mesh and no visual tag for it (RB): 'GarmentSupport', the shape key of its full body that is that chest (equal to its 'Big' chest morph within 0.05 mm), so there is no 'Chest shape' choice. 'underbreast_room' = extra mm under the breasts (the soft lower breast swings out further in animations than a garment 4 mm over it follows; 1.9 engine only). 'cap_red' (fit 2.0): the body's GarmentSupport shape key swaps the chest shape instead of shrinking the body, so a garment worn next to the skin gets its garment-support cap painted red over the chest: the body then keeps its normal chest under it and the garment is fit to that shape alone.",
   "_help_body_words": "body_words = name endings (regular expressions) that mean a mesh is made for another body or chest size than the ones above: other body mods' ArchiveXL {body} names and chest sizes. With every body's key and 'xl' name they make refit.BODY_SUFFIX: such a mesh is never refit as clothing.",
   "_help_parts": "parts = file-name patterns of another mod's .archive that adds this body's arms (Solo: the separate Solo Arms mod). Read from the same download / folder as the body archive, or from the installed mods; body meshes neither has come from the game.",
   "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
   "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log; a list of names, or name: why), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities), 'creator_breast' (small / big: the body has that chest size whatever the character creator says; the game's nipples, tattoos and scars are taken in that size, which V must be set to), 'tips' (Flat Chest: where the breast tips would be), 'slide_is_shape' (Freyja: its thighs sit lower on the whole ring of the leg, and its author's own refits follow them: not taken off as texture layout, see fit2.shared_slide), 'game_arms' (Freyja: its arm files are the game's arms plus stray points and can't be read; the game's are used), 'no_nipples' (Flat Chest: the game's nipple mesh would float in front of the body; its page asks for the nipple type without one).",
   "_help_extra": "extra_meshes = more meshes of the body mod that are part of the skin the game shows (Songbird: its upper back is in the seamfix mesh); read into the body shape with the full body.",
   "_help_shells": "shells = cyber parts of the body shape that stand out of it as open shells with cavities and gaps (Songbird: back plate, leg and arm mechanics), per mesh file stem the submesh numbers (LOD 1, as WolvenKit exports them): clothes are carried onto and clear the outer hull over them (refit.make_hull: the vanilla shape shrink-wrapped onto the body, one more shown shape), not the cavity floors.",
+  "_help_ordinary_words": "ordinary_words = body names that are also ordinary words or initials ('Lush Dress', 'RB Jacket', 'Freyja's Necklace'). One at the start of a name, before a word that says nothing about bodies, is not taken for the body (core.guess_body).",
+  "ordinary_words": ["rb", "lush", "songbird", "freyja", "elegy", "ishtar", "solo", "flat"],
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
   "meshes": [
     "base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full.mesh",
@@ -79,7 +81,7 @@
       "name": "Hyst EBBP + RB (push-up breasts, big butt)",
       "archives": ["*Hyst_Refit_ForcedBigBoobaPUSHUP_Booty*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/9083",
-      "hints": ["ebbprb", "ebbp rb", "ebbp_rb"],
+      "hints": ["ebbprb", "ebprb", "ebbp rb"],
       "shapes": {
         "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
         "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
@@ -109,7 +111,7 @@
       "name": "Hyst EBB + RB (big breasts, big butt)",
       "archives": ["*Hyst_Refit_ForcedBigBreastsBooty*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/4654",
-      "hints": ["ebbrb", "ebb rb", "ebb_rb"],
+      "hints": ["ebbrb", "ebrb", "ebb rb"],
       "shapes": {
         "hyst_boobs_natural": "base\\vtk\\femv_boobs_natural.mesh",
         "hyst_boobs_squish": "base\\vtk\\femv_boobs_squish.mesh"
@@ -176,7 +178,7 @@
       "known_limits": ["height kept, stacked layers in order", "garment slides to even out its stretch", "adjust room at the chest (-2 mm)", "adjust room at the chest (+2 mm)", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "every vertex above every shown shape", "a soft garment on one bone is not rigid", "fit report"]
     },
     "siren": {
-      "name": "Siren (xBaebsae, VTK / VTK Cinch)",
+      "name": "Siren (Menace, VTK / VTK Cinch)",
       "xl": "vhd",
       "archives": ["*VTK_VanillaHD_Body_xBaebsae*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/26927",
@@ -224,7 +226,7 @@
       "archives": ["*SLIM_THIN_BODY*.archive"],
       "match": "fill",
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/33451",
-      "hints": ["slim thin", "slim_thin", "slimthin"]
+      "hints": ["slim thin"]
     },
     "rb": {
       "held": "not tested in game yet",
@@ -263,7 +265,7 @@
       "name": "Flat Chest Body (vanilla / KS-UV)",
       "archives": ["*Flat*Chest*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/6883",
-      "hints": ["flat chest", "flat_chest", "flatchest"],
+      "hints": ["flat chest"],
       "no_nipples": true,
       "known_limits": {
         "tattoo layer (decal) stays covered": "the body's own tattoo layer stands up to 9 mm off its flat chest; clothes rise 4 mm for it and no more, else they would stand out where the breasts were, so a chest tattoo can show through"

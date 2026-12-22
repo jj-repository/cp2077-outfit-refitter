@@ -182,7 +182,8 @@ def check_variants(core):
             msgs
         )  # had a vanilla version: no warning
         for name, warn in (
-            ("Quiet Outfit_Hyst EBRB Refit-5194.zip", "(EBRB)"),
+            ("Quiet Outfit_Hyst EBRB Refit-5194.zip", "looks made for Hyst EBB + RB"),
+            ("Dress EBBN.zip", "(EBBN)"),
             ("Dress VTK Small.archive", "(VTK)"),
             ("Quiet Outfit and Hair-5194-1-0.zip", None),
         ):
@@ -367,7 +368,23 @@ def check_source(core):
     ):
         g = core.guess_body([name])
         assert (g[1] if g else None) == want, (name, g)
-    assert core.guess_body(["Quiet Outfit_Hyst EBRB Refit-5194"]) == ("EBRB", None)
+    # other spellings of a body, and body names that are only ordinary words in the outfit's name
+    for word, tag, names in (
+        (True, "ebbrb", ["Quiet Outfit_Hyst EBRB Refit-5194", "Dress EBB-RB", "Dress_ebb_rb", "EBB+RB Dress"]),
+        (True, "ebbprb", ["Dress EBPRB", "EBBP-RB Dress", "Dress EBBP RB"]),
+        (True, "slimthin", ["Dress SLIM-THIN", "SLIM THIN dress", "Dress_slimthin"]),
+        (True, "flat", ["Flat-Chest top", "Na_FemV FlatChest"]),
+        (True, "rb", ["Dress - RB", "Dress (RB) blue", "Dress RB blue", "RB Refit - Dress", "Hyst RB Dress", "d\\RB\\archive\\pc\\mod\\x.archive", "Peachu_CasualDress-RB"]),
+        (True, "lush", ["Dress Lush", "Lush Body Dress", "002_Lion's LUSH Body Refits_", "Kwek_female_lush_01", "Lush Dress - LUSH", "LUSH top"]),
+        (True, "freyja", ["Dress for Freyja", "006_UV Freyja", "d\\006_UV Freyja.archive", "Freyja 1.2 Basic"]),
+        (True, None, ["Dress EBBN", "Dress Solo", "Tank_Flat_White"]),
+        (False, None, ["Flat Boots", "Lush Dress", "Songbird Inspired", "Freyja's Necklace", "RB Jacket", "Rb trousers", "Elegy for Night City", "01 Lush Dress", "LUSH DRESS"]),
+        (True, "eve", ["Songbird Dress EVE"]),
+        (True, "angel", ["Lush Dress for Angel"]),
+    ):
+        for n in names:
+            g = core.guess_body([n], (tag,) if tag else ())
+            assert bool(g) == word and (g or (0, None))[1] == tag, (n, g)
     assert core.xl_name("vanilla") == "base_body" and core.xl_name("angel") == "angel"
     for src, texts, warn in (
         ("vanilla", ["Peachu_CasualDress-ANGEL"], "looks made for Hyst Angel"),
@@ -905,6 +922,56 @@ def check_stop(core, refit):
         refit.surface = keep
 
 
+def check_bad_downloads(core, refit, gui):
+    """A damaged download is reported before the body shapes are read, the others are still refit, in the list's
+    order; and the window shows core's most common errors in its language."""
+    import zipfile
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_bad_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        p = lambda n: os.path.join(t, n)
+        with zipfile.ZipFile(p("Whole.zip"), "w") as z:
+            z.writestr("Whole.archive", "whole " * 2000)
+        raw = open(p("Whole.zip"), "rb").read()
+        open(p("Half.zip"), "wb").write(raw[: len(raw) // 2])
+        with open(p("Good.archive"), "w") as f:
+            f.write("Good")
+        log, calls = [], []
+
+        def setup(*a, **k):
+            calls.append(len(log))
+            return None, {}
+
+        assert core.bad_download(p("Whole.zip"), "vanilla", game) == ""
+        damaged = core.DAMAGED % "Half.zip"
+        res = run([p("Half.zip"), p("Good.archive")], False, log.append, setup=setup)
+        assert [core.outcome(r)[0] for r in res] == ["failed", "done"] and res[0][2] == damaged, res
+        said = [i for i, m in enumerate(log) if damaged in m]
+        assert len(said) == 1 and said[0] < calls[0], (said, calls)
+        del calls[:]
+        res = run([p("Half.zip")], False, log.append, setup=setup)
+        assert res == [(p("Half.zip"), None, damaged, False)] and not calls, (res, calls)
+        src = {p("Half.zip"): "vanilla", p("Good.archive"): "angel"}  # the good one is made for the body: left out
+        res = run(list(src), False, log.append, src=src, setup=setup, one_archive=True)
+        assert [core.outcome(r)[0] for r in res] == ["failed", "left out"] and not calls, (res, calls)
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+    try:
+        for lang in gui.languages():
+            gui.use_lang(lang)
+            for text in core.USER_TEXTS:
+                fill = tuple("<%d\n>" % i for i in range(text.count("%s")))
+                got = gui.tr(text % fill)
+                assert got == gui.T(text) % fill and (lang == "en" or got != text % fill), (lang, got)
+        assert gui.tr("something else (100%)") == "something else (100%)"
+    finally:
+        gui.use_lang("en")
+
+
 def check_outcomes(core, refit, gui):
     """The result per outfit at the end: done, partly done with the piece's name, failed with the reason, nothing to
     refit, left out; a refit that could not go into the game is not a plain 'done'."""
@@ -1130,8 +1197,10 @@ def check_copy_wolvenkit(core):
 
 def check_small_screen(core, gui):
     """On a screen lower than the window wants to be (a laptop at 150 %), the whole window still fits: buttons,
-    progress bar and some of the log."""
+    progress bar and some of the log; the options then have a window of their own and still work. The body names are
+    not cut off."""
     import tkinter as tk
+    from tkinter import font
 
     data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_screen_")
     area = getattr(gui, "work_area", None)
@@ -1140,17 +1209,29 @@ def check_small_screen(core, gui):
         full = gui.App(root, []) and (root.update_idletasks() or root.winfo_reqheight())
         for i in root.tk.call("after", "info"):
             root.after_cancel(i)
-        root.destroy()
-        root = tk.Tk()
-        room = int(full * 0.85)
-        gui.work_area = lambda r: (0, 0, 1920, room)
-        app = gui.App(root, [])
-        root.update()
-        bottom = root.winfo_height()
-        assert bottom <= room, "window %d px high on a screen with room for %d" % (bottom, room)
-        for w, least in ((app.go, 10), (app.prog, 5), (app.log_box, 30)):
-            low = w.winfo_rooty() - root.winfo_rooty() + w.winfo_height()
-            assert w.winfo_height() >= least and low <= bottom, (str(w), w.winfo_height(), low, bottom)
+        for part in (0.9, 0.7, 0.6):
+            root.destroy()
+            root = tk.Tk()
+            room = int(full * part)
+            gui.work_area = lambda r: (0, 0, 1920, room)
+            app = gui.App(root, [])
+            for size in ("%dx%d" % (root.winfo_reqwidth(), root.winfo_reqheight()), "%dx%d" % root.minsize()):
+                root.update()
+                bottom = root.winfo_height()
+                assert bottom <= room, "window %d px high on a screen with room for %d" % (bottom, room)
+                for w, least in ((app.go, 10), (app.prog, 5), (app.lst, 30), (app.log_box, 30)):
+                    low = w.winfo_rooty() - root.winfo_rooty() + w.winfo_height()
+                    assert w.winfo_height() >= least and low <= bottom, (part, str(w), w.winfo_height(), low, bottom)
+                root.geometry(size)
+            assert bool(app.more) == (part < 0.8), "own window for the options at %s: %r" % (part, app.more)
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+        app.moves.set(True), app.butt_on.set(True), app.butt.set("+2.0")
+        app.poll()
+        assert app.more["text"] == "More options... (1)" and app.butt_mm() == 2.0 and str(app.butt_box["state"]) == "readonly", app.more["text"]
+        f = font.nametofont("TkDefaultFont", root=root)
+        wide = max(f.measure(app.bname(t)) for t in app.tags)
+        assert app.body_boxes[1].winfo_reqwidth() > wide + 16 and app.lst.column("made", "width") > wide, "body names cut off"
     finally:
         gui.work_area = area
         for i in root.tk.call("after", "info"):
@@ -1158,6 +1239,66 @@ def check_small_screen(core, gui):
         root.destroy()
         shutil.rmtree(core.DATA, ignore_errors=True)
         core.DATA = data
+
+
+def check_first_start(core, gui):
+    """First start: 'Your body mod' is the one in the game, a saved one stays. A body that needs more from the player
+    says so. An outfit for a body the tool can't refit from shows that in the list until a body is picked. No uninstall
+    while a refit runs. The hint about the .xl only when a refit has one."""
+    import tkinter as tk
+
+    old = {k: getattr(core, k) for k in ("DATA", "find_body_archive", "find_game", "is_game_dir", "game_root", "run_batch", "find_versions", "mo2_instance")}
+    show, said = gui.messagebox.showinfo, []
+    core.DATA = tempfile.mkdtemp(prefix="outfitrefit_first_")
+    gui.messagebox.showinfo = lambda t, m, **k: said.append(m)
+    core.find_game, core.is_game_dir, core.game_root = lambda: "G:\\Game", bool, lambda p: p
+    core.find_body_archive = lambda g, t, log=None: "05_%s.archive" % t if t in ("eve", "siren") else None
+    core.mo2_instance, core.find_versions = lambda: None, lambda *a: {}
+    root = None
+
+    def window(files=()):
+        nonlocal root
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        root = tk.Tk()
+        return gui.App(root, list(files))
+
+    try:
+        app = window()
+        assert app.tag() == "eve", app.tag()
+        app.body.set(app.bname("ebb"))
+        app.save()
+        assert window().tag() == "ebb", "a saved body was replaced"
+        assert not [t for t in app.tags if app.body_note(t)], "a note under a body that needs nothing"
+        assert "'Small'" in app.body_note("small") and "'Big'" in app.body_note("big") and app.body_note("freyja")
+        app = window(["Dress EVB.zip"])
+        row = app.files()[0]
+        assert app.lst.set(row, "made") == "EVB: not supported yet" and app.made[row] == "vanilla", app.lst.set(row, "made")
+        app.set_made(row, "eve")
+        assert app.lst.set(row, "made") == app.bname("eve") and not app.lst.item(row, "tags")
+        app.busy = True
+        assert app.uninstall() is None and said == ["Wait until the refit is done."], said
+        app.busy = False
+        x = os.path.join(core.DATA, "a.xl")
+        for want in (False, True):
+            core.run_batch = lambda files, *a, **k: [(files[0], x[:-3] + ".archive", "ok", False)]
+            app.start()
+            app.worker.join(20)
+            got = [v for k, v in iter(lambda: app.q.get_nowait() if not app.q.empty() else None, None) if k == "log"]
+            assert any("copy the .archive" in m for m in got) and any(".xl" in m for m in got) == want, got
+            app.busy = False
+            open(x, "w").close()
+    finally:
+        gui.messagebox.showinfo = show
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        for k, v in old.items():
+            setattr(core, k, v)
 
 
 def check_small_notes(core):
@@ -5546,6 +5687,7 @@ def lang_keys():
     keys += [b["name"] for b in __import__("core").bodies()["bodies"].values()]
     keys += [a for a, b in gui.OUTFIT_TYPES]
     keys += [a for a, b in gui.gameclothes.GROUPS]
+    keys += __import__("core").USER_TEXTS
     out = {k: k for k in keys if k}
     out["@help"] = gui.HELP_TEXT
     return out
@@ -6099,6 +6241,12 @@ def quick_checks(core, rdar, log, fails):
         log("FAIL 'Stop' during a fit: %s" % (e,))
         fails.append("stop")
     try:
+        check_bad_downloads(core, __import__("refit"), __import__("gui"))
+        log("damaged downloads named before the long part, common errors in the window's language OK")
+    except (AssertionError, OSError, StopIteration) as e:
+        log("FAIL bad downloads: %s" % (e,))
+        fails.append("bad downloads")
+    try:
         check_outcomes(core, __import__("refit"), __import__("gui"))
         log("result per outfit at the end (done / partly / failed) OK")
     except (AssertionError, OSError) as e:
@@ -6128,6 +6276,12 @@ def quick_checks(core, rdar, log, fails):
     except AssertionError as e:
         log("FAIL the window on a low screen: %s" % (e,))
         fails.append("small screen")
+    try:
+        check_first_start(core, __import__("gui"))
+        log("first start: the body in the game, notes for bodies, outfits for unknown bodies OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL first start: %s" % (e,))
+        fails.append("first start")
     try:
         check_small_notes(core)
         log("notes about body archives, tattoos, Mod Organizer 2; old work folders OK")

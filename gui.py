@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
-import json, subprocess, sys
+import json, re, subprocess, sys
 
 import core, gameclothes, support
 
@@ -21,6 +21,15 @@ TEST_LANG = None  # the self-test always runs in English
 def T(text):
     """text in the picked language (English when there is no translation)."""
     return LANG.get(text) or text
+
+
+def tr(text):
+    """A message of core in the picked language; one that is not in core.USER_TEXTS stays English."""
+    for t in core.USER_TEXTS:
+        m = re.fullmatch(re.escape(t).replace("%s", "(.*?)"), text, re.S)
+        if m:
+            return T(t) % tuple(T(g) for g in m.groups())
+    return text
 
 
 def languages():
@@ -163,13 +172,13 @@ Steps, in order
 2. Outfit made for: the body the outfit was made for. Most outfits are made for the normal body: leave it on 'Vanilla (normal body)'. When you add an outfit whose name says a body (for example 'Angel', 'EVE' or 'Vanilla'), the tool sets this for you; check it and change it if it's wrong.
    If the outfit is made for a body mod and that body mod is NOT in your game (for example you use EVE and the outfit is for Angel), click 'Body file...' next to it and pick that body mod's download (zip / 7z / rar) or its .archive. The tool only reads the body shape from it, once. It installs nothing.
 
-3. Your body mod: the body you use and want the outfit to fit: one of the supported body mods (list at the top), or 'Vanilla (normal body)' if you play without a body mod. Below it you should see 'found: ...'. If it says 'not found', install that body mod first, or click 'Body file...' and pick its download or .archive.
+3. Your body mod: the body you use and want the outfit to fit: one of the supported body mods (list at the top), or 'Vanilla (normal body)' if you play without a body mod. Below it you should see 'found: ...'. If it says 'not found', install that body mod first, or click 'Body file...' and pick its download or .archive. Some bodies need something more (for example a breast size or another small mod): then a second line says what.
 
 4. Output folder: where the finished refits are saved. Click 'Change...' to pick another folder.
 
 5. Add the outfit: drag its download (zip / 7z / rar), its unpacked folder or its .archive file into the big list. Or use 'Add outfit...' / 'Add folder...'. You can add several outfits at once. The list shows for each one which body it is made for: click an outfit in the list (hold Ctrl for several) and change 'Outfit made for' at the top if it's wrong. If a download has versions for several bodies, the tool uses the one for 'Outfit made for' (or the vanilla one).
 
-6. Install: tick 'Install into the game when done' if the tool should put the refit straight into your game. If the original outfit is not in your game yet, the tool installs it too, from the same download. Leave it unticked to only save the file in the output folder; then nothing goes into your game.
+6. Install: tick 'Install into the game when done' if the tool should put the refit straight into your game. If the original outfit is not in your game yet, the tool installs it too, from the same download. Leave it unticked to only save the file in the output folder; then nothing goes into your game. On a small screen the options that follow are behind 'More options...' next to it.
    Some outfit downloads already contain a ready-made version for the body you picked under 'Your body mod' (for example an Angel version made by the outfit's author). The tool leaves that version alone and only refits the parts that have none. If the author's version doesn't fit well (for example it clips), tick 'Replace the outfit's own version': the tool then refits those parts too, and its version is used instead. Uninstall the refit to get the outfit's own version back.
    'Make clothes move with the body': tight clothes then follow the body exactly when V moves, also with rig or breast physics mods (the log tells you if you have such mods). Loose parts like a hanging skirt keep their own movement. It's on by default; untick it only if a part moves wrong (for example a skirt sticks to the legs).
    'Chest shape': which chest the game shows while the outfit is worn. It belongs to the outfits selected in the list, like 'Outfit made for', and the tool remembers it for each outfit. It is only active for a body mod with a second chest shape (Angel, EVE and the EBB bodies).
@@ -321,6 +330,8 @@ class App:
         self.root, self.q, self.busy = root, queue.Queue(), False
         self.cancel, self.worker = threading.Event(), None
         self.asking = None  # the open 'Which version?' window
+        self.more = None  # the 'More options...' button on a small screen (fit_screen)
+        self.high = 0  # room for the window on the screen
         root.report_callback_exception = self.on_error
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.s = core.load_settings()
@@ -377,7 +388,7 @@ class App:
                 else T("Female V")
             )
         )
-        body = self.s.get("body", "angel")
+        body = self.s.get("body") or self.body_in_game()
         self.src = tk.StringVar(value=self.bname(self.sex_tags()[0]))
         self.body = tk.StringVar(
             value=self.bname(body if body in self.sex_tags() else self.sex_tags()[1])
@@ -397,8 +408,11 @@ class App:
             vl.grid_remove()
             sx.grid_remove()
         self.body_boxes = []
+        names = [self.bname(t) for t in self.tags]
+        font = tkfont.nametofont("TkDefaultFont")
+        wide = lambda texts, least: max(least, max(map(font.measure, texts)) // font.measure("0") + 2)
         self.src_info, self.body_info = (
-            ttk.Label(f, text="", foreground="#555") for _ in range(2)
+            ttk.Label(f, text="", foreground="#555", wraplength=font.measure("0") * 64) for _ in range(2)
         )
         for row, label, var, info, role in (
             (2, "Outfit made for:", self.src, self.src_info, "src"),
@@ -408,7 +422,7 @@ class App:
                 row=row, column=0, sticky="w", pady=(6, 0)
             )
             cb = ttk.Combobox(
-                f, textvariable=var, state="readonly", width=22,
+                f, textvariable=var, state="readonly", width=wide(names, 22),
                 values=[self.bname(t) for t in (self.src_tags() if role == "src" else self.sex_tags())],
             )
             cb.grid(row=row, column=1, sticky="w", padx=4, pady=(6, 0))
@@ -421,9 +435,10 @@ class App:
         # 'Chest shape': like 'Outfit made for' for the outfits selected in the list (active / greyed out by poll())
         self.shape_names = [T("Automatic"), T("Natural chest"), T("Normal chest")]  # core.CHEST_SHAPES
         cf = ttk.Frame(f)
-        ttk.Label(f, text=T("Chest shape:")).grid(row=4, column=0, sticky="w", pady=(6, 0))
+        self.shape_row = (ttk.Label(f, text=T("Chest shape:")), cf)
+        self.shape_row[0].grid(row=4, column=0, sticky="w", pady=(6, 0))
         self.shape = tk.StringVar(value=self.shape_names[0])
-        self.shape_box = ttk.Combobox(cf, textvariable=self.shape, values=self.shape_names, state="readonly", width=22)
+        self.shape_box = ttk.Combobox(cf, textvariable=self.shape, values=self.shape_names, state="readonly", width=wide(names, 22))
         self.shape_box.pack(side="left")
         self.shape_box.bind("<<ComboboxSelected>>", lambda e: self.picked_shape())
         cf.grid(row=4, column=1, columnspan=2, sticky="w", padx=4, pady=(6, 0))
@@ -443,17 +458,18 @@ class App:
         box = ttk.LabelFrame(
             root, text=T("Outfits to refit: drop zip / 7z / rar / folder / .archive here")
         )
-        box.pack(fill="both", expand=True, **pad)
         ttk.Style().configure("Outfits.Treeview", rowheight=tkfont.nametofont("TkDefaultFont").metrics("linespace") + 5)
         lb = ttk.Frame(box)
-        lb.pack(fill="both", expand=True, padx=6, pady=(4, 0))
         # one row per outfit (its id is the path): the name, the body it is made for, its chest shape
         self.lst = ttk.Treeview(lb, height=6, columns=("made", "shape"), style="Outfits.Treeview")
         self.lst.column("#0", width=215, stretch=True)
-        self.lst.column("shape", width=125, stretch=False)
+        self.lst.heading("#0", text=T("Outfit"), anchor="w")
+        room = lambda texts, least: max(least, max(map(font.measure, texts)) + 16)
+        self.lst.column("shape", width=room(self.shape_names, 125), stretch=False)
         self.lst.heading("shape", text=T("Chest shape:").rstrip(" :\u00a0\uff1a"), anchor="w")
-        self.lst.column("made", width=170, stretch=False)
+        self.lst.column("made", width=room(names, 170), stretch=False)
         self.lst.heading("made", text=T("Outfit made for:").rstrip(" :\u00a0\uff1a"), anchor="w")
+        self.lst.tag_configure("warn", foreground="#b00020")
         lsb = ttk.Scrollbar(lb, command=self.lst.yview)
         self.lst["yscrollcommand"] = lsb.set
         lsb.pack(side="right", fill="y")
@@ -462,13 +478,15 @@ class App:
         self.lst.bind(  # a click below the last row: nothing selected
             "<Button-1>", lambda e: self.lst.identify_row(e.y) or self.lst.selection_set([])
         )
-        ttk.Label(
+        self.list_note = ttk.Label(
             box,
             text=T("'Outfit made for' and 'Chest shape' above change the outfits selected here; with none selected, all of them."),
             foreground="#555",
-        ).pack(anchor="w", padx=6)
-        b = ttk.Frame(box)
-        b.pack(fill="x", padx=6, pady=(0, 6))
+        )
+        b = ttk.Frame(box)  # from the bottom up: a low window cuts the list, not the buttons
+        b.pack(side="bottom", fill="x", padx=6, pady=(0, 6))
+        self.list_note.pack(side="bottom", anchor="w", padx=6)
+        lb.pack(fill="both", expand=True, padx=6, pady=(4, 0))
         self.button(b, "Add outfit...", self.add_files).pack(side="left")
         self.button(b, "Add folder...", self.add_folder).pack(side="left", padx=4)
         self.button(b, "Remove", self.remove_sel).pack(side="left")
@@ -476,138 +494,10 @@ class App:
         self.button(b, "Game clothes...", self.game_clothes).pack(side="right", padx=4)
 
         o = ttk.Frame(root)
-        o.pack(fill="x", **pad)
         self.inst = tk.BooleanVar(value=self.s.get("install", False))
         ttk.Checkbutton(
             o, text=T("Install into the game when done"), variable=self.inst
         ).pack(side="left")
-        o2 = ttk.Frame(root)
-        o2.pack(fill="x", **pad)
-        # off by default: parts the outfit already has a version for your body of are left alone
-        self.own = tk.BooleanVar(value=self.s.get("replace_own", False))
-        ttk.Checkbutton(
-            o2,
-            text=T(
-                "Replace the outfit's own version (if it already comes with one for 'Your body mod')"
-            ),
-            variable=self.own,
-        ).pack(side="left")
-        o3 = ttk.Frame(root)
-        o3.pack(fill="x", **pad)
-        # on by default since 1.9; new key so 1.7/1.8's saved "off" (the old default) doesn't stick
-        self.moves = tk.BooleanVar(value=self.s.get("move_with_body", True))
-        ttk.Checkbutton(
-            o3,
-            text=T(
-                "Make clothes move with the body (helps with rig / breast physics mods)"
-            ),
-            variable=self.moves,
-        ).pack(side="left")
-        o4 = ttk.Frame(root)
-        o4.pack(fill="x", **pad)
-        self.zip = tk.BooleanVar(value=self.s.get("make_zip", False))
-        ttk.Checkbutton(
-            o4,
-            text=T(
-                "Also pack each refit into its own zip (for Vortex / Mod Organizer 2)"
-            ),
-            variable=self.zip,
-        ).pack(side="left")
-        o4b = ttk.Frame(root)
-        o4b.pack(fill="x", **pad)
-        self.one = tk.BooleanVar(value=self.s.get("one_archive", False))
-        ttk.Checkbutton(
-            o4b, text=T("Put all refits into one .archive"), variable=self.one
-        ).pack(side="left")
-        # 'Adjust room at the chest': a tick box and a list of values; the list is only active when ticked
-        # (its state follows the box in poll(), never from inside a Tk callback)
-        o5 = ttk.Frame(root)
-        o5.pack(fill="x", **pad)
-        self.room_on = tk.BooleanVar(value=bool(self.s.get("chest_room_on", False)))
-        self.room_tick = ttk.Checkbutton(
-            o5, text=T("Adjust room at the chest"), variable=self.room_on
-        )
-        self.room_tick.pack(side="left")
-        self.room = tk.StringVar(
-            value="%+.1f" % core.chest_room_value(True, self.s.get("chest_room", 0.0))
-        )
-        self.room_box = ttk.Combobox(
-            o5,
-            textvariable=self.room,
-            values=[
-                "-2.0",
-                "-1.5",
-                "-1.0",
-                "-0.5",
-                "+0.0",
-                "+0.5",
-                "+1.0",
-                "+1.5",
-                "+2.0",
-                "+2.5",
-                "+3.0",
-                "+3.5",
-                "+4.0",
-                "+4.5",
-                "+5.0",
-                "+5.5",
-                "+6.0",
-            ],
-            width=6,
-            state="disabled",
-        )
-        self.room_box.pack(side="left", padx=(6, 2))
-        ttk.Label(o5, text=T("mm")).pack(side="left")
-        self.room_state = None
-        # 'Adjust room at the butt': the same pattern and values (a Nexus request: a rig that enlarges the body clips
-        # at the butt); for Female and Male V
-        o5b = ttk.Frame(root)
-        o5b.pack(fill="x", **pad)
-        self.butt_on = tk.BooleanVar(value=bool(self.s.get("butt_room_on", False)))
-        ttk.Checkbutton(
-            o5b, text=T("Adjust room at the butt"), variable=self.butt_on
-        ).pack(side="left")
-        self.butt = tk.StringVar(
-            value="%+.1f" % core.chest_room_value(True, self.s.get("butt_room", 0.0))
-        )
-        self.butt_box = ttk.Combobox(
-            o5b,
-            textvariable=self.butt,
-            values=list(self.room_box.cget("values")),
-            width=6,
-            state="disabled",
-        )
-        self.butt_box.pack(side="left", padx=(6, 2))
-        ttk.Label(o5b, text=T("mm")).pack(side="left")
-        self.butt_state = None
-        # 'Move pasties up / down': the same pattern
-        o6 = ttk.Frame(root)
-        o6.pack(fill="x", **pad)
-        self.pasties_on = tk.BooleanVar(value=bool(self.s.get("pasties_on", False)))
-        self.pasties_tick = ttk.Checkbutton(
-            o6, text=T("Move pasties up / down"), variable=self.pasties_on
-        )
-        self.pasties_tick.pack(side="left")
-        self.pasties = tk.StringVar(
-            value="%+d" % core.pasties_value(True, self.s.get("pasties_shift", 0))
-        )
-        self.pasties_box = ttk.Combobox(
-            o6,
-            textvariable=self.pasties,
-            values=["%+d" % v for v in range(-30, 31)],
-            width=6,
-            state="disabled",
-        )
-        self.pasties_box.pack(side="left", padx=(6, 2))
-        ttk.Label(o6, text=T("mm (+ is up)")).pack(side="left")
-        ttk.Label(o6, text=T("sideways")).pack(side="left", padx=(12, 0))
-        self.aside = tk.StringVar(
-            value="%+d" % core.pasties_value(True, self.s.get("pasties_side", 0))
-        )
-        self.aside_box = ttk.Combobox(o6, textvariable=self.aside, values=self.pasties_box["values"], width=6, state="disabled")
-        self.aside_box.pack(side="left", padx=(6, 2))
-        ttk.Label(o6, text=T("mm (+ is outwards)")).pack(side="left")
-        self.pasties_state = None
         for fr, txt in (
             (
                 cf,
@@ -622,58 +512,13 @@ class App:
                 "Puts the finished outfit into your game for you. If the original outfit is missing, "
                 "it's added too. You can take it out again with 'Uninstall'.",
             ),
-            (
-                o2,
-                "Some outfit downloads already contain a ready-made version for the body you picked under "
-                "'Your body mod' (for example an Angel version made by the outfit's author). "
-                "Normally the tool doesn't touch that version and only refits the parts that have none. "
-                "Tick this if the author's version doesn't fit well: the tool then refits those parts too, "
-                "and its version is used instead of the author's.",
-            ),
-            (
-                o3,
-                "Clothes close to the body move along with it, like skin. Keep this ticked. "
-                "Only untick it if something moves wrong, for example a skirt sticks to the legs.",
-            ),
-            (
-                o4,
-                "Puts a zip next to each refit in the output folder. Add that zip to Vortex or Mod Organizer 2 "
-                "like any other mod: then you can turn the refit on and off there. Leave 'Install into the game' "
-                "unticked if you use a mod manager.",
-            ),
-            (
-                o4b,
-                "All outfits in the list go into one refit file instead of one file each. Remove or refit them only "
-                "together. If two outfits replace the same game file, the one higher in the list is used and the log "
-                "names both. The file holds the clothing authors' meshes: don't share it without their permission.",
-            ),
-            (
-                o5,
-                "Only if the chest still pokes through (or a top sits too loose) after a refit: tick it, pick a "
-                "value and refit again. Plus = looser (more room over the chest), minus = tighter than the tool's "
-                "normal fit. Only the chest area changes. Tighter can clip when V moves; the clothing never ends "
-                "up inside the skin of the standing body. Unticked or 0.0 = the normal fit.",
-            ),
-            (
-                o5b,
-                "Only if the butt still pokes through (or the clothing sits too loose there) after a refit: tick"
-                " it, pick a value and refit again. Plus = looser, minus = tighter than the tool's normal fit. "
-                "Only the clothing over the butt changes. Tighter can clip when V moves. Unticked or 0.0 = the "
-                "normal fit.",
-            ),
-            (
-                o6,
-                "Only for pasties and other small pieces that sit on the breast: if they sit too high or too low "
-                "after a refit, tick it, pick how far to move them (plus = up, minus = down) and refit again. "
-                "They slide along the skin and stay as close to it as before. Tops, bras and everything else "
-                "are not changed; the log says which pieces were moved. Unticked or 0 = the normal place. The second value "
-                "moves them sideways, the same on both breasts: plus = outwards, minus = towards the middle.",
-            ),
         ):
             tip_icon(fr, txt)
 
+        self.opts = ttk.Frame(root)
+        self.options(self.opts)
+
         a = ttk.Frame(root)
-        a.pack(fill="x", **pad)
         self.go = self.button(a, "Refit", self.start)
         self.go.pack(side="left")
         self.button(a, "Open output folder", self.open_out).pack(side="left", padx=4)
@@ -685,9 +530,7 @@ class App:
         self.button(a, "WolvenKit...", self.pick_wk).pack(side="right", padx=4)
 
         self.prog = ttk.Progressbar(root, maximum=1.0)
-        self.prog.pack(fill="x", **pad)
         lf = ttk.Frame(root)
-        lf.pack(fill="both", expand=True, **pad)
         self.log_box = tk.Text(
             lf, height=12, wrap=self.wrap(), state="disabled", font=("Segoe UI", 9)
         )
@@ -695,6 +538,12 @@ class App:
         self.log_box["yscrollcommand"] = sb.set
         sb.pack(side="right", fill="y")
         self.log_box.pack(fill="both", expand=True)
+        # packed from the bottom up and before the list: a window that is too low takes the room from the list, never
+        # from the Refit button, the bar and the log
+        lf.pack(side="bottom", fill="both", expand=True, **pad)
+        for w in self.prog, a, self.opts, o:
+            w.pack(side="bottom", fill="x", **(pad if w is not self.opts else {}))
+        box.pack(fill="both", expand=True, **pad)
 
         # record every change of these, also from the self-test; the traces are removed with the window, or
         # Tcl keeps them (and this whole window) alive and fires its old timers into the next window
@@ -765,16 +614,247 @@ class App:
                     "Ready. Add outfits, check 'Outfit made for' and your body, then press Refit."
                 )
             )
-        root.update_idletasks()  # never shrink the window so far that buttons get cut off
-        root.minsize(max(560, a.winfo_reqwidth() + 16), 600)
-        x, y, w, h = work_area(root)
-        h -= 40 * root.winfo_fpixels("1i") // 96  # the title bar
-        if root.winfo_reqheight() > h:  # a laptop with big text (150 %): the log and the list take less room
-            self.lst["height"] = 3
-            root.minsize(root.minsize()[0], int(min(600, h)))
-            root.update_idletasks()
-            root.geometry("%dx%d+%d+%d" % (max(root.winfo_reqwidth(), root.minsize()[0]), h, x + 20, y))
+        self.fit_screen(o, a)
         root.after(100, self.poll)
+
+    def fit_screen(self, o, a):
+        """Never lower than the screen: a shorter list and log first; when that is not enough, the options move into a
+        window of their own ('More options...' next to 'Install'). The window can't be made so small that the button or
+        the log are cut off."""
+        root = self.root
+        x, y, _, h = work_area(root)
+        h -= 40 * root.winfo_fpixels("1i") // 96  # the title bar
+
+        self.high, need = int(h), self.need
+        full = need(6, 12)
+        if need(3, 5) > h:
+            self.opts.destroy()
+            w = self.opts = tk.Toplevel(root)
+            w.withdraw()
+            w.title(T("More options"))
+            w.transient(root)
+            w.resizable(False, False)
+            w.protocol("WM_DELETE_WINDOW", w.withdraw)
+            self.options(w)
+            ttk.Button(w, text=T("Close"), command=w.withdraw).pack(anchor="e", padx=8, pady=6)
+            self.more = self.button(o, "More options...", self.show_options)
+            self.more.pack(side="right")
+            full = need(6, 12)
+            if need(2, 3) > h:  # 1366 x 768 at 150 %
+                self.list_note.pack_forget()
+        root.minsize(max(560, a.winfo_reqwidth() + 16), min(self.fit_rows(1), self.high))
+        if full <= h:
+            need(6, 12)
+        else:
+            root.geometry("%dx%d+%d+%d" % (max(root.winfo_reqwidth(), root.minsize()[0]), h, x + 20, y))
+
+    def need(self, rows, lines):
+        """How high the window wants to be with that many rows in the list and lines in the log."""
+        self.lst["height"], self.log_box["height"] = rows, lines
+        self.root.update_idletasks()
+        return self.root.winfo_reqheight()
+
+    def fit_rows(self, small=0):
+        """The largest list / log sizes that fit the screen (small=1: only the small ones). -> the height the window needs then"""
+        for rows, lines in ((6, 12), (3, 5), (2, 3), (1, 2))[small:]:
+            high = self.need(rows, lines)
+            if high <= self.high:
+                break
+        return high
+
+    def show_options(self):
+        """'More options...' over the main window, all of it on the screen."""
+        x, y, w, h = work_area(self.root)
+        o = self.opts
+        o.update_idletasks()
+        at = lambda want, low, room, size: max(low, min(want, low + room - size))
+        o.geometry("+%d+%d" % (
+            at(self.root.winfo_rootx() + 30, x, w, o.winfo_reqwidth() + 16),
+            at(self.root.winfo_rooty() + 60, y, h, o.winfo_reqheight() + 50),
+        ))
+        o.deiconify()
+        o.lift()
+
+    def options(self, parent):
+        """The options below 'Install', one per row: in the window, or in the 'More options...' window (fit_screen)."""
+        pad = dict(padx=8, pady=3)
+        o2 = ttk.Frame(parent)
+        o2.pack(fill="x", **pad)
+        # off by default: parts the outfit already has a version for your body of are left alone
+        self.own = tk.BooleanVar(value=self.s.get("replace_own", False))
+        ttk.Checkbutton(
+            o2,
+            text=T(
+                "Replace the outfit's own version (if it already comes with one for 'Your body mod')"
+            ),
+            variable=self.own,
+        ).pack(side="left")
+        o3 = ttk.Frame(parent)
+        o3.pack(fill="x", **pad)
+        # on by default since 1.9; new key so 1.7/1.8's saved "off" (the old default) doesn't stick
+        self.moves = tk.BooleanVar(value=self.s.get("move_with_body", True))
+        ttk.Checkbutton(
+            o3,
+            text=T(
+                "Make clothes move with the body (helps with rig / breast physics mods)"
+            ),
+            variable=self.moves,
+        ).pack(side="left")
+        o4 = ttk.Frame(parent)
+        o4.pack(fill="x", **pad)
+        self.zip = tk.BooleanVar(value=self.s.get("make_zip", False))
+        ttk.Checkbutton(
+            o4,
+            text=T(
+                "Also pack each refit into its own zip (for Vortex / Mod Organizer 2)"
+            ),
+            variable=self.zip,
+        ).pack(side="left")
+        o4b = ttk.Frame(parent)
+        o4b.pack(fill="x", **pad)
+        self.one = tk.BooleanVar(value=self.s.get("one_archive", False))
+        ttk.Checkbutton(
+            o4b, text=T("Put all refits into one .archive"), variable=self.one
+        ).pack(side="left")
+        # 'Adjust room at the chest': a tick box and a list of values; the list is only active when ticked
+        # (its state follows the box in poll(), never from inside a Tk callback)
+        o5 = ttk.Frame(parent)
+        o5.pack(fill="x", **pad)
+        self.room_on = tk.BooleanVar(value=bool(self.s.get("chest_room_on", False)))
+        self.room_tick = ttk.Checkbutton(
+            o5, text=T("Adjust room at the chest"), variable=self.room_on
+        )
+        self.room_tick.pack(side="left")
+        self.room = tk.StringVar(
+            value="%+.1f" % core.chest_room_value(True, self.s.get("chest_room", 0.0))
+        )
+        self.room_box = ttk.Combobox(
+            o5,
+            textvariable=self.room,
+            values=[
+                "-2.0",
+                "-1.5",
+                "-1.0",
+                "-0.5",
+                "+0.0",
+                "+0.5",
+                "+1.0",
+                "+1.5",
+                "+2.0",
+                "+2.5",
+                "+3.0",
+                "+3.5",
+                "+4.0",
+                "+4.5",
+                "+5.0",
+                "+5.5",
+                "+6.0",
+            ],
+            width=6,
+            state="disabled",
+        )
+        self.room_box.pack(side="left", padx=(6, 2))
+        ttk.Label(o5, text=T("mm")).pack(side="left")
+        self.room_state = None
+        # 'Adjust room at the butt': the same pattern and values (a Nexus request: a rig that enlarges the body clips
+        # at the butt); for Female and Male V
+        o5b = ttk.Frame(parent)
+        o5b.pack(fill="x", **pad)
+        self.butt_on = tk.BooleanVar(value=bool(self.s.get("butt_room_on", False)))
+        ttk.Checkbutton(
+            o5b, text=T("Adjust room at the butt"), variable=self.butt_on
+        ).pack(side="left")
+        self.butt = tk.StringVar(
+            value="%+.1f" % core.chest_room_value(True, self.s.get("butt_room", 0.0))
+        )
+        self.butt_box = ttk.Combobox(
+            o5b,
+            textvariable=self.butt,
+            values=list(self.room_box.cget("values")),
+            width=6,
+            state="disabled",
+        )
+        self.butt_box.pack(side="left", padx=(6, 2))
+        ttk.Label(o5b, text=T("mm")).pack(side="left")
+        self.butt_state = None
+        # 'Move pasties up / down': the same pattern
+        o6 = ttk.Frame(parent)
+        o6.pack(fill="x", **pad)
+        self.pasties_on = tk.BooleanVar(value=bool(self.s.get("pasties_on", False)))
+        self.pasties_tick = ttk.Checkbutton(
+            o6, text=T("Move pasties up / down"), variable=self.pasties_on
+        )
+        self.pasties_tick.pack(side="left")
+        self.pasties = tk.StringVar(
+            value="%+d" % core.pasties_value(True, self.s.get("pasties_shift", 0))
+        )
+        self.pasties_box = ttk.Combobox(
+            o6,
+            textvariable=self.pasties,
+            values=["%+d" % v for v in range(-30, 31)],
+            width=6,
+            state="disabled",
+        )
+        self.pasties_box.pack(side="left", padx=(6, 2))
+        ttk.Label(o6, text=T("mm (+ is up)")).pack(side="left")
+        ttk.Label(o6, text=T("sideways")).pack(side="left", padx=(12, 0))
+        self.aside = tk.StringVar(
+            value="%+d" % core.pasties_value(True, self.s.get("pasties_side", 0))
+        )
+        self.aside_box = ttk.Combobox(o6, textvariable=self.aside, values=self.pasties_box["values"], width=6, state="disabled")
+        self.aside_box.pack(side="left", padx=(6, 2))
+        ttk.Label(o6, text=T("mm (+ is outwards)")).pack(side="left")
+        self.pasties_state = None
+        for fr, txt in (
+            (
+                o2,
+                "Some outfit downloads already contain a ready-made version for the body you picked under "
+                "'Your body mod' (for example an Angel version made by the outfit's author). "
+                "Normally the tool doesn't touch that version and only refits the parts that have none. "
+                "Tick this if the author's version doesn't fit well: the tool then refits those parts too, "
+                "and its version is used instead of the author's.",
+            ),
+            (
+                o3,
+                "Clothes close to the body move along with it, like skin. Keep this ticked. "
+                "Only untick it if something moves wrong, for example a skirt sticks to the legs.",
+            ),
+            (
+                o4,
+                "Puts a zip next to each refit in the output folder. Add that zip to Vortex or Mod Organizer 2 "
+                "like any other mod: then you can turn the refit on and off there. Leave 'Install into the game' "
+                "unticked if you use a mod manager.",
+            ),
+            (
+                o4b,
+                "All outfits in the list go into one refit file instead of one file each. Remove or refit them only "
+                "together. If two outfits replace the same game file, the one higher in the list is used and the log "
+                "names both. The file holds the clothing authors' meshes: don't share it without their permission.",
+            ),
+            (
+                o5,
+                "Only if the chest still pokes through (or a top sits too loose) after a refit: tick it, pick a "
+                "value and refit again. Plus = looser (more room over the chest), minus = tighter than the tool's "
+                "normal fit. Only the chest area changes. Tighter can clip when V moves; the clothing never ends "
+                "up inside the skin of the standing body. Unticked or 0.0 = the normal fit.",
+            ),
+            (
+                o5b,
+                "Only if the butt still pokes through (or the clothing sits too loose there) after a refit: tick"
+                " it, pick a value and refit again. Plus = looser, minus = tighter than the tool's normal fit. "
+                "Only the clothing over the butt changes. Tighter can clip when V moves. Unticked or 0.0 = the "
+                "normal fit.",
+            ),
+            (
+                o6,
+                "Only for pasties and other small pieces that sit on the breast: if they sit too high or too low "
+                "after a refit, tick it, pick how far to move them (plus = up, minus = down) and refit again. "
+                "They slide along the skin and stay as close to it as before. Tops, bras and everything else "
+                "are not changed; the log says which pieces were moved. Unticked or 0 = the normal place. The second value "
+                "moves them sideways, the same on both breasts: plus = outwards, minus = towards the middle.",
+            ),
+        ):
+            tip_icon(fr, txt)
 
     # ---- helpers ----
     def wrap(self):
@@ -922,6 +1002,12 @@ class App:
         self.src.set(self.bname(ts[0]))
         self.show_made()
 
+    def body_in_game(self):
+        """First start: the first body mod this tool supports that is in the game, None when there is none."""
+        g = self.game.get()
+        if core.is_game_dir(g):
+            return next((t for t in self.sex_tags() if core.find_body_archive(g, t)), None)
+
     def show_body(self):
         g = self.game.get()
         for info, t, src in (
@@ -934,7 +1020,7 @@ class App:
             p = self.body_files().get(t)
             if not (p and os.path.exists(p)):
                 p = core.find_body_archive(g, t) if core.is_game_dir(g) else None
-            info["text"] = (
+            text = (
                 (T("found: %s") % os.path.basename(p))
                 if p
                 else T(
@@ -944,6 +1030,31 @@ class App:
                 else T("not found in the game - install %s or use 'Body file...'")
                 % core.body_name(t)
             )
+            note = "" if src else self.body_note(t)
+            if note and self.more:  # a small screen: one of the two, the note once the body is there
+                info["text"] = note if p else text
+            else:
+                info["text"] = text + ("\n" + note if note else "")
+        if self.more:  # nor is there room for a choice this body doesn't have
+            for w in self.shape_row:
+                w.grid() if self.has_shapes() else w.grid_remove()
+        if self.high:
+            self.fit_rows()
+
+    def body_note(self, t):
+        """What the player has to know or do for body t, "" when nothing."""
+        b = core.bodies()["bodies"][t]
+        if b.get("creator_breast"):  # its refits show only with this breast size and that body tag
+            small = b["creator_breast"] == "small"
+            return T(
+                "Set V's breast size to '%s' (character creator) and install the %s Bodytag (Nexus 19286), "
+                "or refits won't fit."
+            ) % (T("Small") if small else T("Big"), "Small" if small else "Big")
+        if b.get("xl") == "base_body" and not b.get("game"):
+            return T(
+                "No body tag: these refits replace the outfit's normal version. Uninstall them when you change your body."
+            )
+        return ""
 
     def add(self, files, how="added"):
         new = [f for f in dict.fromkeys(files) if f not in self.made]
@@ -965,6 +1076,7 @@ class App:
     def set_made(self, f, t):
         self.made[f] = t
         self.lst.set(f, "made", self.bname(t))
+        self.lst.item(f, tags=())
 
     def show_made(self):
         """'Outfit made for' shows the body of the selected outfits (of the first when they differ)."""
@@ -1002,6 +1114,8 @@ class App:
         if t and core.bodies()["bodies"][t].get("game") and t not in self.sex_tags():
             return  # 'vanilla' / 'male' alone don't say which V is played
         if t not in self.tags:  # None, or a body that is not offered yet
+            self.lst.set(f, "made", T("%s: not supported yet") % word)  # until a body is picked for it
+            self.lst.item(f, tags=("warn",))
             self.log(
                 T(
                     "%s looks made for %s, which this tool can't refit from yet. Use the outfit's vanilla version if "
@@ -1081,6 +1195,9 @@ class App:
                 )
                 return
             self.game.set(d)
+            t = not self.s.get("body") and self.body_in_game()
+            if t:
+                self.body.set(self.bname(t))
             self.save()
             self.show_body()
 
@@ -1120,7 +1237,7 @@ class App:
         try:
             core.check_body_file(f, t)
         except core.ToolError as e:
-            self.msg("error", str(e))
+            self.msg("error", tr(str(e)))
             return False
         except Exception as e:  # a broken zip or archive
             self.msg(
@@ -1244,6 +1361,9 @@ class App:
         os.startfile(self.out_dir())
 
     def uninstall(self):
+        if self.busy:
+            self.msg("info", T("Wait until the refit is done."))
+            return None
         items = core.installed(self.log)
         # a refit's .xl goes with its .archive: one row for both
         both = {core.xl_beside(core._key(e)) for e in items if e["file"].lower().endswith(".archive")}
@@ -1289,6 +1409,9 @@ class App:
         lb.pack(fill="both", expand=True, padx=8)
 
         def rm():
+            if self.busy:  # a refit started while this window was open
+                self.msg("info", T("Wait until the refit is done."))
+                return
             sel = [items[i] for i in lb.curselection()]
             self.rec(
                 "action",
@@ -1742,13 +1865,15 @@ class App:
             if ok and not inst:
                 put(
                     T(
-                        "To use them, copy the .archive files AND the .xl file of the same name (when there is one) into "
+                        "To use them, copy the .archive files AND the .xl file of the same name into "
                         "<game>\\archive\\pc\\mod (or tick 'Install'). Without its .xl a refit crashes the game."
                     )
+                    if any(os.path.exists(core.xl_beside(r[1])) for r in ok)
+                    else T("To use them, copy the .archive files into <game>\\archive\\pc\\mod (or tick 'Install').")
                 )
             put(T("Result for each outfit:"))
             for r in res:
-                kind, why = core.outcome(r)
+                kind, why = core.outcome((r[0], r[1], tr(r[2]), r[3]))
                 name = core.shown_name(r[0])
                 if kind == "done":
                     put(T("Done: %s") % name)
@@ -1781,8 +1906,8 @@ class App:
                 )
             q.put(("done", [(r[0], r[1]) for r in res]))
         except core.ToolError as e:
-            put(T("Stopped: %s") % e)
-            q.put(("error", str(e)))
+            put(T("Stopped: %s") % tr(str(e)))
+            q.put(("error", tr(str(e))))
         except Exception as e:
             why = core.explain(e)
             put(
@@ -1816,6 +1941,11 @@ class App:
         return core.pasties_value(self.pasties_on.get() and self.chest_options(), (value or self.pasties).get())
 
     def poll(self):
+        if self.more:  # the options are in their own window: the button says how many are in use
+            n = sum(v.get() for v in (self.own, self.zip, self.one, self.room_on, self.butt_on, self.pasties_on)) + (not self.moves.get())
+            text = T("More options...") + (" (%d)" % n if n else "")
+            if text != self.more["text"]:
+                self.more["text"] = text
         want = "readonly" if self.has_shapes() else "disabled"
         if want != str(self.shape_box.cget("state")):
             self.shape_box.config(state=want)
