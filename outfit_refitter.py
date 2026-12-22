@@ -21,6 +21,12 @@ outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file 
 outfit_refitter.py --refit-again [--body angel] [--body-file TAG=FILE] [--out DIR] [--game DIR] [--zip]
     make every refit this tool installed into the game once more (after an update of the body mod or the tool), each
     with the options it had; with --body: for that body, otherwise each for the body it has now
+outfit_refitter.py --game-clothes NAME... --body angel [--list] [--new] [--covered] [--install] [the options of --refit]
+    refit clothes of the game itself (female V) into one .archive. NAME: a part of the garment's name in the list, its
+    kind and number (t0_005) or an item's name in the game; every garment that fits one of them is taken.
+    --list: only list them (with the body mod or mod that already replaces each), --new: only those of patch 2.5,
+    --covered: also refit what an installed mod already replaces (default: left to that mod).
+    Clothes other people in the game wear too are never refit: theirs would change with V's.
 outfit_refitter.py --selftest ...                    see selftest.py
 outfit_refitter.py --version
 In the windowed .exe, --refit / --selftest / --version output goes to %TEMP%\OutfitRefitter_console.log.
@@ -55,6 +61,34 @@ def cli_refit(a):
         for t, es in each.items():
             res += core.refit_again(es, t, game, out, print, body_files=body_files, make_zip="--zip" in a)
         return cli_result(core, res, game)
+    if "--game-clothes" in a:
+        import gameclothes
+
+        core.ensure_oodle(game)
+        have, words = gameclothes.clothes(game), [w.lower() for w in files]
+        have = [
+            e
+            for e in have
+            if (not words or any(w in e["id"] or any(w in n.lower() for n in e["names"]) for w in words))
+            and (e["new"] or "--new" not in a)
+        ]
+        if "--list" in a:
+            taken = gameclothes.covered(game, [p for e in have for p in e["meshes"]], tag)
+            for e in have:
+                by = sorted({taken[p] for p in e["meshes"] if p in taken})
+                print(
+                    "%s%s%s  %s"
+                    % (
+                        e["id"],
+                        " [2.5]" if e["new"] else "",
+                        " [worn by other people too: not refit]" if not e["meshes"] else " [%s]" % ", ".join(by) if by else "",
+                        "; ".join(e["names"]),
+                    )
+                )
+            return 0
+        if not have or not (words or "--new" in a):
+            raise core.ToolError("Name the clothes to refit (--game-clothes --list shows them all).")
+        files = [gameclothes.clothes_file([e["id"] for e in have], "--covered" in a)]
     chest = opt(a, "--chest-shape", "")
     if chest not in core.CHEST_SHAPES:
         raise core.ToolError("--chest-shape is 'natural' or 'normal', not '%s'." % chest)
@@ -100,7 +134,7 @@ def main():
         ctypes.windll.kernel32.GetCurrentProcess(), 0x4000
     )
     if (sys.stdout is None or sys.stderr is None) and (
-        "--selftest" in a or "--refit" in a or "--refit-again" in a or "--version" in a
+        "--selftest" in a or "--refit" in a or "--refit-again" in a or "--game-clothes" in a or "--version" in a
     ):
         # the windowed exe has no console: write the text to %TEMP%\OutfitRefitter_console.log instead
         import tempfile
@@ -121,7 +155,7 @@ def main():
             import selftest
 
             return selftest.main(a)
-        if "--refit" in a or "--refit-again" in a:
+        if "--refit" in a or "--refit-again" in a or "--game-clothes" in a:
             return cli_refit([x for x in a if x != "--refit"])
     except Exception as e:  # ToolError messages are meant for people
         print("ERROR:", e)

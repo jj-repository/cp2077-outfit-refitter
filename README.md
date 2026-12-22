@@ -132,6 +132,20 @@ The tool reads the outfit's download again, so keep it where it was. The list sa
 the download is gone, or the refit was made before the tool could do this (add the download and refit it once).
 Refits you only saved to the output folder are not listed.
 
+## The game's own clothes
+
+Click **Game clothes...** under the outfit list to refit clothes the game itself has: netrunner suits, tank tops,
+trousers, coats, shoes, also those of patch 2.5. Pick your body mod first. The list shows each garment with the items
+in the game that use it. Search for an item's name, pick what you wear and click **Refit selected**. All of it becomes one refit
+file, which **Uninstall...** and **Refit again...** treat like any other.
+
+- Clothes you wear over each other, for example the netrunner suit under a tank top and a coat: refit just those together, at
+  most one bodysuit, top, jacket and trousers. The tool then keeps them apart, so the lower one doesn't poke through.
+- Clothes that a mod in your game already replaces, for example your body mod's own pack, stay with that mod and are not
+  in the list. Untick **Only clothes no installed mod already replaces** to see them and refit them too.
+- Grey lines can't be refit: other people in the game wear the same clothes, and theirs would change with V's.
+- Only for female V.
+
 ## Removing refits
 
 Click **Uninstall...**. The list shows everything the tool put into your game:
@@ -426,6 +440,14 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   any garment support looked the same, so the author's garment-support paint is left as it is (`refit.PAINT_CAP =
   False`; with True the cap is painted red over the part of the body its GarmentSupport key moves, which
   WolvenKit's import writes: checked by re-export).
+- **Clothes only the other V has** (`refit.posed`, `body_for_other`, `other_v`, `only_for`; not offered in the window yet,
+  like the male bodies: command line `--from vanilla_male --body angel`). Male and female V share bones, submeshes and
+  UVs, but the bones sit elsewhere (hips 7 cm, elbows 6 cm). A mesh stores where its bones were, so the game bends a male
+  jacket into female V's build by its skin weights. The refit does the same first, with the garment and with the male body,
+  then fits from that body to the target as usual, and writes the target's bones into the mesh. Target path: `{gender}`
+  and `{body}` filled in for the target V; a path without `{gender}` is one file for both V. Left alone: pieces the outfit
+  also has for the target V, and pieces that only appearances of the other V show (`&Male`, `&gender=m`). Checked against
+  an outfit whose author made both: 25 → 8 mm (jacket), 35 → 4 mm (belt) mean distance to the author's female version.
 - **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
   which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
   `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.
@@ -470,6 +492,23 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   exactly as in the single refit, else nothing is written. The name says how many outfits are in it
   (`!!!AngelRefit_3_outfits_<checksum>.archive`); the same outfits give the same name. The uninstall list keeps how each
   outfit was made, so *Refit again* makes the whole file again, and only when none of its outfits fails.
+- **The game's own clothes** (`gameclothes.py`, `--game-clothes`): the list is read from the game itself, without WolvenKit,
+  in one or two seconds. TweakDB names each clothing item and its look, the look's `.app` file names the meshes it needs
+  (first person and shadow meshes too), the language file has the item's name. A choice of clothes is a small `.gameclothes` file in
+  the data folder that goes through the same steps as a download, so installing, uninstalling and *Refit again* are the same.
+  - Meshes that other people in the game wear too are never refit, their clothes would change with V's
+    (`gameclothes.SHARED`, made by `dev/npc_scan.py`, which reads every file of the game). That keeps these out: the plain tank
+    (`t1_011`), the open tank (`t1_012`), the casual T-shirt (`t1_079`), the slim Harford jacket (`t2_148`), cropped jeans
+    (`l1_012`, only that version), leather trousers (`l1_063`), suit trousers (`l1_081`), some shoes (`s1_027`, `s1_056`, `s1_059`,
+    `s1_063`, `s1_066`, `s1_088`, `s1_204`), the trauma gloves (`g1_012`) and the netrunner devices (`i1_122`).
+  - What a mod in the game already replaces is left to that mod (`--covered` refits it too). A mod whose name says it's for
+    another body doesn't count.
+  - Layers: the kind of garment says what is worn over what (`t0` under `t1` under `t2`, `l1` over `t0`). When a choice has at most
+    one of each, every upper piece clears the ones under it like in an outfit with ArchiveXL slots; with two tops in it each
+    garment is refit for itself, because they are not worn together.
+  - A garment is only ever in one refit: a newer one takes it out of the older one.
+  - The far-away shapes that some looks name (`proxyMesh`) are not in the game's files, so there is nothing to refit.
+  - Only female V's clothes for now.
 - **Move pasties sideways** (the second value of the same option; `refit.shift_aside`, `--pasties-side`): the same pieces
   slide -30 .. +30 mm away from the body's middle, mirrored left / right, each as a rigid body at its own height; a second
   small fit then clears the shapes the game shows there. A piece that spans both breasts is left alone.
@@ -598,6 +637,7 @@ Output (`<Body>` = the target: `Angel`, `Eve`, `Vanilla`):
 | `gui.py` | The window (Python's built-in tkinter) |
 | `core.py` | Game detection, WolvenKit download, body shapes, unpacking downloads, install list |
 | `refit.py` | The refit itself (incl. garment layers), the WolvenKit buffer repair, the own mesh reader (old meshes), the final safety check |
+| `gameclothes.py` | The game's own clothes: the list, what other mods cover, their meshes |
 | `rdar.py` | Reading `.archive` / CR2W files, the game's Oodle library, buffer checks |
 | `bodies.json` | Supported bodies (source and target): names, ArchiveXL names, body file patterns, name hints |
 | `support.py` | The session record and the support report |
@@ -611,12 +651,15 @@ python -m pip install numpy scipy
 python outfit_refitter.py                                   (window)
 python outfit_refitter.py --refit "C:\Downloads\Some Outfit.zip" --body angel [--from vanilla] [--install]
 python outfit_refitter.py --refit "Some Outfit-ANGEL.archive" --from angel --body eve --body-file eve="EVE BODY.zip"
+python outfit_refitter.py --game-clothes --list --body eve
+python outfit_refitter.py --game-clothes t0_005 "trench coat" --body eve [--covered] [--install]
 ```
 
 `--body`: the body to refit to; `--from`: the body the outfit is made for (`vanilla`, `angel`, `eve`; default
 `vanilla`); `--body-file TAG=FILE`: a body's `.archive` or download when it is not installed in the game;
 `slimthin` (SLIM THIN, Nexus 33451: one entry for its VTK and its KS-UV download) is not offered in the window yet;
-`--replace-own`: also refit and replace the outfit's own version for that body; `--copy-moves`: clothes move with the body. Bodies with the switch `weights_differ` (Ishtar, ELEGY, Songbird, Lush) always get it.
+`--game-clothes NAME ...`: clothes of the game itself, by a part of their name in `--list` or of an item's name in the
+game (`--new`: only those of patch 2.5); `--replace-own`: also refit and replace the outfit's own version for that body; `--copy-moves`: clothes move with the body. Bodies with the switch `weights_differ` (Ishtar, ELEGY, Songbird, Lush) always get it.
 
 ### Building the Windows version
 
@@ -686,5 +729,5 @@ topology. **Only add bodies whose authors allow their bodies to be used this way
 ### Data folder
 
 `%LOCALAPPDATA%\OutfitRefitter\`: `settings.json` (game folder, body, picked body files, output folder, install tick, the replace-own-version and move-with-the-body ticks; "Outfit made for" is not saved, it starts on Vanilla), `installed.json` (the uninstall list: refits and original outfits the tool installed), `wolvenkit\`,
-`cages\`, `work\` (temporary), `last_session.txt` and `previous_session.txt` (what happened in the window in this
+`cages\`, `game_clothes\` (what you picked under the game's clothes, needed for *Refit again*), `work\` (temporary), `last_session.txt` and `previous_session.txt` (what happened in the window in this
 and the last run, for the support report). Delete the folder to reset the tool.
