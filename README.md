@@ -2,8 +2,9 @@
 
 Make clothing mods fit the body mod you use, yourself, in a few clicks.
 
-It supports the female body mods **Hyst Angel** and **Hyst EVE** and the normal (vanilla) body, in every direction:
-vanilla → Angel / EVE, Angel / EVE → vanilla, and Angel ↔ EVE.
+It supports the normal (vanilla) body and these body mods for female V: **Hyst Angel**, **EVE**, **EBB** and **EBBP** (each EBB
+also with **RB**), and **Siren** (also with Cinch). In every direction: vanilla → body mod, body mod → vanilla, and one body
+mod → another.
 
 ## Quick start
 
@@ -21,7 +22,7 @@ vanilla → Angel / EVE, Angel / EVE → vanilla, and Angel ↔ EVE.
   doesn't mean .NET 10 is installed). Since 1.7 the tool also finds an installed .NET 10 that WolvenKit misses
   because of a leftover `DOTNET_ROOT` setting, and otherwise lists which .NET versions it found.
 - Tell the tool which body the outfit is made for (**Outfit made for**, usually *Vanilla*). It fills this in from the
-  outfit's name when the name says Angel, EVE or Vanilla.
+  outfit's name when the name says a supported body.
 
 WolvenKit (GPL-3.0) is downloaded from its official GitHub release on first run. It is not included in the download.
 
@@ -46,9 +47,9 @@ You give it a clothing mod and say which body it is made for. It gives you back 
 reshapes that clothing to your body. That file goes into your game next to the original
 outfit. If you let it, the tool puts both into your game for you. That's it.
 
-- Most outfits are made for the normal body: refit them to Angel or EVE.
-- An outfit made only for Angel or EVE can be refit to the normal body (if you play without a body mod) or
-  to the other Hyst body.
+- Most outfits are made for the normal body: refit them to your body mod.
+- An outfit made only for one of the supported bodies can be refit to the normal body (if you play without a body mod)
+  or to any other supported body.
 - The original outfit is not changed. Delete the extra file and everything is back to normal.
 - It works on the download as it comes: a zip, 7z or rar (also a zip inside a zip), an unpacked folder, or a single
   .archive file.
@@ -61,8 +62,8 @@ need a hand-made refit. Always look at the result in game.
 ## What you need
 
 - Cyberpunk 2077 (Steam, GOG, Epic or the Xbox app) on Windows.
-- The body mod you use, installed normally: [Hyst Angel](https://www.nexusmods.com/cyberpunk2077/mods/14896)
-  or [Hyst EVE](https://www.nexusmods.com/cyberpunk2077/mods/29810). (Nothing, if you refit to the normal body.)
+- The body mod you use, installed normally: one of the supported bodies (list above, links under Credits). Nothing, if you
+  refit to the normal body.
 - For an outfit made for a body you don't have installed (for example an Angel outfit while you use EVE): that
   body mod's download (zip / 7z / rar) or its `.archive`. The tool only reads the body shape from it; it installs nothing.
 - [ArchiveXL](https://www.nexusmods.com/cyberpunk2077/mods/4198), which most clothing mods already need.
@@ -77,12 +78,12 @@ need a hand-made refit. Always look at the result in game.
 3. Check the top of the window:
    - **Game folder** is found automatically. If not, click **Change...** and pick your Cyberpunk 2077 folder.
    - **Outfit made for**: the body the outfit was made for. Leave it on *Vanilla (normal body)* for normal outfits.
-     When you add an outfit whose name says `ANGEL`, `EVE` or `Vanilla`, the tool sets it for you (the log says so);
-     change it if that's wrong. It counts for the outfits selected in the list, or for all when none is selected.
+     When you add an outfit whose name says a supported body (`ANGEL`, `EVE`, `EBB` ...), the tool sets it for you (the log says so);
+     change it if that's wrong. A body the tool can't refit from is shown in red in the list. It counts for the outfits selected in the list, or for all when none is selected.
      If the outfit's body mod is not installed in your game, click **Body file...** next
      to it and pick that body mod's download (zip / 7z / rar) or its `.archive`. It is read once and kept as a body
      shape; nothing is installed.
-   - **Your body mod**: the body you use: Angel, EVE, or *Vanilla (normal body)* if you play without a body mod.
+   - **Your body mod**: the body you use, or *Vanilla (normal body)* if you play without a body mod.
      It should say "found: ...". If it doesn't, the body mod is not installed in the game; install it, or click
      **Body file...** and pick its download or `.archive`.
    - **Output folder** is where the refits are saved. Click **Change...** to pick another folder.
@@ -94,6 +95,7 @@ need a hand-made refit. Always look at the result in game.
    It also checks whether the original outfit is in your game. If it is not, the tool installs it too,
    from the same download. An original that is already installed is left as it is.
    The tick is off at first, so nothing goes into your game unless you ask for it.
+   On a small screen the options below are behind the button **More options...**.
    - **Replace the outfit's own version** (off at first): some outfit downloads already contain a ready-made version
      for the body you picked under *Your body mod* (for example an Angel version made by the outfit's author). The
      tool leaves that version alone, unless you tick this box; then it refits those parts too and its refit is used
@@ -110,7 +112,7 @@ need a hand-made refit. Always look at the result in game.
      authors' meshes: keep it for your own game and don't share it without their permission.
 6. Click **Refit**.
    - The **first time** it downloads WolvenKit (about 45 MB) and reads the body shapes from your game.
-     This takes a minute or two and only happens once.
+     This takes a few minutes and only happens once.
    - After that, each outfit usually takes from a few seconds to a few minutes. Big outfits with many pieces can take 10 minutes or more.
    - At the end the log has one line per outfit: done, partly done (and what is missing), or failed (and why).
 7. Start the game and look at the outfit.
@@ -195,9 +197,9 @@ first to see what's inside.
 
 - **Pick the right "Outfit made for".** If an outfit made for Angel is refit as if it were made for the normal
   body, it is reshaped twice and won't fit. When the outfit's name says another body than the one you picked, the
-  log warns you (the refit still runs, in case the name is wrong). Outfits for other body mods (EBB, RB, VTK, ...)
-  can't be used as the source yet; use their vanilla version.
-- **Refitting from Angel or EVE** works best when the outfit was really made on that body. Each direction is a
+  log warns you (the refit still runs, in case the name is wrong). Outfits for bodies that
+  are not in the list can't be used as the source yet; use their vanilla version.
+- **Refitting from a body mod** works best when the outfit was really made on that body. Each direction is a
   single step (for example Angel → EVE goes straight from one body shape to the other, not over vanilla).
 - **The refit needs the original outfit.** It only reshapes the original, so both must be in the game.
   With Install ticked, the tool looks for the original's `.archive` file(s) anywhere in `archive\pc\mod`
@@ -220,7 +222,7 @@ first to see what's inside.
 - **Files starting with `!!!`** replace the outfit's meshes. They load before most mods. If another mod
   also replaces the same clothing, whichever loads first wins.
 - **Re-run after updates**: if your body mod gets updated, use **Refit again...**; if the clothing mod gets updated, refit its new download.
-- **Known issue: tops under jackets.** A refit top worn under a jacket can poke through the jacket in small spots. The top alone is fine.
+- **Known issue: tops under jackets.** A refit top worn under a jacket can poke through a tight jacket in small spots. The top alone is fine.
 - **Gloves and tight hands** can look a little puffy, because the tool pushes clothing slightly out of the skin.
 - **Layered outfits** (since 1.6): when an outfit has several layers, for example a top, a shirt over it and a
   jacket, the tool keeps each layer 1 mm above the ones under it, so inner layers don't poke through. It reads the
@@ -269,10 +271,15 @@ To add or improve a language, copy `lang/en.json` to `lang/<code>.json` (for exa
 
 ## Credits
 
-- **Hyst** (and xBaebsae) for the Angel and EVE body mods. This tool only works because of their bodies.
+- **Hyst** (and xBaebsae) for the Angel, EVE, EBB, EBBP and RB body mods, **Menace** for Siren, and **xBaebsae** for the VTK
+  base they build on. This tool only works because of their bodies.
   Thanks to Hyst for the permission to support Angel and EVE.
   Body mod pages: [Angel](https://www.nexusmods.com/cyberpunk2077/mods/14896),
   [EVE](https://www.nexusmods.com/cyberpunk2077/mods/29810),
+  [EBB](https://www.nexusmods.com/cyberpunk2077/mods/4654) (also with RB),
+  [EBBP](https://www.nexusmods.com/cyberpunk2077/mods/9083) (also with RB),
+  [Siren](https://www.nexusmods.com/cyberpunk2077/mods/26927),
+  [VTK Vanilla HD](https://www.nexusmods.com/cyberpunk2077/mods/7054),
   [refit resources](https://www.nexusmods.com/cyberpunk2077/mods/17544).
 - **The WolvenKit team** for [WolvenKit](https://github.com/WolvenKit/WolvenKit) (GPL-3.0), which does all
   the reading and writing of game files. It is downloaded from its official GitHub release, not included here.
@@ -647,7 +654,7 @@ Output (`<Body>` = the target: `Angel`, `Eve`, `Vanilla`):
 ### Running from source
 
 ```
-python -m pip install numpy scipy
+python -m pip install numpy scipy pyyaml
 python outfit_refitter.py                                   (window)
 python outfit_refitter.py --refit "C:\Downloads\Some Outfit.zip" --body angel [--from vanilla] [--install]
 python outfit_refitter.py --refit "Some Outfit-ANGEL.archive" --from angel --body eve --body-file eve="EVE BODY.zip"
@@ -655,7 +662,7 @@ python outfit_refitter.py --game-clothes --list --body eve
 python outfit_refitter.py --game-clothes t0_005 "trench coat" --body eve [--covered] [--install]
 ```
 
-`--body`: the body to refit to; `--from`: the body the outfit is made for (`vanilla`, `angel`, `eve`; default
+`--body`: the body to refit to; `--from`: the body the outfit is made for (any key of `bodies.json`; default
 `vanilla`); `--body-file TAG=FILE`: a body's `.archive` or download when it is not installed in the game;
 `slimthin` (SLIM THIN, Nexus 33451: one entry for its VTK and its KS-UV download) is not offered in the window yet;
 `rb` (Hyst RB "More Realistic Butt", Nexus 4420) is not offered in the window yet;
@@ -672,8 +679,9 @@ game (`--new`: only those of patch 2.5); `--replace-own`: also refit and replace
 build_exe.bat
 ```
 
-This creates a local `.venv`, installs numpy, scipy, PyYAML and PyInstaller, and runs
-`PyInstaller --onedir --windowed --name OutfitRefitter --version-file version_info.txt --add-data "bodies.json;." --add-data "README.md;." --add-data "LICENSE;." outfit_refitter.py`.
+This creates a local `.venv`, installs numpy 2.4.4, scipy 1.17.1 (the versions the self-test ran with), PyYAML and PyInstaller, and runs
+`PyInstaller --onedir --windowed --name OutfitRefitter --version-file version_info.txt --add-data "bodies.json;." --add-data "lang;lang" --add-data "README.md;." --add-data "LICENSE;." --add-data "THIRD_PARTY_LICENSES.txt;." outfit_refitter.py`.
+`THIRD_PARTY_LICENSES.txt` holds the licences of Python, numpy, scipy, PyYAML and what they bring; look at it again when their versions change.
 The result is `dist\OutfitRefitter\` (zip that folder for release).
 
 ### Self-test

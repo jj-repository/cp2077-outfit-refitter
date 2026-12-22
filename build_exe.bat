@@ -5,6 +5,6 @@ rem Run from this folder with Python 3.11+ installed. Uses a local .venv so noth
 if not exist .venv python -m venv .venv
 .venv\Scripts\python -m pip install numpy==2.4.4 scipy==1.17.1 pyyaml pyinstaller || exit /b 1
 .venv\Scripts\python -m PyInstaller --noconfirm --clean --onedir --windowed --name OutfitRefitter --version-file version_info.txt ^
-  --add-data "bodies.json;." --add-data "lang;lang" --add-data "README.md;." --add-data "LICENSE;." outfit_refitter.py || exit /b 1
+  --add-data "bodies.json;." --add-data "lang;lang" --add-data "README.md;." --add-data "LICENSE;." --add-data "THIRD_PARTY_LICENSES.txt;." outfit_refitter.py || exit /b 1
 echo.
 echo Done: dist\OutfitRefitter\OutfitRefitter.exe
