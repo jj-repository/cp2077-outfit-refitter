@@ -222,7 +222,7 @@ first to see what's inside.
 - **Files starting with `!!!`** replace the outfit's meshes. They load before most mods. If another mod
   also replaces the same clothing, whichever loads first wins.
 - **Re-run after updates**: if your body mod gets updated, use **Refit again...**; if the clothing mod gets updated, refit its new download.
-- **Known issue: tops under jackets.** A refit top worn under a jacket can poke through a tight jacket in small spots. The top alone is fine.
+- **Known issue: tops under jackets.** A refit top worn under a jacket can poke through the jacket in small spots. The top alone is fine.
 - **Gloves and tight hands** can look a little puffy, because the tool pushes clothing slightly out of the skin.
 - **Layered outfits** (since 1.6): when an outfit has several layers, for example a top, a shirt over it and a
   jacket, the tool keeps each layer 1 mm above the ones under it, so inner layers don't poke through. It reads the
