@@ -297,6 +297,20 @@ def run(src, tgt, female=True):
             "%d of %d points inside the target's leg, lowest %.2f mm" % ((hc < 0).sum(), k.sum(), hc.min() if k.any() else 0),
         )
 
+    # 3c. the other way round: cloth 0.7 mm inside the full body's shin, but not inside the lower leg the game shows
+    #     there, is seen: it comes out too (pt5 pants: a notch with skin in it)
+    if legs and len(f0):
+        C = P0[ids] - N0[ids] * 0.0007
+        hl = np.min([fit2.height(C, s)[0] for s in legs], axis=0)
+        k = (fit2.height(C, src)[0] < -0.0006) & (hl > -0.0009) & (hl < 0.0025)
+        (Qc,), _ = fit2.fit([C], [inv0.reshape(-1, 3)], src, tgt)
+        hc = np.min([fit2.height(Qc, s)[0] for s in fit2.with_legs([tgt], tgt)], axis=0)[k] * mm
+        add(
+            "cloth just inside the full body's shin, over the game's leg, comes out",
+            k.sum() > 0 and hc.min() > 0,
+            "%d of %d points inside the target's leg, lowest %.2f mm" % ((hc < 0).sum(), k.sum(), hc.min() if k.any() else 0),
+        )
+
     # 4. mesh-aware: a tube hanging from the hips (a skirt) keeps its shape - no pinch where the legs' displacement
     #    differs from the hips'
     Ph = R.surface(src)[0]
