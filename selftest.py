@@ -613,6 +613,27 @@ def check_layer_order(refit):
         np.array([0.002, 0.0, 0.0]), foot, np.array([0.01, 0.02, 0.01]), 0.006
     )
     assert np.allclose(need, [0.002, 0.002, 0.0]), need
+    # the push over an inner layer, on a flat skin whose lifts also go sideways: up a staircase of inner spots (6 passes),
+    # and over an inner spot just past the 6 mm that crossings() counts within once the files are rounded
+    ring = lambda x, y, h, r: [[x + r * a, y + r * b, h] for a, b in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+    stairs = np.array(sum((ring(0.01 * i, 0, 0.009 + 0.01 * i, 0.001) for i in range(6)), []))
+    side = np.array([1.0, 0, 1.0])
+    far = [[0, 5.0, 0.001], [1.0, 5.0, 0.001]]
+    F = np.array([[0, 1, 2]])
+    real = refit.skin_height
+    try:
+        for inner, d, saved in (
+            (stairs, side, stairs),
+            (np.array(ring(0, 0, 0.004, 0.00601)), side * [0, 0, 1], np.array(ring(0, 0, 0.004, 0.00599))),
+        ):
+            refit.skin_height = lambda X, tgt, d=d: (X[:, 2], X * [1, 1, 0], np.tile(d, (len(X), 1)))
+            Q = np.array([[0, 0, 0.0]] + far)
+            assert refit.crossings(saved, Q, "")[1] == 1
+            refit.layer_push_mesh([Q], [F], inner, "")
+            n, below = refit.crossings(saved, Q, "")
+            assert not below and Q[0, 2] > saved[:, 2].max(), (n, below, Q[0])
+    finally:
+        refit.skin_height = real
 
 
 def check_families(refit):

@@ -375,12 +375,18 @@ def nipple_room(tgt):
     return bodies()["bodies"].get(key, {}).get("nipple_room", 0) / 1000.0
 
 
-def layer_push(Q, inner, tgt, gap=0.001, reach=0.006):
+# the push looks 0.2 mm further than crossings() (6 mm): saving rounds the positions, and an inner layer point right at
+# the border then counts where it did not before (Pt5 on Angel: 4 points at 5.996 mm, the jacket left 0.6 mm under them)
+LAYER_REACH = 0.0062
+LAYER_PASSES = 12  # a lifted vertex can land over another skin spot: again until nothing moves (Pt5 jacket on Angel: 9)
+
+
+def layer_push(Q, inner, tgt, gap=0.001, reach=LAYER_REACH):
     """Push garment vertices Q (in place) of an outer layer out of the inner layers' vertices `inner` (both already
     refit, glb space): height = distance to the target body's surface (skin_height); where at least 3 inner vertices
     sit over the same skin spot (closest skin points within `reach` m), an outer vertex lower than the highest of them
     + gap is lifted to that height, straight away from the skin. Only within 6 cm of the skin. -> vertices lifted.
-    ponytail: max height over a 6 mm spot, up to 4 passes; measured on Maniekk Pt5 (0 crossings, fit ~unchanged). The
+    ponytail: max height over a 6 mm spot, up to LAYER_PASSES passes; measured on Maniekk Pt5 (0 crossings, fit ~unchanged). The
     exact surface matters: heights along the nearest body vertex's normal left 594 jacket vertices under the shirt."""
     if inner is None or not len(inner):
         return 0
@@ -390,9 +396,7 @@ def layer_push(Q, inner, tgt, gap=0.001, reach=0.006):
         return 0
     hi, ftree = hi[keep], cKDTree(fi[keep])
     lifted = np.zeros(len(Q), bool)
-    for _ in range(
-        4
-    ):  # a lifted vertex can land over another skin spot: again until nothing moves
+    for _ in range(LAYER_PASSES):
         ho, fo, n = skin_height(Q, tgt)
         need = np.zeros(len(Q))
         for i, L in enumerate(ftree.query_ball_point(fo, reach)):
@@ -406,7 +410,7 @@ def layer_push(Q, inner, tgt, gap=0.001, reach=0.006):
     return int(lifted.sum())
 
 
-def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
+def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH):
     """layer_push() for the primitives of one LOD of one mesh (Qs: [positions], changed in place; Fs: [triangles]),
     with the lifts spread over the mesh: a vertex that must rise over the inner layer takes its neighbours along
     (LAYER_SPREAD: 90 % per ring, 16 rings; coincident vertices welded), so the outer layer is not dented vertex by vertex and
@@ -436,9 +440,7 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=0.006):
     def push(stack):
         X = Xw.copy()
         lifted = np.zeros(len(X), bool)
-        for _ in range(
-            4
-        ):  # a lifted vertex can land over another skin spot: again until nothing moves
+        for _ in range(LAYER_PASSES):
             ho, fo, n = skin_height(X, tgt)
             need = np.zeros(len(X))
             for i, L in enumerate(ftree.query_ball_point(fo, reach)):
