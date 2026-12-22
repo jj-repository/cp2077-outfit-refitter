@@ -415,8 +415,8 @@ class App:
         lb.pack(fill="both", expand=True, padx=6, pady=(4, 0))
         # one row per outfit (its id is the path): the name, the body it is made for, its chest shape
         self.lst = ttk.Treeview(lb, height=6, columns=("made", "shape"), style="Outfits.Treeview")
-        self.lst.column("#0", width=230, stretch=True)
-        self.lst.column("shape", width=100, stretch=False)
+        self.lst.column("#0", width=215, stretch=True)
+        self.lst.column("shape", width=125, stretch=False)
         self.lst.heading("shape", text=T("Chest shape:").rstrip(" :\u00a0\uff1a"), anchor="w")
         self.lst.column("made", width=170, stretch=False)
         self.lst.heading("made", text=T("Outfit made for:").rstrip(" :\u00a0\uff1a"), anchor="w")
