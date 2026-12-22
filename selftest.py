@@ -843,6 +843,8 @@ def fake_batch(core, refit, t, tag="angel"):
     open(os.path.join(game, "bin", "x64", "Cyberpunk2077.exe"), "w").close()
 
     class Words:
+        crc_ok = True
+
         def __init__(self, path):
             self.names = []
             self.words = set(open(path).read().split())
@@ -859,6 +861,15 @@ def fake_batch(core, refit, t, tag="angel"):
             f.write(words)
         name = core.free_name(f.name, name, k["other_name"], pre, out, game)
         run.made.append((words, src, tgt, a[6:10] + (k["butt_room"], k["chest"])))
+        for w in words.split():  # what WolvenKit packs: a file for each word
+            os.makedirs(os.path.join(work, "pack", "m"), exist_ok=True)
+            with open(os.path.join(work, "pack", "m", w + ".mesh"), "w") as f2:
+                f2.write(words)
+            if w.startswith("xl"):
+                os.makedirs(out, exist_ok=True)
+                with open(os.path.join(out, pre + name + ".xl"), "w") as f2:
+                    f2.write("resource:\n  patch:\n    m\\mat.mesh:\n      - m\\%s.mesh\n" % w)
+        os.makedirs(out, exist_ok=True)
         return shutil.copy(f.name, os.path.join(out, pre + name + ".archive"))
 
     def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {}), chest="", again=None, **more):
@@ -868,7 +879,7 @@ def fake_batch(core, refit, t, tag="angel"):
         try:
             if again:
                 return core.refit_again(again, more.pop("tag", tag), game, out, log, **more)
-            return core.run_batch(files, tag, game, out, log, do_install=install, src=src, chest=chest, **more)
+            return core.run_batch(files, more.pop("tag", tag), game, out, log, do_install=install, src=src, chest=chest, **more)
         finally:
             core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
 
@@ -986,6 +997,106 @@ def chest_shape_test(core, wk, game, spec, run_case, barch, log, fails):
             log("  chest shape %s OK" % shape)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def check_one_archive(core, refit, gui):
+    """'Put all refits into one .archive': one file (+ one .xl with every outfit's lines, one zip, one row in the
+    uninstall list); a game file two outfits replace is named for both; 'Refit again' makes the whole file again or
+    leaves the old one; without the option nothing changes."""
+    import tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_onearc_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    find, core.mo2_instance = core.mo2_instance, lambda: None
+    tool, meshes, root = refit.run, core.rdar.archive_meshes, None
+
+    def pack(args, game=None, ok=None):  # WolvenKit's 'pack': the names of all files
+        names = [f[:-5] for _, _, fs in os.walk(args[2]) for f in fs]
+        with open(os.path.join(args[4], "all.archive"), "w") as f:
+            f.write(" ".join(sorted(names)))
+        return "Finished packing"
+
+    def outfit(name, words):
+        p = os.path.join(t, "in", name + ".archive")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(words)
+        return p
+
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        refit.run = pack
+        core.rdar.archive_meshes = lambda a: [(w, b"", []) for w in open(a).read().split()]
+        md, msgs = core.mod_dir(game), []
+        os.makedirs(md)
+        mine = lambda d=md: {f: open(os.path.join(d, f), errors="replace").read() for f in os.listdir(d) if "Refit_" in f}
+        words = lambda d=md: sorted(" ".join(v for f, v in mine(d).items() if f.endswith(".archive")).split())
+        a, b, c = outfit("Coat", "coat xl1 belt"), outfit("Dress", "dress xl2"), outfit("Hat", "hat belt")
+        run([a, b], True, msgs.append)  # off: one file each
+        assert sorted(mine()) == ["!!!AngelRefit_%s.%s" % x for x in (
+            ("Coat", "archive"), ("Coat", "xl"), ("Dress", "archive"), ("Dress", "xl"))], mine()
+        shutil.rmtree(out)
+        res = run([a, b, c], True, msgs.append, one_archive=True, make_zip=True)
+        got = mine(out)
+        assert sorted(os.path.splitext(f)[1] for f in got) == [".archive", ".xl", ".zip"], (list(got), msgs)
+        one = next(f for f in got if f.endswith(".archive"))
+        assert got[one].split() == ["belt", "coat", "dress", "hat", "xl1", "xl2"], got[one]
+        assert {os.path.basename(r[1]) for r in res} == {one} and one.startswith("!!!AngelRefit_"), res
+        xl = refit.xl_info([core.xl_beside(os.path.join(out, one))])
+        assert [(s, sorted(tg)) for s, tg, _, _ in xl["patch"]] == [("m\\mat.mesh", ["m\\xl1.mesh", "m\\xl2.mesh"])], xl
+        with zipfile.ZipFile(os.path.join(out, one[:-8] + ".zip")) as z:
+            assert sorted(z.namelist()) == sorted("archive/pc/mod/" + f for f in (one, one[:-8] + ".xl"))
+        # the belt of two outfits: the first one's, and it is said for the other one
+        said = {core.shown_name(r[0]): r[2] for r in res}
+        assert said["Coat"] == said["Dress"] == "ok" and "Coat" in said["Hat"] and "belt.mesh" in said["Hat"], said
+        assert core.outcome(res[2])[0] == "done", res[2]
+        # in the game: the one file took the place of the single refits, and is one row in the window
+        assert sorted(mine()) == sorted((one, one[:-8] + ".xl")), (list(mine()), msgs)
+        root = tk.Tk()
+        root.withdraw()
+        app = gui.App(root, [])
+        app.game.set(game)
+        w = app.uninstall()
+        w.withdraw()
+        rows = [r for r in w.lb.get(0, "end") if r.startswith("Refit file")]
+        assert len(rows) == 1 and all(n in rows[0] for n in ("Coat", "Dress", "Hat")), rows
+        # refit again: the whole file, also for another body; one that can't be made keeps the old file
+        items = core.installed_refits(game)
+        assert len(items) == 1 and core.again_problem(items[0]) is None, items
+        outfit("Dress", "dressnew xl2")
+        run(None, True, msgs.append, again=items)
+        assert "dressnew" in words() and len(mine()) == 2, mine()
+        outfit("Dress", "broken")
+        before = mine()
+        res = run(None, True, msgs.append, again=core.installed_refits(game))
+        assert mine() == before and not any(r[1] for r in res), (mine(), res)
+        outfit("Dress", "dress xl2")
+        run(None, True, msgs.append, again=core.installed_refits(game), tag="ebb")
+        assert len(mine()) == 2 and all("Ebb" in f for f in mine()), (list(mine()), msgs)
+        os.rename(c, c + "x")
+        assert core.again_problem(core.installed_refits(game)[0]) == ("gone", c)
+        # one of them refit alone: the one file stays, it holds the others; taken out, all of it is gone
+        run([a], True, msgs.append, tag="ebb")
+        assert len([f for f in mine() if f.endswith(".archive")]) == 2, list(mine())
+        w = app.uninstall()
+        w.withdraw()
+        w.lb.select_set(next(i for i, r in enumerate(w.lb.get(0, "end")) if "Hat" in r and r.startswith("Refit file")))
+        w.remove()
+        assert sorted(mine()) == ["!!!EbbRefit_Coat.archive", "!!!EbbRefit_Coat.xl"], (list(mine()), msgs)
+        # a mesh that is not stored as in the single refit: nothing is written
+        core.uninstall(core.installed(), msgs.append)
+        shutil.rmtree(out)
+        core.rdar.archive_meshes = lambda a: [(w, os.path.basename(a).encode(), []) for w in open(a).read().split()]
+        res = run([a, b], True, msgs.append, one_archive=True)
+        assert not mine() and not any(r[1] for r in res) and core.outcome(res[0])[0] == "failed", (res, mine())
+    finally:
+        refit.run, core.rdar.archive_meshes, core.mo2_instance = tool, meshes, find
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
 
 
 def check_outfit_names(core, refit):
@@ -1215,7 +1326,7 @@ def check_versions(core, refit, gui):
         assert [m[0] for m in run.made] == ["belt dress red"], run.made
         # the worker asks the window and waits for the answer
         q, seen = __import__("queue").Queue(), {}
-        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-1]) or []
+        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-2]) or []
         th = threading.Thread(target=gui.App.work, daemon=True, args=(
             q, [names], "angel", game, out, False, {}, None, threading.Event(), made, False, False, False, 0.0, 0, 0.0, {}))
         try:
@@ -3407,7 +3518,7 @@ def support_tests(core, gui, a, log, fails):
         app.game.set(gB)
         app.out.set(out)
         w = app.uninstall()
-        items = core.installed()
+        items = w.items
         for i, e in enumerate(items):
             if e["kind"] == "refit" and "outlander" in e["file"].lower():
                 w.lb.select_set(i)
@@ -5078,6 +5189,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError, core.ToolError) as e:
         log("FAIL 'Refit again': %s" % (e,))
         fails.append("refit again")
+    try:
+        check_one_archive(core, __import__("refit"), __import__("gui"))
+        log("all refits in one .archive (+ .xl, zip, one row to uninstall, refit again) OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL all refits in one .archive: %s" % (e,))
+        fails.append("one archive")
     try:
         check_who_wins(core, __import__("gui"))
         log("a mod that wins over a refit is named (file name, modlist.txt) OK")

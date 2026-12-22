@@ -2,13 +2,15 @@ r"""Outfit Refitter: refit Cyberpunk 2077 clothing mods to the body mod you use.
 
 outfit_refitter.py [outfit ...]                      open the window (files dropped on the exe are pre-added)
 outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file TAG=FILE] [--install] [--out DIR]
-                   [--game DIR] [--replace-own] [--copy-moves] [--zip] [--chest-room MM] [--butt-room MM]
+                   [--game DIR] [--replace-own] [--copy-moves] [--zip] [--one-archive] [--chest-room MM] [--butt-room MM]
                    [--pasties-shift MM] [--chest-shape natural|normal]
     --body: the body to refit to, --from: the body the outfit is made for (vanilla, angel, eve; default vanilla),
     --body-file: a body's .archive or download when it is not installed in the game,
     --replace-own: also refit parts the outfit already has a version for that body of, and replace that version,
     --copy-moves: clothing close to the body gets the body's movement (helps with rig / breast physics mods),
     --zip: also pack each refit into its own zip for Vortex / Mod Organizer 2,
+    --one-archive: put the refits of all these outfits into one .archive (for yourself: it holds the clothing authors'
+    meshes, don't share it without their permission),
     --chest-room: room at the chest in mm, -2 .. +6 (positive = looser, negative = tighter; default 0),
     --butt-room: room at the butt in mm, -2 .. +6 (the same as --chest-room, around the butt),
     --pasties-shift: move pasties (small chest pieces) along the skin, -30 .. +30 mm (positive = up; default 0),
@@ -71,6 +73,7 @@ def cli_refit(a):
         pasties_shift=core.pasties_value(True, opt(a, "--pasties-shift", "0")),
         butt_room=core.chest_room_value(True, opt(a, "--butt-room", "0")),
         chest=chest,
+        one_archive="--one-archive" in a,
     )
     return cli_result(core, res, game)
 

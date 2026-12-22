@@ -104,6 +104,10 @@ need a hand-made refit. Always look at the result in game.
    - **Also pack each refit into its own zip** (off at first): for Vortex or Mod Organizer 2. The zip
      (`archive\pc\mod\<refit>.archive` inside) is saved next to the refit in the output folder; add it to your mod
      manager like any other mod to turn the refit on and off there. Leave **Install** unticked then.
+   - **Put all refits into one .archive** (off at first): all outfits in the list go into one refit file (plus one `.xl` when
+     it needs one) instead of one file each. **Uninstall...** and **Refit again...** then treat it as one. If two outfits
+     replace the same game file, the one higher in the list is used and the log names both. The file holds the clothing
+     authors' meshes: keep it for your own game and don't share it without their permission.
 6. Click **Refit**.
    - The **first time** it downloads WolvenKit (about 45 MB) and reads the body shapes from your game.
      This takes a minute or two and only happens once.
@@ -461,6 +465,11 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   covers, tape): the piece slides that far along the skin (the skin point under its centre walks up the surface in
   1 mm steps, the piece follows as a rigid body and every vertex gets its own height back). Tops and bras are never
   touched; the log names the moved pieces.
+- **All refits in one .archive** (option, off by default; `refit.pack_refits`, `--one-archive`): every outfit is refit and
+  checked as usual, then WolvenKit packs all their files once, and the `.xl` files are merged. Each mesh must be stored
+  exactly as in the single refit, else nothing is written. The name says how many outfits are in it
+  (`!!!AngelRefit_3_outfits_<checksum>.archive`); the same outfits give the same name. The uninstall list keeps how each
+  outfit was made, so *Refit again* makes the whole file again, and only when none of its outfits fails.
 - **Normals and tangents** turn with the per-vertex rotation of the deformation (`fit2.rotations`).
 - **Fit report** per mesh in the log (`fit2.report`): % inside the shown body, lowest / median clearance, worst edge
   stretch, triangles turned, layer flips, rigid parts.

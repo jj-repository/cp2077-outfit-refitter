@@ -181,6 +181,7 @@ Steps, in order
    'Adjust room at the butt': only for when the butt still pokes through after a refit, or the clothing sits too loose there. Tick it, pick a value from -2.0 to +6.0 mm and refit the outfit again. Plus makes the clothing looser over the butt, minus makes it tighter than the tool's normal fit; nothing else changes. Tighter can clip when V moves. Unticked, or 0.0, is the normal fit.
    'Move pasties up / down': only for pasties and other small pieces that sit on the breast. If they sit too high or too low after a refit, tick it, pick how far to move them (from -30 to +30 mm, plus is up) and refit again. They slide along the skin and stay as close to it as before; tops, bras and everything else are not changed. The log says which pieces were moved. Unticked, or 0, is the normal place.
    'Also pack each refit into its own zip': for Vortex or Mod Organizer 2. The zip is saved next to the refit in the output folder; add it to your mod manager like any other mod, then you can turn the refit on and off there. Leave 'Install into the game' unticked then.
+   'Put all refits into one .archive': all outfits in the list go into one refit file (plus one .xl file when it needs one) instead of one file each. Handy for many outfits. 'Uninstall...' and 'Refit again...' then treat it as one. If two outfits replace the same game file, the one higher in the list is used and the log names both. The file holds the clothing authors' meshes: keep it for your own game and don't share it without their permission.
    Not sure what an option does? Move the mouse over the small '?' next to it.
 
 7. Click 'Refit'. The bar and the log below show the progress. The first run takes longer: the tool downloads WolvenKit (about 45 MB) and reads the body shapes once. While it runs, the button says 'Stop': click it to stop; nothing is kept from the outfit it was working on.
@@ -504,6 +505,12 @@ class App:
             ),
             variable=self.zip,
         ).pack(side="left")
+        o4b = ttk.Frame(root)
+        o4b.pack(fill="x", **pad)
+        self.one = tk.BooleanVar(value=self.s.get("one_archive", False))
+        ttk.Checkbutton(
+            o4b, text=T("Put all refits into one .archive"), variable=self.one
+        ).pack(side="left")
         # 'Adjust room at the chest': a tick box and a list of values; the list is only active when ticked
         # (its state follows the box in poll(), never from inside a Tk callback)
         o5 = ttk.Frame(root)
@@ -620,6 +627,12 @@ class App:
                 "unticked if you use a mod manager.",
             ),
             (
+                o4b,
+                "All outfits in the list go into one refit file instead of one file each. Remove or refit them only "
+                "together. If two outfits replace the same game file, the one higher in the list is used and the log "
+                "names both. The file holds the clothing authors' meshes: don't share it without their permission.",
+            ),
+            (
                 o5,
                 "Only if the chest still pokes through (or a top sits too loose) after a refit: tick it, pick a "
                 "value and refit again. Plus = looser (more room over the chest), minus = tighter than the tool's "
@@ -691,6 +704,7 @@ class App:
             (self.own, "replace own version box "),
             (self.moves, "move with the body box "),
             (self.zip, "zip box "),
+            (self.one, "one archive box "),
             (self.room_on, "room at the chest box "),
             (self.butt_on, "room at the butt box "),
             (self.pasties_on, "move pasties box "),
@@ -799,6 +813,7 @@ class App:
             replace_own=self.own.get(),
             move_with_body=self.moves.get(),
             make_zip=self.zip.get(),
+            one_archive=self.one.get(),
             chest_room_on=self.room_on.get(),
             chest_room=core.chest_room_value(True, self.room.get()),
             butt_room_on=self.butt_on.get(),
@@ -1165,6 +1180,7 @@ class App:
                 replace_own=self.own.get(),
                 copy_moves=self.moves.get(),
                 make_zip=self.zip.get(),
+                one_archive=self.one.get(),
                 chest_room=self.room_mm(),
                 butt_room=self.butt_mm(),
                 pasties_shift=self.pasties_mm(),
@@ -1204,6 +1220,9 @@ class App:
 
     def uninstall(self):
         items = core.installed(self.log)
+        # a refit's .xl goes with its .archive: one row for both
+        both = {core.xl_beside(core._key(e)) for e in items if e["file"].lower().endswith(".archive")}
+        items = [e for e in items if e.get("kind") != "refit" or core._key(e) not in both]
         if not items:
             self.msg(
                 "info",
@@ -1262,7 +1281,7 @@ class App:
             side="left", padx=4
         )
         ttk.Button(bf, text=T("Close"), command=w.destroy).pack(side="right")
-        w.lb, w.remove = lb, rm  # for the self-test
+        w.lb, w.remove, w.items = lb, rm, items  # for the self-test
         return w
 
     def on_error(self, exc, val, tb):
@@ -1327,7 +1346,7 @@ class App:
             return
         self.rec(
             "action",
-            "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, chest shape %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
+            "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, one archive %s, chest shape %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
             "output %s"
             % (
                 len(files),
@@ -1337,6 +1356,7 @@ class App:
                 "ticked" if self.own.get() else "unticked",
                 "ticked" if self.moves.get() else "unticked",
                 "ticked" if self.zip.get() else "unticked",
+                "ticked" if self.one.get() else "unticked",
                 ", ".join(self.chest_shapes().get(f) or "automatic" for f in files),
                 "%+.1f mm" % self.room_mm() if self.room_mm() else "not adjusted",
                 "%+.1f mm" % self.butt_mm() if self.butt_mm() else "not adjusted",
@@ -1441,6 +1461,7 @@ class App:
             self.butt_mm(),
             self.chest_shapes(),
             again,
+            self.one.get(),
         )
         # the worker gets only the queue and plain values, never the window objects (Tk is not thread-safe)
         self.worker = threading.Thread(
@@ -1468,6 +1489,7 @@ class App:
         butt_room=0.0,
         chest="",
         again=None,
+        one_archive=False,
     ):
         put = lambda m: q.put(("log", m))
         try:
@@ -1517,6 +1539,7 @@ class App:
                 butt_room,
                 chest,
                 pick,
+                one_archive,
             )
             ok = [r for r in res if r[1]]
             put("")
@@ -1875,7 +1898,7 @@ def drive_uninstall(log, pick=lambda entry: True):
         try:
             w = app.uninstall()
             if w is not None:
-                items = core.installed()
+                items = w.items
                 shown.extend(w.lb.get(0, "end"))
                 for i, e in enumerate(items):
                     if pick(e):

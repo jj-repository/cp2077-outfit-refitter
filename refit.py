@@ -20,7 +20,7 @@ target body are skipped and listed. A mesh WolvenKit can't re-import is dropped;
 refit.
 """
 
-import base64, glob, json, os, re, shutil, struct
+import base64, filecmp, glob, hashlib, json, os, re, shutil, struct
 
 import numpy as np
 from scipy.spatial import cKDTree
@@ -1822,8 +1822,14 @@ def xl_extra(info, done):
                 added.add(t)
         if s in info["fix"] and t not in info["fix"]:
             fix[t] = info["fix"][s]
+    return xl_dump(patch, fix), added
+
+
+def xl_dump(patch, fix):
+    """The .xl text for patches {(patch file, props, order): [mesh paths]} and fixes {path: definition}; None when
+    there are none."""
     if not patch and not fix:
-        return None, added
+        return None
     import yaml
 
     res = {}
@@ -1853,8 +1859,7 @@ def xl_extra(info, done):
             sort_keys=False,
             width=1000,
             allow_unicode=True,
-        ),
-        added,
+        )
     )
 
 
@@ -2787,6 +2792,88 @@ def shown_versions(arcs, game):
     return out
 
 
+def put_out(arch, final, xl_text):
+    """Move a packed archive to its final name, with its .xl (text or None) beside it. -> the .xl's path"""
+    final_xl = xl_beside(final)
+    if xl_text:  # written first: the archive is never there without it
+        with open(final_xl + ".part", "w", encoding="utf-8", newline="\n") as f:
+            f.write(xl_text)
+        os.replace(final_xl + ".part", final_xl)
+    shutil.move(
+        arch, final + ".part"
+    )  # across drives this is a copy: the final name only when complete
+    os.replace(final + ".part", final)
+    if not xl_text and os.path.exists(final_xl):
+        os.remove(final_xl)  # left from an earlier refit of this outfit
+    return final_xl
+
+
+def pack_refits(parts, name, tgt, out, work, wk, game, log):
+    """'Put all refits into one .archive': parts = [(outfit as shown, folder its refit was packed from, its finished
+    refit .archive)] -> (the one archive with everything, [per outfit: "" or what another one of them replaces]).
+    A game file two outfits claim is in it once: the one of the outfit that comes first. Every mesh must be stored
+    exactly as in the refits, which passed the safety check."""
+    all_, tmp = os.path.join(work, "all"), os.path.join(work, "packout")
+    os.makedirs(tmp)
+    owner, clash, want, hashes = {}, [], {}, set()
+
+    def stored(a):  # {mesh path: checksum of everything the archive holds of it}
+        for n, head, segs in rdar.archive_meshes(a):
+            h = hashlib.sha1(head or b"")
+            for b, size in segs:
+                h.update(b"%d %d " % (len(b), size) + b)
+            yield rdar.low(n), h.digest()
+
+    for i, (_, folder, arch) in enumerate(parts):
+        lost = {}
+        for p in sorted(glob.glob(os.path.join(glob.escape(folder), "**", "*.*"), recursive=True)):
+            if not os.path.isfile(p):
+                continue
+            rel = os.path.relpath(p, folder)
+            dst = os.path.join(all_, rel)
+            j = owner.setdefault(rdar.low(rel), i)
+            if j == i:
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                shutil.copy2(p, dst)
+            elif not filecmp.cmp(p, dst, shallow=False):
+                lost.setdefault(j, []).append(os.path.basename(rel))
+        clash.append("; ".join(
+            "%s also replaces %s: only one can show, the one of %s is used (it comes first in the list)"
+            % (parts[j][0], ", ".join(names[:3]) + (", ..." if len(names) > 3 else ""), parts[j][0])
+            for j, names in lost.items()))
+        if clash[-1]:
+            log("Warning, %s: %s" % (parts[i][0], clash[-1]))
+        for n, h in stored(arch):
+            want.setdefault(n, h)
+        hashes |= rdar.Rdar(arch).hashes()
+    run([wk, "pack", all_, "-o", tmp], game, ok="Finished packing")
+    arch = (glob.glob(os.path.join(tmp, "*.archive")) or [None])[0]
+    if not arch:
+        raise ToolError("WolvenKit could not pack the refits into one .archive file.")
+    if dict(stored(arch)) != want or rdar.Rdar(arch).hashes() != hashes or not rdar.Rdar(arch).crc_ok:
+        raise ToolError("the safety check found that the one .archive is not the same as the single refits, so no file was written.")
+    patch, fix = {}, {}
+    for _, _, a in parts:  # each .xl as it is: the game applies all of them, also for a mesh two outfits claim
+        x = xl_beside(a)
+        info = xl_info([x] if os.path.isfile(x) else [])
+        if info["noyaml"] or info["unreadable"]:
+            raise ToolError("%s could not be read, so no file was written." % os.path.basename(x))
+        for src, tg, props, order in info["patch"]:
+            have = patch.setdefault((src, props, order), [])
+            have += sorted(tg - set(have))
+        for k, v in info["fix"].items():
+            fix.setdefault(k, v)
+    first = "!!!" if any(os.path.basename(a).startswith("!") for _, _, a in parts) else ""
+    final = os.path.join(out, "%s%sRefit_%s.archive" % (first, tgt.capitalize(), name))
+    xl_text = xl_dump(patch, fix)
+    final_xl = put_out(arch, final, xl_text)
+    log("")
+    log("All in one: %s holds the refits of %d outfits: %s" % (os.path.basename(final), len(parts), ", ".join(p[0] for p in parts)))
+    if xl_text:
+        log("  with %s: the two files belong together, copy BOTH into archive\\pc\\mod." % os.path.basename(final_xl))
+    return final, clash
+
+
 def refit_mod(
     arcs,
     name,
@@ -3369,17 +3456,7 @@ def refit_mod(
         )
     prefix = ("!!!" if static else "") + tgt.capitalize() + "Refit_"
     final = os.path.join(out, prefix + free_name(arch, name, other_name, prefix, out, game) + ".archive")
-    final_xl = xl_beside(final)
-    if xl_text:  # written first: the archive is never there without it
-        with open(final_xl + ".part", "w", encoding="utf-8", newline="\n") as f:
-            f.write(xl_text)
-        os.replace(final_xl + ".part", final_xl)
-    shutil.move(
-        arch, final + ".part"
-    )  # across drives this is a copy: the final name only when complete
-    os.replace(final + ".part", final)
-    if not xl_text and os.path.exists(final_xl):
-        os.remove(final_xl)  # left from an earlier refit of this outfit
+    final_xl = put_out(arch, final, xl_text)
     log(
         "Done: %s (%d mesh(es) refit%s)"
         % (
