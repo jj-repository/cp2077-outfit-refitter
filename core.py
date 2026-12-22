@@ -155,7 +155,15 @@ def xl_name(tag):
     return bodies()["bodies"][tag].get("xl", tag)
 
 
-def hint_rx(tag):
+def known_bodies(*use):
+    """The bodies whose words in a file name count: those the window offers and those in use now. One that is still 'held'
+    (bodies.json) must not change what happens for the others: 'Jacket (Fem and Male)' beside a 'Vanilla' dress is no
+    version for another body. BODYREFIT_ALL_BODIES=1 offers them all."""
+    every = os.environ.get("BODYREFIT_ALL_BODIES")
+    return [t for t, b in bodies()["bodies"].items() if every or not b.get("held") or t in use]
+
+
+def hint_rx(tag, use=()):
     """Words in a file name that mean 'made for this body'. A hint in lower case matches any case, one with capitals
     only exactly ('EVE' = the body, 'Eve' = often just a character's name). ponytail: 'vanilla' matches anywhere
     (as in 1.0-1.4, e.g. 'VanillaButt'); other hints only as a whole word, so 'eve' never matches 'Evelyn'."""
@@ -164,7 +172,7 @@ def hint_rx(tag):
         for w in bodies()["bodies"][tag].get("hints", [tag])
     )
     if tag == "vanilla":  # but not in another body's name: 'Vanilla Small', 'Big Vanilla'
-        two = {tuple(re.split("[ _]?vanilla[ _]?", h)) for t, b in bodies()["bodies"].items() if t != tag for h in b.get("hints", []) if "vanilla" in h}
+        two = {tuple(re.split("[ _]?vanilla[ _]?", h)) for t in known_bodies(*use) if t != tag for h in bodies()["bodies"][t].get("hints", []) if "vanilla" in h}
         no = "".join(r"(?<!%s[ _])" % a if a else r"(?!vanilla[ _]%s(?![a-z]))" % b for a, b in sorted(two))
         return re.compile("(?i:%s)(?:%s)" % (no, words))
     return re.compile(r"(^|[^a-zA-Z])(%s)([^a-zA-Z]|$)" % words)
@@ -1658,7 +1666,7 @@ def pick_variants(arcs, game, log, ask=lambda group, default: default):
         for g in kinds:
             inst = [a for a in g if name(a) in have]
             first = min(
-                inst or g, key=name
+                inst or g, key=lambda a: (bool(SECOND.search(name(a))), name(a))
             )  # archives load by name; the first one loaded wins
             pick = ask(g, first) if len(g) > 1 else first
             picks.append(pick)
@@ -1779,19 +1787,19 @@ REFIT_NAME = re.compile(
 )  # this tool's own output: AngelRefit_x, !!!EveRefit_x
 
 
-def guess_body(texts):
+def guess_body(texts, use=()):
     """The body an outfit looks made for, from file / folder names: -> (word, body tag) for a body this tool knows,
-    (word, None) for another body (EBB, RB, ...), None when the names don't say. Earlier texts win."""
-    tags = bodies()["bodies"]
+    (word, None) for another body (EBB, RB, ...), None when the names don't say. Earlier texts win. use: see known_bodies."""
+    tags = known_bodies(*use)
     for t in texts:
         m = REFIT_NAME.match(os.path.basename(t))
-        if m and m.group(1).lower() in tags:
+        if m and m.group(1).lower() in bodies()["bodies"]:
             return m.group(1), m.group(1).lower()
     for t in texts:  # the body word that comes first in a name wins ('EVE Body - Full Vanilla Refit' = EVE)
         hits = [
             (m.start(2 if m.re.groups else 0), m, tag)
             for tag in tags
-            for m in [hint_rx(tag).search(t)]
+            for m in [hint_rx(tag, use).search(t)]
             if m
         ]
         if hits:
@@ -1799,14 +1807,14 @@ def guess_body(texts):
             return m.group(2 if m.re.groups else 0), tag
     for t in texts:  # another body; 'Eve' / 'angel' that aren't hints above (e.g. a character's name) don't count
         for m in VARIANT_BODY.finditer(t):
-            if m.group(2).lower() not in tags or tags[m.group(2).lower()].get("held"):
+            if m.group(2).lower() not in tags or bodies()["bodies"][m.group(2).lower()].get("held"):
                 return m.group(2), None
     return None
 
 
 def variant_warning(texts, log, src="vanilla"):
     """Warn (never block) when the outfit's name or folders say it was made for another body than src."""
-    g = guess_body(texts)
+    g = guess_body(texts, (src,))
     if not g or g[1] == src:
         return
     word, tag = g
@@ -1834,10 +1842,14 @@ def variant_warning(texts, log, src="vanilla"):
         )
 
 
-def _plain_stem(path):
+# versions that are not the first choice when nothing else tells several apart: VTK's vanilla body with other breasts, male V
+SECOND = re.compile(r"(big|small)[ _]?vanilla|vanilla[ _]?(big|small)(?![a-z])|(?<![a-z])(male|masc)v?(?![a-z])", re.I)
+
+
+def _plain_stem(path, use=()):
     """An archive's name without the words that only say which body it is for: 'Dress_EBB' = 'Dress - Vanilla'."""
     words = set("vanilla hyst body version refit big small boobs bigboobs smallboobs".split())
-    words |= {w for b, d in bodies()["bodies"].items() for h in d.get("hints", [b]) for w in re.split(r"\W+", h.lower())}
+    words |= {w for b in known_bodies(*use) for h in bodies()["bodies"][b].get("hints", [b]) for w in re.split(r"\W+", h.lower())}
     s = re.split(r"[\W_]+", os.path.splitext(os.path.basename(path))[0].lower())
     return "".join(w for w in s if w not in words and not VARIANT_BODY.fullmatch(w))
 
@@ -1847,8 +1859,9 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, a
     for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list); shares: do
     two of them hold a same mesh? (when the files can be read); ask: see pick_variants"""
     arcs = sorted(arcs)
-    want = hint_rx(src)
-    others = [hint_rx(t) for t in bodies()["bodies"] if t != src]
+    rx = lambda t: hint_rx(t, (src,))
+    want = rx(src)
+    others = [rx(t) for t in known_bodies(src) if t != src]
     other_body = lambda s: VARIANT_BODY.search(s) or any(r.search(s) for r in others)
     label = "vanilla" if src == "vanilla" else body_name(src)
     groups = {}
@@ -1869,14 +1882,22 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, a
             or [a for a in same if not other_body(folder(a))]
             or same
         )
+        van.sort(key=lambda a: bool(SECOND.search(folder(a))))
         use = ask(van, van[0]) if len(van) > 1 else van[0]
         chosen.append(use)
+        at = lambda a: folder(a) or "the main one"
         log(
-            "This download has %d versions of %s; using %s."
+            "This download has %d versions of %s; using %s, %s."
             % (
                 len(same),
                 os.path.basename(use),
-                os.path.dirname(rel(use)) or "the main one",
+                at(use),
+                ("it is the only one for %s" % label if want.search(folder(use)) else "none is named for %s and this one names no other body" % label)
+                if len(van) == 1
+                else "the one in your game or the one you picked"
+                if use != van[0]
+                else "the first that fits (also there: %s). For another one, add its .archive file by itself"
+                % ", ".join(at(a) for a in van if a != use),
             )
         )
     # different names per body (Vanilla\a.archive + EBB\a_ebb.archive, or a_vanilla / a_rb side by side)
@@ -1884,10 +1905,10 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, a
     if not any(
         want.search(r) for r in rels.values()
     ):  # no version for src: fall back to the vanilla one
-        want, label = hint_rx("vanilla"), "vanilla"
+        want, label = rx("vanilla"), "vanilla"
         other_body = lambda s: (
             VARIANT_BODY.search(s)
-            or any(hint_rx(t).search(s) for t in bodies()["bodies"] if t != "vanilla")
+            or any(rx(t).search(s) for t in known_bodies(src) if t != "vanilla")
         )
     if any(want.search(r) for r in rels.values()):
         mine = [a for a, r in rels.items() if want.search(r)]
@@ -1900,7 +1921,7 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, a
             and not want.search(r)
             and (
                 other_body(os.path.dirname(r))
-                or any(_plain_stem(a) == _plain_stem(b) or shares(a, b) for b in mine)
+                or any(_plain_stem(a, (src,)) == _plain_stem(b, (src,)) or shares(a, b) for b in mine)
             )
         ]
         for a in drop:

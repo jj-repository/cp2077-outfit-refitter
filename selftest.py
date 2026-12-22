@@ -193,6 +193,58 @@ def check_variants(core):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_held(core):
+    """A body that is not offered yet ('held') changes nothing for the others: every word that would name it, beside a
+    Vanilla or Angel version and alone, gives the same choice, guess and warning as without that body. The log says which
+    of several versions is used and why."""
+    keep, env, table = core.bodies, os.environ.pop("BODYREFIT_ALL_BODIES", None), core.bodies()
+    held = [t for t, b in table["bodies"].items() if b.get("held")]
+    words = sorted({w for t in held for h in table["bodies"][t].get("hints", [t]) for w in (h, h.title(), h.upper())})
+    less = dict(table, bodies={t: b for t, b in table["bodies"].items() if t not in held})
+
+    def all_of():
+        out = {}
+        for w in words:
+            for files in (
+                ["Vanilla\\Dress", w + "\\Jacket"],
+                ["Vanilla\\Dress", "Jacket (Fem and %s)\\Jacket" % w],
+                ["Vanilla\\Dress", w + "\\Dress", "Angel\\Dress"],
+                ["Dress_vanilla", "Dress_" + w, "Hat " + w],
+                ["Dress_angel", "Dress_" + w, w + "\\Hat"],
+                ["Vanilla\\Dress", "Vanilla %s\\Dress" % w, w + " Vanilla\\Hat"],
+            ):
+                for src in "vanilla", "angel":
+                    said = []
+                    got = core.choose_archives(["r\\%s.archive" % f for f in files], "r", said.append, src)
+                    out[src, tuple(files)] = got, said
+            for name in w + " Dress", w + " Angel Dress", "Dress Vanilla " + w, w + "_vanilla", "Vanilla and " + w, "Dress-" + w:
+                said = []
+                core.variant_warning([name], said.append)
+                out[name] = core.guess_body([name]), said
+        return out
+
+    try:
+        now = all_of()
+        core.bodies = lambda: less
+        before = all_of()
+    finally:
+        core.bodies = keep
+        if env is not None:
+            os.environ["BODYREFIT_ALL_BODIES"] = env
+    diff = [(k, before[k][0], now[k][0]) for k in now if now[k] != before[k]]
+    assert not diff, "%d of %d: %s" % (len(diff), len(now), diff[:3])
+    files = ["r\\Vanilla\\Dress.archive", "r\\Jacket (Fem and Male)\\Jacket.archive"]
+    assert core.choose_archives(files, "r", lambda m: None) == sorted(files)
+    for folders, want, why in (
+        (("Big Vanilla", "Small Vanilla", "Vanilla"), "Vanilla", "the first that fits (also there: Big Vanilla, Small Vanilla)"),
+        (("EBB", "Vanilla"), "Vanilla", "the only one for vanilla"),
+        (("MaleV", "Woman"), "Woman", "the first that fits (also there: MaleV)"),
+    ):
+        said = []
+        assert core.choose_archives(["r\\%s\\Dress.archive" % f for f in folders], "r", said.append) == ["r\\%s\\Dress.archive" % want], (folders, said)
+        assert len(said) == 1 and "using %s, " % want in said[0] and why in said[0], said
+
+
 def check_source(core):
     """Source body ('Outfit made for'): name guess, wrong-input warning, picking a download's version for the source,
     same source and target refused, body file checks."""
@@ -2583,7 +2635,7 @@ def check_slim_thin(core, refit):
         core.rdar.Rdar = real
         shutil.rmtree(game, ignore_errors=True)
     for name in ("SLIM THIN BODY (KS-UV) 33451 4", "Some Dress - Slim_Thin", "!!!SlimthinRefit_x"):
-        assert (core.guess_body([name]) or ("", None))[1] == "slimthin", name
+        assert (core.guess_body([name], ("slimthin",)) or ("", None))[1] == "slimthin", name
     assert core.guess_body(["Slim Jeans"]) is None
     m = ["d\\top_base_body.mesh", "d\\top_slim_thin.mesh", "e\\jeans_slim.mesh"]
     fam = {"d\\top_{body}.mesh"}
@@ -2599,7 +2651,7 @@ def check_new_bodies(core, refit):
     import fnmatch
 
     bs = core.bodies()["bodies"]
-    guess = lambda n: (core.guess_body([n]) or ("", None))[1]
+    guess = lambda n: (core.guess_body([n], tuple(bs)) or ("", None))[1]
     jobs = lambda ms, dyn, s, t: sorted(refit.plan_jobs(dict.fromkeys(ms, ""), dyn, core.xl_name(s), core.xl_name(t))[0])
     fam, base = {"d\\top_{body}.mesh"}, "d\\top_base_body.mesh"
     for tag, files, made, ends in (
@@ -5724,6 +5776,7 @@ def quick_checks(core, rdar, log, fails):
         fails.append("variants")
     try:
         check_source(core)
+        check_held(core)
         log("source body (name guess, warning, version pick, body files) OK")
     except AssertionError as e:
         log("FAIL source body: %s" % (e,))

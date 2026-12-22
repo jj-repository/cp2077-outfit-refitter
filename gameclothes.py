@@ -282,7 +282,7 @@ def covered(game, paths, tag):
             hit = rdar.Rdar(a).hashes() & want.keys()
         except Exception:  # broken: the game shows nothing of it
             continue
-        body = core.guess_body([name]) if hit else None
+        body = core.guess_body([name], (tag,)) if hit else None
         if hit and (not body or body[1] == tag):
             for h in hit:
                 out.setdefault(want[h], name)
