@@ -629,6 +629,11 @@ python outfit_refitter.py --selftest --home <empty folder> --out <folder>
        [--chest-shape "vanilla>ebb:natural=<outfit>"] [--chest-shape "vanilla>ebb:normal=<outfit with a chest tag>"]
 ```
 
+`--selftest --quick` runs only what needs no game, WolvenKit or body mod (about a minute). `--parts N` in front of the
+options above cuts the whole test into parts that run in processes of their own, N at a time, and sums them up; started
+again with the same `--out` it goes on with the parts that have no result yet. `--part NAME` runs one part again,
+`--list-parts` shows them.
+
 `--layers` refits a layered outfit and counts outer-layer vertices below an inner layer, in the 1.5 result
 (recomputed) and in the output (must be 0); `--chest` refits an outfit and counts garment vertices inside the
 body as the game shows it in clothes (must be 0); `--replace-own` checks that an outfit's own version is left alone
@@ -642,7 +647,8 @@ It checks the download-variant selection and the source-body logic (name guess, 
 download's version, body file checks), detects the game, downloads and checks WolvenKit into `--home`
 (a real first run), extracts the body shapes, refits each `--case` (`SRC>TGT`, source default vanilla), runs the
 safety check, lists the output archive and, if a reference refit is given, prints the vertex distance per mesh
-(`exact`: must be 0). `--compare` prints the distance between two archives; `--roundtrip` refits vanilla → body →
+(`exact`: must be 0). `--compare a=b` prints the distance between two archives (information; with
+`=<max mean mm>` at the end it is a check); `--roundtrip` refits vanilla → body →
 vanilla and compares with the original. `--gui-source <folder> --gui-source-outfit <Angel outfit>
 [--gui-source-body eve=<EVE download>]` tests **Outfit made for** in the real window (pre-fill, wrong source,
 same body twice, missing source body, body from a download, **Body file...**, closing mid-refit). `--gui` also opens
