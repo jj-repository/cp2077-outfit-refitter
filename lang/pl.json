@@ -194,5 +194,6 @@
  "Refitting": "Dopasowywanie",
  "Writing the clothes": "Zapisywanie ubrań",
  "Checking the refit": "Sprawdzanie dopasowania",
- "Packing the refit": "Pakowanie dopasowania"
+ "Packing the refit": "Pakowanie dopasowania",
+ "Not enough free disk space on %s: this outfit needs about %s GB while it is refit, %s GB are free. Free some space and try again.": "Za mało wolnego miejsca na %s: ten strój potrzebuje przy dopasowywaniu około %s GB, wolne jest %s GB. Zwolnij miejsce i spróbuj ponownie."
 }

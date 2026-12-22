@@ -194,5 +194,6 @@
  "Refitting": "リフィット中",
  "Writing the clothes": "服を書き込み中",
  "Checking the refit": "リフィットを確認中",
- "Packing the refit": "リフィットをパック中"
+ "Packing the refit": "リフィットをパック中",
+ "Not enough free disk space on %s: this outfit needs about %s GB while it is refit, %s GB are free. Free some space and try again.": "%s の空き容量が足りません：この衣装のリフィットには約 %s GB が必要ですが、空きは %s GB です。空き容量を増やしてからもう一度お試しください。"
 }

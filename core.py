@@ -340,6 +340,25 @@ def step(log, what, total=0, progress=None, a=0.0, b=0.0):
     return tick
 
 
+def check_space(arcs, work, log):
+    """Is there room for the temporary files of refitting these archives? Said before the work starts, not after hours. They are unpacked
+    (about as big as the archives, 20 KB more for each file and its .json), and each mesh is there four times: its
+    export, a copy, the refit one and in the packed refit (measured: Maniekk Pt5, 'Wear NPC Clothing')."""
+    need = meshes = 0
+    for a in arcs:
+        r = rdar.Rdar(a)
+        mesh = {rdar.fnv(n) for n in r.names if n.lower().endswith(".mesh")}
+        size = sum(s[2] for f in r.files if f[0] in mesh or not r.names for s in r.segs[f[3] : f[4]])
+        need += os.path.getsize(a) + 20000 * len(r.files) + 4 * size
+        meshes += len(mesh)
+    free = shutil.disk_usage(work).free
+    gb = lambda n: "%.1f" % (n / 1e9)
+    if free < need:
+        raise ToolError(NO_SPACE % (os.path.splitdrive(os.path.abspath(work))[0] or work, gb(need), gb(free)))
+    if need > 2e9:
+        log("This is a big mod: %d meshes. It needs about %s GB of temporary files on %s (%s GB are free)." % (meshes, gb(need), os.path.splitdrive(os.path.abspath(work))[0], gb(free)))
+
+
 def count_files(folder, end="", since=0.0):
     """How many files with that ending are in folder, written at or after the time since."""
     return sum(
@@ -1502,6 +1521,7 @@ NO_SOURCE_BODY = (
 )
 STEP_LEFT = "%s: %s of %s done, about %s min left"
 STEP_ON = "%s: still working ..."
+NO_SPACE = "Not enough free disk space on %s: this outfit needs about %s GB while it is refit, %s GB are free. Free some space and try again."
 STEPS = (
     "Unpacking the download",
     "Unpacking the outfit",
@@ -1512,7 +1532,7 @@ STEPS = (
     "Checking the refit",
     "Packing the refit",
 )
-USER_TEXTS = (DAMAGED, NO_DOTNET, NO_BODY, NO_SOURCE_BODY, STEP_LEFT, STEP_ON) + STEPS  # the window shows these in its language (gui.tr)
+USER_TEXTS = (DAMAGED, NO_DOTNET, NO_BODY, NO_SOURCE_BODY, STEP_LEFT, STEP_ON, NO_SPACE) + STEPS  # the window shows these in its language (gui.tr)
 PASSWORD = "%s is locked with a password. Unpack it yourself and add the unpacked folder."
 
 

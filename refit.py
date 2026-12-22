@@ -35,6 +35,7 @@ from core import (
     body_name,
     change_files,
     check_names,
+    check_space,
     count_files,
     free_name,
     male_body,
@@ -3290,6 +3291,7 @@ def refit_mod(
     )
     for d in (src, glbd, raw, pack, out):
         os.makedirs(d, exist_ok=True)
+    check_space(arcs, work, log)
     nameless = [os.path.basename(a) for a in arcs if not rdar.Rdar(a).names]
     # the game loads the archives by name and the first one wins (a '0_' Garment Support add-on beats the main file):
     # unpacked in reverse order, the version the game shows is written last. ponytail: plain name order

@@ -194,5 +194,6 @@
  "Refitting": "Подгонка",
  "Writing the clothes": "Запись одежды",
  "Checking the refit": "Проверка подгонки",
- "Packing the refit": "Упаковка подгонки"
+ "Packing the refit": "Упаковка подгонки",
+ "Not enough free disk space on %s: this outfit needs about %s GB while it is refit, %s GB are free. Free some space and try again.": "Недостаточно свободного места на %s: этому наряду при подгонке нужно около %s ГБ, свободно %s ГБ. Освободите место и попробуйте снова."
 }

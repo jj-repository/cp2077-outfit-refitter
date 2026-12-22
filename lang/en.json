@@ -186,6 +186,7 @@
  "The outfit is made for %s, so the tool needs the %s body shape, but %s is not installed in the game. Click 'Body file...' next to 'Outfit made for' and pick the %s download (zip / 7z / rar) or its .archive%s. It is only read, never installed.": "The outfit is made for %s, so the tool needs the %s body shape, but %s is not installed in the game. Click 'Body file...' next to 'Outfit made for' and pick the %s download (zip / 7z / rar) or its .archive%s. It is only read, never installed.",
  "%s: %s of %s done, about %s min left": "%s: %s of %s done, about %s min left",
  "%s: still working ...": "%s: still working ...",
+ "Not enough free disk space on %s: this outfit needs about %s GB while it is refit, %s GB are free. Free some space and try again.": "Not enough free disk space on %s: this outfit needs about %s GB while it is refit, %s GB are free. Free some space and try again.",
  "Unpacking the download": "Unpacking the download",
  "Unpacking the outfit": "Unpacking the outfit",
  "Reading the outfit's files": "Reading the outfit's files",

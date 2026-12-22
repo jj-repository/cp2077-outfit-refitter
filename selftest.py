@@ -2334,6 +2334,29 @@ def check_one_call(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_space(core):
+    """Too little room on the disk is said before the work starts, with how much is needed; a big mod says so too."""
+    import gui, types
+
+    keep, said = (core.rdar.Rdar, core.shutil.disk_usage), []
+    f = core.rdar.fnv
+    core.rdar.Rdar = lambda a: types.SimpleNamespace(
+        names=["a\\x.mesh", "a\\x.xbm"], files=[(f("a\\x.mesh"), 0, 0, 0, 1), (f("a\\x.xbm"), 0, 0, 1, 2)], segs=[(0, 0, 10**9), (0, 0, 9 * 10**9)])
+    try:
+        for free, ok in (5e9, True), (3e9, False):
+            core.shutil.disk_usage = lambda p: types.SimpleNamespace(free=free)
+            try:
+                core.check_space([core.__file__], "D:\\x", said.append)
+                assert ok and "1 meshes" in said[-1] and "4.0 GB" in said[-1], said
+            except core.ToolError as e:
+                assert not ok and "D:" in str(e) and "4.0 GB" in str(e) and "3.0 GB" in str(e), e
+                gui.use_lang("de")
+                assert "Speicherplatz" in gui.tr(str(e))
+    finally:
+        gui.use_lang("en")
+        core.rdar.Rdar, core.shutil.disk_usage = keep
+
+
 def check_cut_off(core):
     """The tool is killed at every step of an install over an older refit and of an uninstall: the next start leaves either
     everything as before or the finished change, no .old / .new, and touches nothing that isn't its own."""
@@ -6526,6 +6549,7 @@ def quick_checks(core, rdar, log, fails):
     try:
         check_groups(core, __import__("refit"))
         check_one_call(core, __import__("refit"))
+        check_space(core)
         log("several files per WolvenKit call OK")
     except (AssertionError, OSError) as e:
         log("FAIL several files per WolvenKit call: %s" % (e,))
