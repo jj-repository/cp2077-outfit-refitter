@@ -225,6 +225,9 @@ first to see what's inside.
 - **Colour versions**: if a download has several colours of the same clothes, the tool asks which one you wear
   and refits that one; the one in your game is already picked (otherwise the first one). The game only shows one of them
   at a time anyway. The command line never asks: it takes the picked-by-itself one and says so.
+- **Another mod wins**: when a mod in your game replaces the same clothes and is loaded before the refit, the game shows
+  that mod and not the refit. The log names it and says what to do. The game loads `archive\pc\mod` by file name (symbols,
+  digits, capitals, small letters), or in the order of `modlist.txt` when that file is there.
 - **Cloth physics**: parts with cloth physics (some skirts, coats) are left unchanged, because changing them can crash
   the game. They may clip a little on another body.
 - **Layered outfits**: when something is worn over a piece, the game squashes that piece toward the body. The tool fits

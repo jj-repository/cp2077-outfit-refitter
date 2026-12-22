@@ -1079,6 +1079,65 @@ def check_outfit_names(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def write_rdar(path, hashes):
+    """A small archive that holds these files (their hashes; no data, no names)."""
+    idx = struct.pack("<III", len(hashes), 0, 0) + b"".join(struct.pack("<QQIIIII20s", h, 0, 0, 0, 0, 0, 0, b"") for h in hashes)
+    with open(path, "wb") as f:
+        f.write((b"RDAR" + struct.pack("<IQIQIQ", 12, 0xAC, 16 + len(idx), 0, 0, 0)).ljust(0xAC, b"\0"))
+        f.write(struct.pack("<IIQ", 8, 0, __import__("rdar").crc64(idx)) + idx)
+
+
+def check_who_wins(core, gui):
+    """A mod that replaces the same clothes and is loaded first is named, with what to do: by file name (capitals before
+    small letters), by modlist.txt, or an older refit. A mod loaded later, one without the same files and the outfit
+    itself are not; archives that load after the refit aren't even opened."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_wins_")
+    real = core.rdar.Rdar
+    try:
+        md = core.mod_dir(t)
+        os.makedirs(os.path.join(md, "sub"))
+        put = lambda n, *h: write_rdar(os.path.join(md, n), h)
+        refit = os.path.join(t, "!!!AngelRefit_Dress.archive")
+        write_rdar(refit, (1, 2, 3))
+        put("dress.archive", 1, 2, 3, 4)
+        put("! other.archive", 9)
+        put("mods.archive", 1)
+        opened = []
+        core.rdar.Rdar = lambda p: opened.append(os.path.basename(p)) or real(p)
+        assert core.who_wins([refit], t) == [], core.who_wins([refit], t)
+        assert "dress.archive" not in opened and real(refit).crc_ok, opened
+        with open(os.path.join(md, "! broken.archive"), "w") as f:
+            f.write("no archive")
+        put("! recolor.archive", 1, 2, 8)
+        put("!! more.archive", 1, 3)
+        got = core.who_wins([refit], t)
+        assert got == [("!!!AngelRefit_Dress.archive", "name", ["! recolor.archive", "!! more.archive"], 3, 3)], got
+        text = gui.win_text(got[0])
+        assert "! recolor.archive, !! more.archive" in text and "3 of its 3" in text and "zz_" in text, text
+        # by name, the case counts; an older refit gets its own advice
+        low = os.path.join(t, "b.archive")
+        write_rdar(low, (1,))
+        assert core.in_load_order(["b", "a", "B", "!x", "_"], {}) == ["!x", "B", "_", "a", "b"]
+        os.remove(os.path.join(md, "! recolor.archive"))
+        os.remove(os.path.join(md, "!! more.archive"))
+        put("!!!!EveRefit_Dress.archive", 1)
+        assert core.who_wins([refit], t)[0][1:3] == ("refit", ["!!!!EveRefit_Dress.archive"]), core.who_wins([refit], t)
+        os.remove(os.path.join(md, "!!!!EveRefit_Dress.archive"))
+        # modlist.txt decides, whatever the names say
+        with open(os.path.join(md, "modlist.txt"), "w", encoding="utf-8-sig") as f:
+            f.write("Dress.archive\n!!!AngelRefit_Dress.archive\nmods.archive\n")
+        got = core.who_wins([refit], t)
+        assert got[0][1:] == ("list", ["dress.archive"], 3, 3) and "modlist.txt" in gui.win_text(got[0]), got
+        with open(os.path.join(md, "modlist.txt"), "w") as f:
+            f.write("! other.archive\n")
+        got = core.who_wins([refit], t)
+        assert got[0][1] == "unlisted" and "modlist.txt" in gui.win_text(got[0]), got
+        assert core.who_wins([refit], os.path.join(t, "nowhere")) == []
+    finally:
+        core.rdar.Rdar = real
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_versions(core, refit, gui):
     """A download with several colours: the window asks once, before the refit, with the one in the game (else the first)
     set; the one picked is refit and kept for 'Refit again'. Without a pick (command line) that default is used."""
@@ -4735,6 +4794,12 @@ def main(a):
     except (AssertionError, OSError, core.ToolError) as e:
         log("FAIL 'Refit again': %s" % (e,))
         fails.append("refit again")
+    try:
+        check_who_wins(core, __import__("gui"))
+        log("a mod that wins over a refit is named (file name, modlist.txt) OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL naming the mod that wins over a refit: %s" % (e,))
+        fails.append("who wins")
     try:
         check_versions(core, __import__("refit"), __import__("gui"))
         log("a download with several colours: the window asks, the pick is refit OK")

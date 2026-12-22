@@ -51,7 +51,7 @@ def cli_refit(a):
         res = []
         for t, es in each.items():
             res += core.refit_again(es, t, game, out, print, body_files=body_files, make_zip="--zip" in a)
-        return cli_result(core, res)
+        return cli_result(core, res, game)
     chest = opt(a, "--chest-shape", "")
     if chest not in core.CHEST_SHAPES:
         raise core.ToolError("--chest-shape is 'natural' or 'normal', not '%s'." % chest)
@@ -72,14 +72,18 @@ def cli_refit(a):
         butt_room=core.chest_room_value(True, opt(a, "--butt-room", "0")),
         chest=chest,
     )
-    return cli_result(core, res)
+    return cli_result(core, res, game)
 
 
-def cli_result(core, res):
+def cli_result(core, res, game):
+    from gui import win_text
+
     print("\nResult for each outfit:")
     for r in res:
         kind, why = core.outcome(r)
         print("  %s: %s%s" % (kind, core.shown_name(r[0]), " - " + why if why else ""))
+    for row in core.who_wins([r[1] for r in res if r[1]], game):
+        print(win_text(row))
     return 0 if all(core.outcome(r)[0] in ("done", "nothing", "left out") for r in res) else 1
 
 

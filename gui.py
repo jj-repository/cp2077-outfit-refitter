@@ -203,6 +203,7 @@ Good to know
 - Chest size: Hyst tells you to set V's chest size ('Breast') to 'Big' for Angel and EVE. With 'Big', the game shows the bare chest shape also under clothes, together with the normal one. Refits fit both shapes and leave a little more room under the breasts, so nothing pokes through, also when V moves. With another chest size, tops can sit a little looser under the breasts.
 - Some outfits switch Angel's or EVE's chest to a different shape while they're worn ('natural' or 'squish', Hyst's shape add-ons). The tool sees that and fits those outfits to that shape; the log says so. With 'Chest shape' you can pick another one.
 - A download with several colours of the same clothes: the tool asks which one you wear and refits that one. The one in your game is already picked (otherwise the first one).
+- If another mod in your game replaces the same clothes and is loaded first, the refit can't show. The log then names that mod and says what to do. The game loads mods by file name, or in the order of modlist.txt when that file is in archive\\pc\\mod.
 - Parts with cloth physics (some skirts and coats) stay unchanged, because changing them can crash the game. They may clip a little.
 - Layered outfits: when something is worn over a piece, the game squashes that piece toward the body. The tool fits that squashed shape to your body too.
 - Angel and EVE show nipples also under clothes. Refits leave a little more room over the breast tips so they don't poke through.
@@ -235,6 +236,27 @@ ERROR_LINES = (
     "Not removed",
     "Could not save the settings",
 )
+
+
+def win_text(row):
+    """One row of core.who_wins in words: which mod wins over a refit, and what to do."""
+    refit, kind, by, lost, size = row
+    by = ", ".join(by[:3]) + (", ..." if len(by) > 3 else "")
+    if kind == "unlisted":
+        text = T(
+            "it is not in the load order file modlist.txt (in archive\\pc\\mod), so other mods may win over it. Add its "
+            "name at the top of that file, or sort it in your mod manager."
+        )
+    else:
+        text = T("the game shows %s instead of the refit (%d of its %d files), because that is loaded first.") % (by, lost, size)
+        text += " " + (
+            T("It is an older refit: take it out with 'Uninstall...', or delete the file.")
+            if kind == "refit"
+            else T("To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.")
+            if kind == "list"
+            else T("To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).")
+        )
+    return T("Warning, %s: %s") % (refit, text)
 
 
 def tip_icon(parent, text):
@@ -1533,6 +1555,8 @@ class App:
             for r in res:
                 if r[3]:
                     put(core.MISSING_TEXT % core.shown_name(r[0]))
+            for row in core.who_wins([r[1] for r in ok], game):
+                put(win_text(row))
             if ok:
                 put(
                     T(

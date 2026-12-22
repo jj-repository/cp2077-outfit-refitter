@@ -2068,6 +2068,67 @@ def archives_in_game(game):
     return names
 
 
+def in_load_order(names, listed):
+    """Archive names in the order the game loads them: those in modlist.txt (listed: {lower-case name: place}) as they
+    stand there, then the others by name, capitals before small letters. The first one that holds a file wins.
+    ponytail: nobody documents what the game does with archives missing in the list; last is the common reading."""
+    return sorted(names, key=lambda n: (listed.get(n.lower(), len(listed)), n))
+
+
+def mod_list(game):
+    r"""archive\pc\mod\modlist.txt as {lower-case archive name: place}; None when there is none."""
+    try:
+        with open(os.path.join(mod_dir(game), "modlist.txt"), encoding="utf-8-sig", errors="replace") as f:
+            return {n.lower(): i for i, n in enumerate(x.strip() for x in f) if n}
+    except OSError:
+        return None
+
+
+def who_wins(refits, game):
+    """Refits (.archive files, in the game or about to go there) that the game doesn't show, or not all of: another
+    archive in archive\\pc\\mod holds the same files and is loaded first. -> [(refit's name, kind, the other archives,
+    files lost, files in the refit)]; kind: how they win: 'list' (modlist.txt), 'name', 'refit' (an older refit), or
+    'unlisted': nothing wins, but there is a modlist.txt and the refit is not in it.
+    Reads only the lists of contents, and only of archives that load before a refit. REDmods load after all of these."""
+    md, listed = mod_dir(game), mod_list(game)
+    try:
+        names = {f for f in os.listdir(md) if f.lower().endswith(".archive")}
+    except OSError:
+        return []
+    left, size, lost = {}, {}, {}
+    for p in refits:
+        n = os.path.basename(p)
+        try:
+            left[n] = rdar.Rdar(p).hashes()
+        except Exception:
+            continue
+        size[n], lost[n] = len(left[n]), {}
+        names = {x for x in names if x.lower() != n.lower()} | {n}
+    mine, todo = {n: set(h) for n, h in left.items()}, set(left)
+    for n in in_load_order(names, listed or {}):
+        todo.discard(n)
+        if not todo:
+            break
+        try:
+            has = mine[n] if n in mine else rdar.Rdar(os.path.join(md, n)).hashes()
+        except Exception:  # broken: the game shows nothing of it
+            continue
+        for r in todo:
+            both = left[r] & has
+            if both:
+                lost[r][n] = len(both)
+                left[r] = left[r] - both
+    out = []
+    for r, by in lost.items():
+        win = sorted(by, key=lambda n: -by[n])
+        if win:
+            kind = "refit" if REFIT_NAME.match(win[0]) else "list" if win[0].lower() in (listed or {}) else "name"
+            out.append((r, kind, win, sum(by.values()), size[r]))
+        elif listed and r.lower() not in listed:
+            out.append((r, "unlisted", [], 0, size[r]))
+    return out
+
+
 def original_missing(arcs, game):
     """True when one of the outfit's .archive files is nowhere in the game's mod folder."""
     have = archives_in_game(game)
