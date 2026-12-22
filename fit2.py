@@ -132,17 +132,22 @@ def _part_map(src, tgt):
 def uv_locate(uv, part, X, src, tgt):
     """Where UVs `uv` of source parts `part` lie on target body tgt: -> (triangle corners (n, 3) into surface(tgt),
     barycentric weights, UV miss). Among triangles that hold the UV (mirrored halves share UVs) the one nearest in
-    3D to X wins. miss = inf where the target has no such part."""
+    3D to X wins. miss = inf where the target has no such part. What misses in its own part is looked up in the other
+    parts of the same mesh file, at most 10 cm away: LUSH's submesh 1 is the breasts, the game's the shoulders (34 % of the
+    chest matched, garments went to the nearest point, 44 mm off its nipple)."""
     Pt, _, Ft, t3d = R.surface(tgt)
     UVt, partt, _ = R.surface_uv(tgt)
     n = len(uv)
     f, bu, miss = np.zeros((n, 3), np.int64), np.zeros((n, 3)), np.full(n, np.inf)
     pm = _part_map(src, tgt)
-    z = np.zeros((1, 1, 1))
-    for p in np.unique(part):
+    ks, kt = R.surface_uv(src)[2], R.surface_uv(tgt)[2]
+    for p, own in [(p, own) for p in np.unique(part) for own in (True, False)]:
         keys = pm.get(int(p), ())
         sel = np.nonzero(part == p)[0]
-        if p < 0 or not keys:
+        if p >= 0 and not own:
+            keys = tuple(i for i, k in enumerate(kt) if k[0] == ks[p][0] and i not in keys)
+            sel = sel[miss[sel] >= UV_TOL]
+        if p < 0 or not keys or not len(sel):
             continue
         fsel, tri, tree = _locator(tgt, keys)
         if not len(fsel):
@@ -167,7 +172,8 @@ def uv_locate(uv, part, X, src, tgt):
             hitc = dd < 1e-4  # triangles that hold the UV: the nearest in 3D; none: the nearest in UV
             best = np.where(hitc.any(1), np.where(hitc, d3, np.inf).argmin(1), (dd + 0.01 * d3).argmin(1))
             r = np.arange(len(i))
-            f[i], bu[i], miss[i] = fc[r, best], U[r, best], dd[r, best]
+            g = r if own else r[(dd[r, best] < UV_TOL) & (d3[r, best] < 0.1)]
+            f[i[g]], bu[i[g]], miss[i[g]] = fc[g, best[g]], U[g, best[g]], dd[g, best[g]]
     return f, bu, miss
 
 
@@ -176,7 +182,10 @@ def skeleton_vote(src, tgt, f, bu, Ps):
     skin is: the bodies share one skeleton, so the same spot of the body carries the same bone weights. Compared are
     the vertex's own weights with those at its UV target and at its nearest target point (L1 distance), smoothed
     over the surface. On the chest the UV mapping wins by far (vanilla -> Angel 0.02 vs 0.23); on EVE's thighs the
-    UVs have slid 8 mm down the leg against the weights and the nearest point wins. All 1 when a body has no skin."""
+    UVs have slid 8 mm down the leg against the weights and the nearest point wins. All 1 when a body has no skin, or
+    weights of its own (bodies.json 'weights_differ'): LUSH's breast lost to the nearest point, 44 mm off its nipple."""
+    if R.body_opt(src, "weights_differ") or R.body_opt(tgt, "weights_differ"):
+        return np.ones(len(Ps))
     try:
         na, Ja, Wa, _ = R.body_skin(src)
         nb, Jb, Wb, _ = R.body_skin(tgt)
@@ -970,6 +979,9 @@ _FS = np.array([(i, j, 4 - i - j) for i in range(5) for j in range(5 - i)], floa
 _FS = np.vstack([_FS[(_FS == 1).sum(1) == 0], [(1 / 3, 1 / 3, 1 / 3)]])
 
 
+_MID = np.array([[1 / 3, 1 / 3, 1 / 3], [0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.25, 0.25, 0.5]])  # a triangle's middle
+
+
 def face_floors(Y, Fw, shown, want, cand, hs0, kept):
     """Extra height per vertex of Y so that no triangle's interior dips into a shown body shape: a coarse triangle
     across a curved body (a thigh, the chest) has its corners over the skin and its middle inside. cand: candidate
@@ -1080,14 +1092,33 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         if not whole:
             ok &= (hq <= INK_FAR) & (hi >= want - INK_MOVE)
         need = np.where(ok, want - hi, 0.0).clip(0)
-        need[under(np.nonzero(need > 5e-5)[0], fo, hs, ns)] = 0
+        if Fw is None or not (hi[free] < 0.003).any():
+            return need, fo, hs, ns
+        covered, face = cover(fo, hs, ns)
+        k = np.nonzero(need > 5e-5)[0]
+        need[k[covered(fo[k], hs[k], face[k], None if lab is None else lab[k])]] = 0
+        # ... and the middle of a triangle whose corners are clear: seen and in the layer, it asks its corners for the rest
+        # (long knee triangles of the Kriostech bodysuit on Angel: corners 0.5 mm over the layer, 330 mm2 between them under it)
+        T = Fw[(hi[Fw].min(1) < 0.003) & free[Fw].all(1) & (want[Fw] > -0.5).all(1) & (hs[Fw] > 0).all(1)]
+        T = T[np.linalg.norm(Y[T] - np.roll(Y[T], 1, 1), axis=2).max(1) > INK_STACK]
+        if len(T):
+            at = lambda v: np.einsum("sk,fk...->fs...", _MID, v[T]).reshape(-1, *v.shape[1:])
+            Q, n = at(Y), at(ns)
+            h, qi, ni = height(Q, ink)[:3]
+            k = (h < 1e-4) & ((ni * n).sum(1) > INK_FACING) & (np.linalg.norm(Q - qi, axis=1) < 0.01)
+            if not whole:
+                k &= h > -INK_MOVE
+            k = np.nonzero(k)[0]
+            if not whole:
+                k = k[height(qi[k], bt)[0] <= INK_FAR]
+            k = k[~covered(at(fo)[k], at(hs)[k], at(face)[k], None if lab is None else np.repeat(lab[T[:, 0]], len(_MID))[k])]
+            np.maximum.at(need, T[k // len(_MID)], (1e-4 - h[k])[:, None])
         return need, fo, hs, ns
 
-    def under(low, fo, hs, ns):  # those of the vertices `low` that nobody sees: the underside of cloth that has an outside
-        # facing the other way above it (a strap, a lined top), and what lies under another part (a panel's tucked-in edge). Lifted for them, the straps of Heavy Hearts' harness rose
-        # although their outside was clear of the layer all along (Siren: 43 mm2 of it under the layer without any lift)
-        if Fw is None or not len(low):
-            return low[:0]
+    def cover(fo, hs, ns):  # -> (test: which of these points nobody sees, the vertices' facing). Not seen: the underside of
+        # cloth that has an outside facing the other way above it (a strap, a lined top), and what lies under another part (a
+        # panel's tucked-in edge). Lifted for them, the straps of Heavy Hearts' harness rose although their outside was clear
+        # of the layer all along (Siren: 43 mm2 of it under the layer without any lift)
         n = np.cross(Y[Fw[:, 1]] - Y[Fw[:, 0]], Y[Fw[:, 2]] - Y[Fw[:, 0]])
         vn = np.zeros_like(Y)
         for k in range(3):
@@ -1099,16 +1130,20 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         F1, H1, C1 = mix(fo), mix(hs), mix(face)
         L1 = None if lab is None else np.concatenate([lab, np.repeat(lab[Fw[big, 0]], len(_FS))])
         near = np.nonzero(np.abs(C1) > 0.3)[0]
-        t, hid = cKDTree(F1[near]), np.zeros(len(Y), bool)
-        for c in range(0, len(low), 4000):  # (blocks: bounded memory)
-            m = low[c : c + 4000]
-            D = cKDTree(fo[m]).sparse_distance_matrix(t, INK_STACK, output_type="coo_matrix")
-            i, j = m[D.row], near[D.col]
-            other = (face[i] * C1[j] < 0) & (np.abs(face[i]) > 0.3)
-            if lab is not None:
-                other |= lab[i] != L1[j]
-            hid[i[(H1[j] > hs[i] + 0.0003) & other]] = True
-        return low[hid[low]]
+        t = cKDTree(F1[near])
+
+        def covered(fo, hs, face, lab):
+            hid = np.zeros(len(fo), bool)
+            for c in range(0, len(fo), 4000):  # (blocks: bounded memory)
+                D = cKDTree(fo[c : c + 4000]).sparse_distance_matrix(t, INK_STACK, output_type="coo_matrix")
+                i, j = c + D.row, near[D.col]
+                other = (face[i] * C1[j] < 0) & (np.abs(face[i]) > 0.3)
+                if lab is not None:
+                    other |= lab[i] != L1[j]
+                hid[i[(H1[j] > hs[i] + 0.0003) & other]] = True
+            return hid
+
+        return covered, face
 
     def out(need, ns):  # the skin direction averaged over INK_FOLD around each lifted vertex: under the bust one side of a
         # strap took the breast's and the other the ribs', and they changed places (Angel, Heavy Hearts: 31 -> 336)

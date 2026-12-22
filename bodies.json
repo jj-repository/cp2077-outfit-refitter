@@ -203,7 +203,7 @@
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/4901",
       "hints": ["lush", "solush"],
       "decals": true,
-      "match": "nearest",
+      "weld_seams": true,
       "weights_differ": true,
       "known_limits": ["height kept, stacked layers in order", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid", "fit report"]
     },
