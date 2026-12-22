@@ -375,13 +375,16 @@ _TIPS = {}
 
 
 def breast_tips(tgt):
-    """The two breast tips of a body shape: its most forward chest point on each side (-z is forward)."""
+    """The two breast tips of a body shape: its most forward chest point on each side (-z is forward). Flat Chest has
+    none (its ribs reach further forward): bodies.json 'tips' = x, y (m) of the skin spot where the game's body has them."""
     if tgt not in _TIPS:
         B = body_points(tgt)[0]
+        at = body_opt(tgt, "tips")
+        rank = np.linalg.norm(np.c_[np.abs(B[:, 0]), B[:, 1]] - at, axis=1) + (B[:, 2] > 0) if at else B[:, 2]
         tips = []
         for side in (1, -1):
             s = (B[:, 1] > 1.25) & (B[:, 1] < 1.45) & (B[:, 0] * side > 0.03)
-            tips.append(B[s][np.argmin(B[s][:, 2])])
+            tips.append(B[s][np.argmin(rank[s])])
         _TIPS[tgt] = np.array(tips)
     return _TIPS[tgt]
 
@@ -2521,6 +2524,8 @@ def with_nipples(cage, key):
             )
         )
     )
+    if body_opt(cage, "no_nipples"):
+        return cage
     return cage + ";" + g[0] + "|extra" + creator_key(cage) if g else cage
 
 

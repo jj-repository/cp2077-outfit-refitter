@@ -661,6 +661,7 @@ python outfit_refitter.py --game-clothes t0_005 "trench coat" --body eve [--cove
 `rb` (Hyst RB "More Realistic Butt", Nexus 4420) is not offered in the window yet;
 `small` (VTK Vanilla HD Small Breasts, Nexus 7482; set the character creator's breast size to small, and install the Small Bodytag, Nexus 19286) is not offered in the window yet;
 `big` (VTK Vanilla HD Big Breasts, Nexus 7482; the same with big and the Big Bodytag) is not offered in the window yet;
+`flat` (Flat Chest, Nexus 6883: one entry for its vanilla and its KS-UV download) is not offered in the window yet;
 `--game-clothes NAME ...`: clothes of the game itself, by a part of their name in `--list` or of an item's name in the
 game (`--new`: only those of patch 2.5); `--replace-own`: also refit and replace the outfit's own version for that body; `--copy-moves`: clothes move with the body. Bodies with the switch `weights_differ` (Ishtar, ELEGY, Songbird, Lush) always get it.
 
