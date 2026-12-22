@@ -220,6 +220,8 @@ def shared_slide(Ps, S):
     thighs, and clothes slid 16 mm down there (Hyst's own versions: 7). A breast or a buttock moves only its side of the
     ring and keeps its way. -> what to take off again (n,), 0 for the first SLIDE_FREE."""
     body = (np.abs(Ps[:, 0]) < 0.22) & (Ps[:, 1] > 0.45)  # without the arms, from the knees up
+    if not body.any():  # no UV spot at all (Solo, Songbird: 'match': 'nearest'): nothing slid
+        return np.zeros(len(Ps))
     lv = np.arange(np.nanmin(Ps[:, 1]), np.nanmax(Ps[:, 1]) + 0.02, 0.02)
     c = np.zeros(len(lv))
     for i, y in enumerate(lv):

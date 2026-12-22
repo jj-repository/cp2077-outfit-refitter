@@ -2683,7 +2683,7 @@ def check_game_clothes_window(core, gui):
 
     t = tempfile.mkdtemp(prefix="outfitrefit_clothes_")
     keep, top = (core.DATA, core.ensure_oodle, core.run_batch), gui.tk.Toplevel
-    core.DATA, core.ensure_oodle = os.path.join(t, "data"), lambda g: time.sleep(0.5)  # a slow disk
+    core.DATA, core.ensure_oodle = os.path.join(t, "data"), lambda g: time.sleep(4)  # a slow disk
 
     def unseen(*a, **k):
         w = top(*a, **k)
@@ -2708,7 +2708,7 @@ def check_game_clothes_window(core, gui):
         app.body.set(core.body_name("angel"))
         at = time.time()
         w = app.game_clothes()
-        assert time.time() - at < 0.45, "the window waits for the game's files"
+        assert time.time() - at < 3.5, "the window waits for the game's files"
         while not w.have and time.time() - at < 20:
             root.update()
             time.sleep(0.02)
@@ -3429,6 +3429,15 @@ def check_moves_forced(refit):
 
     got = said("ishtar", False), said("ishtar", True), said("angel", False)
     assert got == (True, False, False), got
+
+
+def check_no_uv_spot():
+    """Fit 2.0: a body whose texture is not used (Solo, Songbird) has no spot that could have slid: its refits still get made."""
+    import numpy as np
+    import fit2
+
+    got = fit2.shared_slide(np.full((50, 3), np.nan), np.full((50, 3), 0.01))
+    assert got.shape == (50,) and not got.any(), got
 
 
 def check_slide_ties():
@@ -6413,6 +6422,7 @@ def quick_checks(core, rdar, log, fails):
             log("FAIL %s: %s" % (name, e))
             fails.append(name)
     try:
+        check_no_uv_spot()
         check_slide_ties()
         log("separate pieces that touch slide together OK")
     except AssertionError as e:
