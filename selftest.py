@@ -793,12 +793,12 @@ def check_chest_ink(refit):
         q[:, 2] = z[spec]
         return X[:, 2] - z[spec], q, up[: len(X)], np.zeros(len(X), bool)
 
-    was = fit2.height, refit.breast_tips
-    fit2.height, refit.breast_tips = flat, lambda tgt: np.zeros((1, 3))
+    was = fit2.height, fit2.shown_height, refit.breast_tips
+    fit2.height, fit2.shown_height, refit.breast_tips = flat, flat, lambda tgt: np.zeros((1, 3))
     try:
         fit2.ink_lift(Y, None, "ink", "skin", np.full(len(Y), 0.001), np.ones(len(Y), bool))
     finally:
-        fit2.height, refit.breast_tips = was
+        fit2.height, fit2.shown_height, refit.breast_tips = was
     assert Y[:, 2].min() > 0.0019, "still %.1f mm over the skin, the layer is at 1.0" % (Y[:, 2].min() * 1000)
 
 
@@ -816,6 +816,30 @@ def check_moves_forced(refit):
 
     got = said("ishtar", False), said("ishtar", True), said("angel", False)
     assert got == (True, False, False), got
+
+
+def check_slide_ties():
+    """Separate pieces of a mesh that touch slide as one (fit2.ties: the Kriostech bodysuit's front panels parted
+    4.7 mm on ELEGY): a tie between two panels 1 mm apart, none to a piece 5 mm off, none within one piece."""
+    import numpy as np
+    import fit2
+
+    X = np.array([[0, 0, 0], [0.01, 0, 0], [0.011, 0, 0], [0.02, 0, 0], [0.025, 0, 0], [0.035, 0, 0.0]])
+    E = np.array([[0, 1], [2, 3], [4, 5]])
+    T = fit2.ties(X, E)
+    assert T.tolist() == [[1, 2]], T
+    assert not len(fit2.ties(X[:2], E[:1])), "one piece"
+    # sliding takes the stretch out of the first piece: alone it would part from the second, tied it doesn't
+    X, E, no = X[:4], E[:2], np.zeros((0, 2), np.int64)
+    Y = X.copy()
+    Y[1:, 0] += 0.010
+    part = lambda Z: Z[2, 0] - Z[1, 0] - 0.001
+    alone, both, same = Y.copy(), Y.copy(), X.copy()
+    fit2.slide(X, alone, E, np.zeros(4), np.zeros(4), None, no)
+    fit2.slide(X, both, E, np.zeros(4), np.zeros(4), None)
+    fit2.slide(X, same, E, np.zeros(4), np.zeros(4), None)
+    assert part(alone) > 0.003 and part(both) < 0.001, (part(alone), part(both))
+    assert np.abs(same - X).max() < 1e-6, "nothing parts: nothing moves"
 
 
 def check_recover_names(rdar, refit):
@@ -3448,6 +3472,12 @@ def main(a):
         except AssertionError as e:
             log("FAIL %s: %s" % (name, e))
             fails.append(name)
+    try:
+        check_slide_ties()
+        log("separate pieces that touch slide together OK")
+    except AssertionError as e:
+        log("FAIL slide ties: %s" % (e,))
+        fails.append("slide ties")
     try:  # the two chest options: what is typed is no number, not finite or out of range -> a clean value, no error
         got = [
             core.chest_room_value(True, x)
