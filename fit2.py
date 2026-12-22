@@ -1044,10 +1044,10 @@ _FS = np.vstack([_FS[(_FS == 1).sum(1) == 0], [(1 / 3, 1 / 3, 1 / 3)]])
 _MID = np.array([[1 / 3, 1 / 3, 1 / 3], [0.5, 0.25, 0.25], [0.25, 0.5, 0.25], [0.25, 0.25, 0.5]])  # a triangle's middle
 
 
-def face_floors(Y, Fw, shown, want, cand, hs0, kept):
+def face_floors(Y, Fw, shown, want, cand, authored, kept):
     """Extra height per vertex of Y so that no triangle's interior dips into a shown body shape: a coarse triangle
     across a curved body (a thigh, the chest) has its corners over the skin and its middle inside. cand: candidate
-    triangles (rows of Fw), hs0: their sample points' heights over the source skin as authored (_FS order). A sample
+    triangles (rows of Fw), authored(rows of cand): their sample points' heights over the source skin as authored (_FS order). A sample
     must end at least min(FACE_MIN, its corners' floor, its own authored height) over the skin; samples the author
     had inside the body are left alone. The deficit is shared by the corners by their barycentric weights (the least
     lift of the corners that raises the point by it) -> per vertex the floor that asks (its lowest height over the
@@ -1061,7 +1061,8 @@ def face_floors(Y, Fw, shown, want, cand, hs0, kept):
         return up
     T = Fw[cand]
     L = np.max([np.linalg.norm(Y[T[:, k]] - Y[T[:, (k + 1) % 3]], axis=1) for k in range(3)], axis=0)
-    fl = np.minimum(np.minimum(np.einsum("sk,fk->fs", _FS, want[T]), FACE_MIN), hs0)
+    fl = np.minimum(np.einsum("sk,fk->fs", _FS, want[T]), FACE_MIN)
+    hs0 = kept.setdefault("authored", np.full(fl.shape, np.nan))  # asked for once, and only for those that are sampled
     share = _FS / (_FS**2).sum(1, keepdims=True)  # (samples, 3)
     for s in shown:
         hv = shown_height(Y, s)[0]
@@ -1069,6 +1070,9 @@ def face_floors(Y, Fw, shown, want, cand, hs0, kept):
         c = np.nonzero(hv[T].min(1) < 0.25 * L + FACE_MIN)[0]
         if not len(c):
             continue
+        new = c[np.isnan(hs0[c, 0])]
+        if len(new):
+            hs0[new] = authored(new)
         if s not in kept:
             kept[s] = np.full((len(T), 3, 3), np.nan), np.zeros((len(T), len(_FS)))
         at, hk = kept[s]
@@ -1076,7 +1080,7 @@ def face_floors(Y, Fw, shown, want, cand, hs0, kept):
         if len(new):
             h, _, _, rim = height(np.einsum("sk,fkd->fsd", _FS, Y[T[new]]).reshape(-1, 3), s)
             at[new], hk[new] = Y[T[new]], np.where(rim, 1.0, h).reshape(len(new), -1)
-        d = np.where(hs0[c] > 0, fl[c] - hk[c], 0.0)
+        d = np.where(hs0[c] > 0, np.minimum(fl[c], hs0[c]) - hk[c], 0.0)
         need = (d[:, :, None] * share[None]).max(1)  # (triangles, 3)
         np.maximum.at(up, T[c].ravel(), need.ravel())
     return np.where(up > 5e-5, hm + up, 0.0)
@@ -1611,16 +1615,17 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
 
     rise = np.zeros_like(Y)  # the decal layer's lifts so far
     # face-level clearance (face_floors): candidate triangles = all corners visible and over the source skin, close
-    # enough to it for their interior to dip in (lowest corner under half the longest edge + 3 mm); their sample
-    # points' authored heights over the source skin, once
-    fcand, fhs0, fkept = np.zeros(0, np.int64), None, {}
+    # enough to it for their interior to dip in (lowest corner under half the longest edge + 3 mm); authored: their
+    # sample points' heights over the source skin
+    fcand, fkept = np.zeros(0, np.int64), {}
     if len(E):
         Fw = inv[F]
         Lm = np.max([np.linalg.norm(X[Fw[:, k]] - X[Fw[:, (k + 1) % 3]], axis=1) for k in range(3)], axis=0)
         fcand = np.nonzero(vis[Fw].all(1) & (h0f[Fw] > 0).all(1) & (h0f[Fw].min(1) < 0.5 * Lm + 0.003))[0]
-        if len(fcand):
-            fhs0 = np.min([shown_height(np.einsum("sk,fkd->fsd", _FS, X[Fw[fcand]]).reshape(-1, 3), s)[0] for s in [bs] + leg_shapes(src, foot)], axis=0)
-            fhs0 = fhs0.reshape(len(fcand), len(_FS))
+
+    def authored(k):
+        Q = np.einsum("sk,fkd->fsd", _FS, X[inv[F][fcand[k]]]).reshape(-1, 3)
+        return np.min([shown_height(Q, s)[0] for s in [bs] + leg_shapes(src, foot)], axis=0).reshape(len(k), len(_FS))
 
     # not on a body with cyber shells: over the open plates a point behind one counts as inside (the corners rose 12 mm on
     # Songbird's chest), over their closed hull the cloth in the crotch slit was pushed 70 mm out (264 triangles turned)
@@ -1629,7 +1634,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
         h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
         for _ in range(3):  # triangle interiors too: their corners rise until no face dips into the body
-            up = face_floors(Y, inv[F], fsh, want, fcand, fhs0, fkept)
+            up = face_floors(Y, inv[F], fsh, want, fcand, authored, fkept)
             if not np.any(up > want):
                 break
             h |= clear(Y, A, shown or [tgt], np.maximum(want, up), vis, lab, rig)
