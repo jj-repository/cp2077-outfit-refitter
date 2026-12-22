@@ -3,7 +3,7 @@
   "_help_body_words": "body_words = name endings (regular expressions) that mean a mesh is made for another body or chest size than the ones above: other body mods' ArchiveXL {body} names and chest sizes. With every body's key and 'xl' name they make refit.BODY_SUFFIX: such a mesh is never refit as clothing.",
   "_help_parts": "parts = file-name patterns of another mod's .archive that adds this body's arms (Solo: the separate Solo Arms mod). Read from the same download / folder as the body archive, or from the installed mods; body meshes neither has come from the game.",
   "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
-  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log; a list of names, or name: why), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities), 'creator_breast' (small / big: the body has that chest size whatever the character creator says; the game's nipples, tattoos and scars are taken in that size, which V must be set to), 'tips' (Flat Chest: where the breast tips would be), 'no_nipples' (Flat Chest: the game's nipple mesh would float in front of the body; its page asks for the nipple type without one).",
+  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log; a list of names, or name: why), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities), 'creator_breast' (small / big: the body has that chest size whatever the character creator says; the game's nipples, tattoos and scars are taken in that size, which V must be set to), 'tips' (Flat Chest: where the breast tips would be), 'slide_is_shape' (Freyja: its thighs sit lower on the whole ring of the leg, and its author's own refits follow them: not taken off as texture layout, see fit2.shared_slide), 'game_arms' (Freyja: its arm files are the game's arms plus stray points and can't be read; the game's are used), 'no_nipples' (Flat Chest: the game's nipple mesh would float in front of the body; its page asks for the nipple type without one).",
   "_help_extra": "extra_meshes = more meshes of the body mod that are part of the skin the game shows (Songbird: its upper back is in the seamfix mesh); read into the body shape with the full body.",
   "_help_shells": "shells = cyber parts of the body shape that stand out of it as open shells with cavities and gaps (Songbird: back plate, leg and arm mechanics), per mesh file stem the submesh numbers (LOD 1, as WolvenKit exports them): clothes are carried onto and clear the outer hull over them (refit.make_hull: the vanilla shape shrink-wrapped onto the body, one more shown shape), not the cavity floors.",
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
@@ -269,6 +269,24 @@
         "tattoo layer (decal) stays covered": "the body's own tattoo layer stands up to 9 mm off its flat chest; clothes rise 4 mm for it and no more, else they would stand out where the breasts were, so a chest tattoo can show through"
       },
       "tips": [0.061, 1.365]
+    },
+    "freyja": {
+      "held": "not tested in game yet",
+      "name": "The Body Of Freyja",
+      "archives": ["*Freyja*.archive"],
+      "game_arms": true,
+      "slide_is_shape": true,
+      "weights_differ": true,
+      "known_limits": {
+        "move pasties up / down": "slid 10 mm up, a pasty ends up to 0.29 mm nearer to or further from the skin (limit 0.2): the breast curves more than the game's",
+        "clothes do not slide down with the texture": "this body's thighs do sit lower, and its author's own refits go down with them (5 of its garments: 4.5 mm from the author's this way, 7.4 without)",
+        "gathered cloth in two layers": "ruffled cloth in two layers 1 mm apart: 25 of 1011 spots swap their order on this much rounder chest",
+        "second skin clears the tattoos": "the body has no tattoos of its own and the game's stand up to 28 mm off its waist: nothing can cover those",
+        "tattoo layer (decal) stays covered": "the same: the game's tattoo layer does not follow this body"
+      },
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/10783",
+      "hints": ["freyja"],
+      "xl": "base_body"
     },
     "vanilla_male": {
       "held": "male V: not tested in game yet",

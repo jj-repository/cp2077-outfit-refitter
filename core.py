@@ -959,8 +959,10 @@ def ensure_cages(key, sources, game, wk, log):
     tmp = _work_dir("cage")
     try:
         meshes = body_meshes(key)
+        # 'game_arms': arms WolvenKit can't read (Freyja's: the game's own arms plus a few stray points)
+        own = meshes[:1] if bodies()["bodies"][key].get("game_arms") else meshes
         rx = (
-            "^(" + "|".join(re.escape(m) for m in meshes + list(shapes.values()) + extra) + ")$"
+            "^(" + "|".join(re.escape(m) for m in own + list(shapes.values()) + extra) + ")$"
         )
         ub = os.path.join(tmp, "x")
         parts = list(sources[1:])  # installed archives of the body's 'parts' (body_source)

@@ -321,7 +321,7 @@ def corr(src, tgt):
         if not ok.all():
             w = np.minimum(w, np.clip(cKDTree(Ps[~ok]).query(Ps)[0] / 0.02, 0, 1))
         kept = R.body_opt(src, "slide_is_shape") or R.body_opt(tgt, "slide_is_shape")  # Freyja: its shape did move down
-        down = 0 * miss if kept else np.where(ok, shared_slide(np.where(ok[:, None], Ps, np.nan), Tuv - Ps - Dnn), 0)
+        down = np.zeros(len(Ps)) if kept else np.where(ok, shared_slide(np.where(ok[:, None], Ps, np.nan), Tuv - Ps - Dnn), 0)
         Dspot = np.where(ok[:, None], w[:, None] * (Tuv - Ps), 0) + (1 - w)[:, None] * Dnn
         back = np.where((np.abs(down) > 1e-5)[:, None], slide_back(Tuv, down, tgt) - Tuv, 0)
         nb = stree.query(Ps, k=24)[1]

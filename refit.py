@@ -2870,7 +2870,7 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
         for s, t in pairs:
             if skip(s):
                 skipped.append((s, skip(s)))
-            elif t in meshes and not (replace_own and s in meshes) and not (t == s and made != g):  # that one: a file for both V
+            elif t in meshes and not (replace_own and s in meshes) and t != s:  # t == s: a file for both V, or a body without a {body} name of its own (Freyja)
                 skipped.append((t, own_version))
             elif s in meshes:
                 jobs.append((s, t))
@@ -2903,7 +2903,7 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
             "_" + sx
         ):  # family whose {body} path is only stored hashed: add the sibling
             t = k[: -len(sx) - 5] + tx + ".mesh"
-            if t not in meshes or replace_own:
+            if t not in meshes or replace_own or t == k:
                 jobs.append((k, t))
             else:
                 skipped.append((t, own_version))

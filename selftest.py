@@ -2305,6 +2305,7 @@ def check_new_bodies(core, refit):
         ("small", ["xBaebsae_VanillaHD_SmallBreastBody.archive"], ["Dress Vanilla Small", "Small Breast Refits"], "small"),
         ("big", ["xBaebsae_VanillaHD_BigBreastBody.archive"], ["Dress Vanilla Big", "Big Vanilla Refit"], "big"),
         ("flat", ["007_Na_FemV FlatChest UVT.archive", "Na_Flat Chest.archive"], ["Flat Chest Tank"], "flat"),
+        ("freyja", ["006_UV Freyja.archive"], ["Dress Freyja"], "base_body"),
     ):
         for f in files:
             got = [t for t, b in bs.items() if any(fnmatch.fnmatch(f.lower(), p.lower()) for p in b.get("archives", []))]
@@ -5465,9 +5466,9 @@ def quick_checks(core, rdar, log, fails):
         fails.append("slim thin")
     try:
         check_new_bodies(core, __import__("refit"))
-        log("Hyst RB, VTK Small / Big, Flat Chest: downloads found, names told apart, refits named for them OK")
+        log("Hyst RB, VTK Small / Big, Flat Chest, Freyja: downloads found, names told apart, refits named for them OK")
     except AssertionError as e:
-        log("FAIL Hyst RB, VTK Small / Big, Flat Chest: %s" % (e,))
+        log("FAIL Hyst RB, VTK Small / Big, Flat Chest, Freyja: %s" % (e,))
         fails.append("new bodies")
     try:
         check_male_target(core, __import__("refit"))
