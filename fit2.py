@@ -33,6 +33,7 @@ SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, 
 SLIDE_TIE, SLIDE_PART = 0.003, 0.001  # m: separate pieces this close are tied (ties) when sliding alone parts them this much, where it parts them half of it
 FILL_SMOOTH = 4  # 'fill' match: rounds of smoothing the filled displacement (corr; ELEGY: 3 leaves more coat flips, 6 folds the cleavage band)
 SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
+TINY = 0.012  # m: a loose piece up to this size (a stud, a ring) is lifted off the skin as one
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
 RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of their height over the skin (95 %)
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
@@ -869,12 +870,22 @@ def floors(h0, hvis, minvis=MINVIS):
     return want, vis
 
 
+def whole_parts(Y, lab, rigid, size):
+    """Vertex lists of the parts (lab: part per vertex) that are lifted as one: the `rigid` ones and those under `size`."""
+    if lab is None:
+        return []
+    ks = np.split(np.argsort(lab, kind="stable"), np.cumsum(np.unique(lab, return_counts=True)[1])[:-1])
+    return [k for k in ks if lab[k[0]] in rigid or np.linalg.norm(np.ptp(Y[k], axis=0)) < size]
+
+
 def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
     """Lift vertices of Y (in place) that are lower than `want` over one of the body shapes `shown`, straight away
     from the skin; the offsets are spread over the mesh neighbours (adjacency A) so no single vertex sticks out or
-    dents in (spread: rings of neighbours, share passed on per ring). A rigid part moves as a whole.
+    dents in (spread: rings of neighbours, share passed on per ring). A rigid part and a tiny loose one (TINY: point
+    by point a 4.7 mm stud over a bare nipple became 6.9 mm wide) move as a whole.
     -> mask of the vertices that were too low."""
     hit = np.zeros(len(Y), bool)
+    parts = whole_parts(Y, lab, rigid, TINY)
     for _ in range(3):
         moved = False
         for s in shown:
@@ -894,8 +905,7 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
                     keep = np.linalg.norm(req, axis=1) >= np.linalg.norm(S, axis=1)
                     O = np.where(keep[:, None], req, S)
                 O[~vis] = 0
-            for c in rigid:
-                k = lab == c
+            for k in parts:
                 if m[k].any():
                     O[k] = req[k][np.linalg.norm(req[k], axis=1).argmax()]
             Y += O
@@ -904,8 +914,8 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
     for s in list(shown) * 2:  # what the spread-out passes left too low: straight up, vertex by vertex
         h, q, n, rim = shown_height(Y, s)
         m = vis & ~rim & (h < want - 5e-5) & (np.linalg.norm(Y - q, axis=1) < REACH)
-        for c in rigid:
-            m[lab == c] = False
+        for k in parts:
+            m[k] = False
         Y[m] = q[m] + n[m] * want[m, None]
         hit |= m
     return hit
@@ -1100,8 +1110,7 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
             O[k] = O[k[(O[k] ** 2).sum(1).argmax()]]
         return O
 
-    pieces = [] if lab is None else np.split(np.argsort(lab, kind="stable"), np.cumsum(np.unique(lab, return_counts=True)[1])[:-1])
-    pieces = [k for k in pieces if lab[k[0]] in rigid or np.linalg.norm(np.ptp(Y[k], axis=0)) < RIGID_SIZE]
+    pieces = whole_parts(Y, lab, rigid, RIGID_SIZE)
     Y0 = Y.copy()
     rise = np.zeros_like(Y) if rise is None else rise
     Nx = None if X is None or Fw is None else np.cross(X[Fw[:, 1]] - X[Fw[:, 0]], X[Fw[:, 2]] - X[Fw[:, 0]])

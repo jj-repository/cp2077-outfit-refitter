@@ -590,6 +590,22 @@ def run(src, tgt, female=True):
             % (infk["rigid"], np.abs(dk1 - dk0).max() * mm, fit2.height(Qk, crushed)[0].min() * mm),
         )
 
+        # 13c. a tiny loose stud there (4 mm ball, on the soft skin: not a rigid part) is lifted as one too
+        a, b = np.meshgrid(np.linspace(0, np.pi, 6), np.linspace(0, 2 * np.pi, 10, endpoint=False), indexing="ij")
+        ball = np.stack([np.sin(a) * np.cos(b), np.sin(a) * np.sin(b), np.cos(a)], -1).reshape(-1, 3)
+        St = qb + nb_ * 0.0025 + 0.002 * (ball[:, [0]] * ex + ball[:, [1]] * ey + ball[:, [2]] * nb_)
+        i = np.arange(50)
+        j = i - i % 10 + (i + 1) % 10
+        Fs = np.vstack([np.stack([i, j, i + 10], 1), np.stack([j, j + 10, i + 10], 1)])
+        Qst = fit2.fit([St], [Fs], src, tgt, shown=two)[0][0]
+        d0, d1 = (np.linalg.norm(P[:, None] - P[None], axis=2) for P in (St, Qst))
+        add(
+            "a tiny loose stud is lifted as a whole",
+            np.abs(d1 - d0).max() < 0.0005,
+            "4 mm stud, largest change of a distance inside it %.2f mm, lowest height over the crushed body %.2f mm"
+            % (np.abs(d1 - d0).max() * mm, fit2.height(Qst, crushed)[0].min() * mm),
+        )
+
     # 14. the squashed (GarmentSupport) shape comes out of the rest shape's fit: a skin at 3 mm that its author
     #     squashes by up to 2.5 mm. The squashed shape may not fold against the rest shape, may not end inside the
     #     crushed body, and keeps most of the squash.
