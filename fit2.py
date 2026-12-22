@@ -1378,9 +1378,9 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             fhs0 = np.min([shown_height(np.einsum("sk,fkd->fsd", _FS, X[Fw[fcand]]).reshape(-1, 3), s)[0] for s in [bs] + R.leg_shapes(src)], axis=0)
             fhs0 = fhs0.reshape(len(fcand), len(_FS))
 
-    # a body with cyber shells: over their closed hull only (the open plates have a back side: a point behind one counts
-    # as inside, and the corners rose 12 mm on Songbird's chest)
-    fsh = [s for s in shown if s.endswith("|hull")] if R.body_opt(bt, "shells") else shown or [tgt]
+    # not on a body with cyber shells: over the open plates a point behind one counts as inside (the corners rose 12 mm on
+    # Songbird's chest), over their closed hull the cloth in the crotch slit was pushed 70 mm out (264 triangles turned)
+    fsh = [] if R.body_opt(bt, "shells") else shown or [tgt]
 
     def clr():  # -> the vertices pushed out of the skin (a lift over the decal layer is no clipping fixed)
         h = clear(Y, A, shown or [tgt], want, vis, lab, rig)
