@@ -3118,6 +3118,7 @@ def refit_mod(
     pasties_side=0,
     chest="",
     other_name="",
+    clothes=None,
 ):
     """arcs: the outfit's .archive files, made for body src_body; refit to body tgt (body tags; cages: {tag: glbs}).
     incomplete: a list that gets a line for every part that was left out although it belongs to the refit (it could
@@ -3136,6 +3137,8 @@ def refit_mod(
     sideways, away from the body's middle on both sides (negative: towards it).
     butt_room: 'Adjust room at the butt' in mm (-2 .. +6), the same around the butt (fit2.chest_room with
     butt_tips).
+    clothes: the game's own clothes (gameclothes.unpack): their meshes are in work\\src already (arcs is empty), all of
+    them are refit in place. ({mesh path: clothing layer}, the meshes whose layers are kept apart).
     chest: 'Chest shape': "" = the shape the outfit's own files ask for; "natural" = tops are fit to the body's natural
     chest (bodies.json 'uncovered') and the game shows it while they are worn; "normal" = the body's normal chest, also
     for an outfit that asks for another shape. The refit then holds the outfit's .app files with the changed tag
@@ -3233,7 +3236,10 @@ def refit_mod(
     )
     g = "m" if male_body(tgt) else "w"
     made = "m" if male_body(src_body) else "w"
-    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own or bool(chest), own_version, g, made)
+    if clothes:
+        jobs, skipped = [(k, k) for k in sorted(meshes)], []
+    else:
+        jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own or bool(chest), own_version, g, made)
     unseen = only_for(js, made) if cross else ()
     for s, t in list(jobs):
         if any(names_mesh(k, m, (sx, tx)) for k in unseen for m in (s, t)):
@@ -3362,20 +3368,21 @@ def refit_mod(
             "Install that mod too, or the game crashes when the item is put on."
             % (len(ts), p)
         )
-    slots = {}
-    if len(jobs) > 1 or ENGINE == 2:
+    slots, apart = clothes or ({}, None)
+    if not clothes and (len(jobs) > 1 or ENGINE == 2):
         slots = garment_slots(src, js, tweak_items(origin or arcs), sx, wk, game, made)
         slots = {s: slots[s] for s, _ in jobs if s in slots}
     if len(jobs) > 1:
         rank = lambda s: LAYER_SLOTS[slots[s]][1] if s in slots else 0
         jobs.sort(key=lambda st: rank(st[0]))  # inner layers first
-        if any(under(a, b) for a in slots.values() for b in slots.values()):
+        layered = {s: slots[s] for s in slots if apart is None or s in apart}
+        if any(under(a, b) for a in layered.values() for b in layered.values()):
             log(
                 "Garment layers (inner first): %s. Each layer is kept 1 mm above the ones under it."
                 % ", ".join(
                     "%s (%s)" % (os.path.splitext(os.path.basename(s))[0], slots[s])
                     for s, _ in jobs
-                    if s in slots
+                    if s in layered
                 )
             )
     both_said, said = [], set()
@@ -3505,7 +3512,7 @@ def refit_mod(
         tdir = os.path.dirname(t)
         os.makedirs(os.path.join(raw, tdir), exist_ok=True)
         os.makedirs(os.path.join(pack, tdir), exist_ok=True)
-        inner = inner_layers(slots.get(s), worn)
+        inner = inner_layers(slots.get(s), worn if apart is None or s in apart else ())
         # fit 2.0: which chest the game shows under this garment
         shown, red_cap, role, judge = None, False, None, None
         skin = skin_mesh(meshes[s])
@@ -3573,7 +3580,7 @@ def refit_mod(
                 )
             )
             done.append((s, t))
-            if s in slots:
+            if s in slots and (apart is None or s in apart):
                 worn.append((slots[s], [(lod, Q) for (lod, _), Q in zip(parts, Qs)]))
             continue
         tglb = os.path.join(raw, os.path.splitext(t)[0] + ".glb")
@@ -3641,7 +3648,7 @@ def refit_mod(
                 )
         shutil.copy(meshes[s], os.path.join(pack, t))
         done.append((s, t))
-        if s in slots:
+        if s in slots and (apart is None or s in apart):
             worn.append((slots[s], parts))
     if ENGINE == 2:
         attach_soft(runs, log)

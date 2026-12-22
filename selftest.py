@@ -1229,11 +1229,17 @@ def check_outfit_names(core, refit):
 
 
 def write_rdar(path, hashes):
-    """A small archive that holds these files (their hashes; no data, no names)."""
-    idx = struct.pack("<III", len(hashes), 0, 0) + b"".join(struct.pack("<QQIIIII20s", h, 0, 0, 0, 0, 0, 0, b"") for h in hashes)
+    """A small archive that holds these files (their hashes; no data, no names). {hash: data}: with data."""
+    data = [hashes[h] for h in hashes] if isinstance(hashes, dict) else []
+    idx = struct.pack("<III", len(hashes), len(data), 0)
+    idx += b"".join(struct.pack("<QQIIIII20s", h, 0, 0, i if data else 0, i + 1 if data else 0, 0, 0, b"") for i, h in enumerate(hashes))
+    at = 0xAC + 16 + len(idx) + 16 * len(data)
+    for d in data:
+        idx += struct.pack("<QII", at, len(d), len(d))
+        at += len(d)
     with open(path, "wb") as f:
         f.write((b"RDAR" + struct.pack("<IQIQIQ", 12, 0xAC, 16 + len(idx), 0, 0, 0)).ljust(0xAC, b"\0"))
-        f.write(struct.pack("<IIQ", 8, 0, __import__("rdar").crc64(idx)) + idx)
+        f.write(struct.pack("<IIQ", 8, 0, __import__("rdar").crc64(idx)) + idx + b"".join(data))
 
 
 def check_who_wins(core, gui):
@@ -1588,6 +1594,196 @@ def check_groups(core, refit):
     finally:
         core._JOB.cancel = None
         core.run = keep
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def write_cr2w(names, refs, chunks):
+    """The objects part of a game file: names, files it refers to, chunks [(name number of its type, data)]."""
+    text, at = b"", []
+    for n in names + refs:
+        at.append(len(text))
+        text += n.encode() + b"\0"
+    o = 160
+    tabs = [text, b"".join(struct.pack("<II", a, 0) for a in at[: len(names)]), b"".join(struct.pack("<II", a, 0) for a in at[len(names) :]), b""]
+    data = 160 + sum(map(len, tabs)) + 24 * len(chunks)
+    tabs.append(b"")
+    for n, d in chunks:
+        tabs[4] += struct.pack("<HHIIIII", n, 0, 0, len(d), data, 0, 0)
+        data += len(d)
+    head = b"CR2W".ljust(40, b"\0")
+    for t, n in zip(tabs, (len(text), len(names), len(refs), 0, len(chunks))):
+        head += struct.pack("<III", o, n, 0)
+        o += len(t)
+    return head.ljust(160, b"\0") + b"".join(tabs) + b"".join(d for _, d in chunks)
+
+
+def clothes_game(game):
+    """A made-up game folder with a few clothes of V in it, as gameclothes.clothes reads them: TweakDB items, .app looks,
+    English and German item names, meshes. -> {garment: [mesh paths]}"""
+    import gameclothes as gc, rdar, zlib
+
+    mesh = lambda root, d, g, *f: ["%s\\characters\\garment\\player_equipment\\%s\\%s\\%s.mesh" % (root, d, g, x) for x in f]
+    suit = mesh("base", "torso", "t0_005_body__t_bug", "t0_005_pwa_body__t_bug", "t0_005_pwa_body__t_bug_fpp")
+    tank = mesh("base", "torso", "t1_011_tank__plain", "t1_011_pwa_tank__plain", "t1_011_pwa_tank__plain_dec")
+    top = mesh("base", "torso", "t1_047_tank__pushup", "t1_047_pwa_tank__pushup")
+    jeans = mesh("base", "legs", "l1_012_pants__jeans", "l1_012_pwa_pants__jeans_tight", "l1_012_pwa_pants__jeans_above_ankle")
+    coat = mesh("ep1", "torso", "t2_206_jacket__tw3_coat", "t2_206_pwa_jacket__tw3_coat")
+    him = mesh("base", "torso", "t1_047_tank__pushup", "t1_047_pma_tank__pushup")
+    hat = mesh("base", "head", "h1_001_hat", "h1_001_pwa_hat")
+    shadow = mesh("base", "torso", "shadow_meshes", "t2_pwa_coat_shadow", "t2_pwa_formal__basic_shadow")
+    shared = {"t1_011_pwa_tank__plain", "l1_012_pwa_pants__jeans_above_ankle", "t2_pwa_formal__basic_shadow"}
+    assert shared <= gc.SHARED, shared - gc.SHARED
+    looks = {  # .app: {look: files}
+        ("base", "torso\\", "t0_suit_01"): {"basic_01_w": suit[:1], "basic_01_w_fpp": suit[1:]},
+        ("base", "torso\\", "t1_tank_01"): {"basic_01_w": tank + hat, "rich_01_w": top, "rich_01_m": him, "_old_01_w": top + ["base\\not_there.mesh"]},
+        ("base", "legs\\", "l1_pants_01"): {"basic_01_w": jeans[:1], "basic_02_w": jeans[1:]},
+        ("ep1", "", "t2_coat_01"): {"basic_01_w": coat + shadow},
+    }
+    names = ["", "appearanceAppearanceDefinition", "name", "CName", "resolvedDependencies", "array:raRef"]
+    apps = {}
+    for (root, area, app), by in looks.items():
+        refs, chunks, n = [], [], list(names)
+        for look, files in by.items():
+            n.append(look)
+            refs += [f for f in files if f not in refs]
+            d = b"\0" + struct.pack("<HHIH", 2, 3, 6, len(n) - 1)
+            d += struct.pack("<HHII", 4, 5, 8 + 2 * len(files), len(files)) + b"".join(struct.pack("<H", refs.index(f) + 1) for f in files) + b"\0\0"
+            chunks.append((1, d))
+        apps[root, rdar.fnv(gc.ITEMS % (root, area, app))] = write_cr2w(n, refs, chunks)
+    pc = os.path.join(game, "archive", "pc")
+    for d in "content", "ep1", "mod":
+        os.makedirs(os.path.join(pc, d), exist_ok=True)
+    there = suit + tank + top + jeans + coat + him + hat + shadow
+    for (d, f), root in zip(gc.ARCHIVES, ("base", "ep1")):
+        write_rdar(os.path.join(pc, d, f), {**{h: b for (r, h), b in apps.items() if r == root}, **{rdar.fnv(p): p.encode() for p in there if p.startswith(root)}})
+    # item names
+    items = [("t0_suit_01_basic_01_", 11), ("t1_tank_01_basic_01_", 12), ("t1_tank_01_rich_01_", 13), ("t1_tank_01_old_01_", 14), ("t2_coat_01_basic_01_", 15), ("l1_pants_01_basic_01_", 16)]
+    for lang, code, word in ("en", "en-us", "Item %d"), ("de", "de-de", "Teil %d"):
+        data = b""
+        for _, k in items:
+            t = (word % k).encode()
+            data += struct.pack("<HHIQHHIB", 10, 11, 12, k, 12, 13, 5 + len(t), len(t)) + t + b"\0\0"
+        f = write_cr2w([""] + ["-"] * 9 + ["primaryKey", "Uint64", "femaleVariant", "String"], [], [(1, data)])
+        write_rdar(os.path.join(pc, "content", "lang_%s_text.archive" % lang), {rdar.fnv(r"base\localization\%s\onscreens\onscreens_final.json" % code): f})
+    # TweakDB
+    pid = lambda t: zlib.crc32(t) | len(t) << 32
+    recs = [b"Items.Thing_%d" % k for _, k in items]
+    vals = [a for a, _ in items] + ["player_torso_item"]
+    body = [struct.pack("<I", len(recs)) + b"".join(struct.pack("<QI", pid(r), 1) for r in recs)]
+    body.append(struct.pack("<I", len(vals)) + b"".join(bytes([len(v)]) + v.encode() for v in vals))
+    keys = [(pid(r + b".appearanceName"), i) for i, r in enumerate(recs)] + [(pid(r + b".entityName"), len(items)) for r in recs]
+    body[1] += struct.pack("<I", len(keys)) + b"".join(struct.pack("<QI", *k) for k in keys)
+    body.append(struct.pack("<I", len(items)) + b"".join(struct.pack("<Q", k) for _, k in items))
+    body[2] += struct.pack("<I", len(items)) + b"".join(struct.pack("<QI", pid(r + b".displayName"), i) for i, r in enumerate(recs))
+    at = [0x24 + 40, 0x24 + 40 + len(body[0]), 0x24 + 40 + len(body[0]) + len(body[1])]
+    head = struct.pack("<IIIIIIIII", 0, 0, 0, 0, 0, at[0], 0, 0, 2)
+    head += struct.pack("<QIII", gc.CNAMES, len(vals), len(keys), at[1]) + struct.pack("<QIII", gc.LOCKEYS, len(items), len(items), at[2])
+    os.makedirs(os.path.join(game, "r6", "cache"), exist_ok=True)
+    with open(os.path.join(game, "r6", "cache", "tweakdb.bin"), "wb") as f:
+        f.write(head + b"".join(body))
+    return dict(suit=suit, tank=tank, top=top, jeans=jeans, coat=coat, shadow=shadow)
+
+
+def check_game_clothes(core, refit):
+    """The game's own clothes: the list (female V's, with names, without what other people wear), what an installed mod
+    covers, the meshes of a choice exactly as the game has them, and a choice goes through install, refit again and
+    uninstall like a download. A piece in a newer refit is taken out of the older one."""
+    import gameclothes as gc, rdar
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_clothes_")
+    keep = core.DATA, core.mo2_instance, core.ensure_oodle, core.run
+    core.DATA, core.mo2_instance, core.ensure_oodle = os.path.join(t, "data"), lambda: None, lambda g: None
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        g = clothes_game(game)
+        have = {e["id"]: e for e in gc.clothes(game)}
+        assert list(have) == ["t0_005_body__t_bug", "t1_011_tank__plain", "t1_047_tank__pushup", "t2_206_jacket__tw3_coat", "l1_012_pants__jeans"], list(have)
+        assert {k: e["meshes"] for k, e in have.items()} == {
+            "t0_005_body__t_bug": g["suit"], "t1_011_tank__plain": [], "t1_047_tank__pushup": g["top"], "t2_206_jacket__tw3_coat": g["coat"],
+            "l1_012_pants__jeans": g["jeans"][:1],
+        }, have
+        assert have["t1_011_tank__plain"]["shared"] == g["tank"] and have["l1_012_pants__jeans"]["shared"] == g["jeans"][1:], have
+        assert have["t2_206_jacket__tw3_coat"]["shadows"] == g["shadow"][:1], have
+        assert [k for k, e in have.items() if e["new"]] == ["t2_206_jacket__tw3_coat"], have
+        assert have["t1_047_tank__pushup"]["names"] == ["Item 13", "Item 14"], have
+        assert {e["id"]: e for e in gc.clothes(game, "de")}["t0_005_body__t_bug"]["names"] == ["Teil 11"]
+        # what a mod in the game replaces: left to it, unless it's for another body
+        md, h = core.mod_dir(game), rdar.fnv
+        write_rdar(os.path.join(md, "Angel body pack.archive"), [h(g["suit"][0]), h(g["top"][0])])
+        write_rdar(os.path.join(md, "Hyst EVE pack.archive"), [h(g["coat"][0])])
+        write_rdar(os.path.join(md, "!!!AngelRefit_x.archive"), [h(g["jeans"][0])])
+        by = gc.covered(game, [p for e in have.values() for p in e["meshes"]], "angel")
+        assert by == {p: "Angel body pack.archive" for p in (g["suit"][0], g["top"][0])}, by
+        shown = {e["id"]: (e["left"], e["by"]) for e in gc.shown(game, "angel")}
+        assert shown["t1_047_tank__pushup"] == (True, ["Angel body pack.archive"]) and not shown["t0_005_body__t_bug"][0], shown
+        assert shown["t1_011_tank__plain"] == (False, []), shown
+        os.remove(os.path.join(md, "!!!AngelRefit_x.archive"))
+        # the meshes of a choice
+        said = []
+        ids = list(have)
+        slots, apart = gc.unpack(gc.clothes_file(ids), os.path.join(t, "a"), game, "angel", said.append)
+        got = sorted(rdar.low(os.path.relpath(p, os.path.join(t, "a"))) for p in glob.glob(os.path.join(t, "a", "**", "*.mesh"), recursive=True))
+        want = [g["suit"][1], g["jeans"][0], g["coat"][0], g["shadow"][0]]
+        assert got == sorted(want), (got, said)
+        assert open(os.path.join(t, "a", want[0]), "rb").read() == want[0].encode(), "a mesh was changed on the way"
+        assert any("t1_011" in m and "other people" in m for m in said) and any("Angel body pack" in m for m in said), said
+        slots, apart = gc.unpack(gc.clothes_file(ids, True), os.path.join(t, "b"), game, "angel", said.append)
+        assert os.path.isfile(os.path.join(t, "b", g["top"][0])) and not os.path.exists(os.path.join(t, "b", g["tank"][0]))
+        assert gc.unpack(gc.clothes_file(["t1_011_tank__plain"]), os.path.join(t, "c"), game, "angel", said.append) is None
+        # like a download: install, refit again for another body, uninstall
+        os.remove(os.path.join(md, "Angel body pack.archive"))
+        os.remove(os.path.join(md, "Hyst EVE pack.archive"))
+        real, made = refit.refit_mod, []
+
+        def refit_mod(arcs, name, work, out, src, tgt, *a, **k):
+            files = sorted(os.path.relpath(p, os.path.join(work, "src")) for p in glob.glob(os.path.join(work, "src", "**", "*.mesh"), recursive=True))
+            made.append((arcs, src, tgt, files, k["clothes"]))
+            os.makedirs(out, exist_ok=True)
+            p = os.path.join(out, "!!!%sRefit_%s.archive" % (tgt.capitalize(), name))
+            write_rdar(p, [h(f) for f in files])
+            return p
+
+        def wk(args, *a, **k):  # WolvenKit's unbundle (every file it holds) and pack
+            if args[1] == "unbundle":
+                held = rdar.Rdar(args[2]).hashes()
+                for p in sum(g.values(), []):
+                    if h(p) in held:
+                        os.makedirs(os.path.dirname(os.path.join(args[4], p)), exist_ok=True)
+                        open(os.path.join(args[4], p), "w").close()
+            else:
+                write_rdar(os.path.join(args[4], "src.archive"), [h(os.path.relpath(p, args[2])) for p in glob.glob(os.path.join(args[2], "**", "*.mesh"), recursive=True)])
+
+        refit.refit_mod, core.run = refit_mod, wk
+        setup, core.setup, rigs, core.rig_mods = core.setup, (lambda *a, **k: ("wk", {})), core.rig_mods, lambda g: []
+        go = lambda ids, tag="angel", again=None: (
+            core.refit_again(again, tag, game, out, said.append) if again else core.run_batch([gc.clothes_file(ids)], tag, game, out, said.append, do_install=True)
+        )
+        mine = lambda: {f: rdar.Rdar(os.path.join(md, f)).hashes() for f in os.listdir(md)}
+        try:
+            res = go(["t0_005_body__t_bug", "t1_047_tank__pushup"])
+            assert core.outcome(res[0])[0] == "done" and not res[0][3], (res, said)
+            assert made[0][:3] == ([], "vanilla", "angel") and made[0][3] == sorted(g["suit"] + g["top"]), made
+            first = next(iter(mine()))
+            assert "Game_clothes" in first and mine()[first] == {h(p) for p in g["suit"] + g["top"]}, mine()
+            go(["t1_047_tank__pushup", "l1_012_pants__jeans"])
+            now = mine()
+            assert len(now) == 2 and now.pop(first) == {h(p) for p in g["suit"]} and list(now.values()) == [{h(g["top"][0]), h(g["jeans"][0])}], (now, said)
+            kept = [e for e in core.installed_refits(game) if e["file"] == first]
+            assert kept and core.again_problem(kept[0]) is None, kept
+            go(["t0_005_body__t_bug"])
+            assert len(mine()) == 2 and first not in mine(), (mine(), said)  # nothing was left in the first one
+            res = go(None, "eve", core.installed_refits(game))
+            assert [core.outcome(r)[0] for r in res] == ["done"] * 2 and all("EveRefit" in f for f in mine()) and len(mine()) == 2, (res, mine())
+            core.uninstall(core.installed_refits(game), said.append)
+            assert not mine(), mine()
+            res = go(["t1_011_tank__plain"])
+            assert core.outcome(res[0])[0] != "failed" and not mine(), res
+            res = go(["t0_005_body__t_bug"], "vanilla_male")
+            assert core.outcome(res[0])[0] == "failed" and "Female V" in res[0][2], res
+        finally:
+            refit.refit_mod, core.setup, core.rig_mods = real, setup, rigs
+    finally:
+        core.DATA, core.mo2_instance, core.ensure_oodle, core.run = keep
         shutil.rmtree(t, ignore_errors=True)
 
 
@@ -5325,6 +5521,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError, core.ToolError) as e:
         log("FAIL 'Refit again': %s" % (e,))
         fails.append("refit again")
+    try:
+        check_game_clothes(core, __import__("refit"))
+        log("the game's own clothes: list, what is covered or shared, refit like a download OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL the game's own clothes: %s" % (e,))
+        fails.append("game clothes")
     try:
         check_one_archive(core, __import__("refit"), __import__("gui"))
         log("all refits in one .archive (+ .xl, zip, one row to uninstall, refit again) OK")

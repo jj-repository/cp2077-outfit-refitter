@@ -1197,7 +1197,7 @@ def shown_name(path):
     while os.path.basename(p).lower() in LAYOUT_DIRS and os.path.dirname(p) != p:
         p = os.path.dirname(p)  # ponytail: a dropped game mod folder ends at the game folder's name
     n = os.path.basename(p)
-    return re.sub(r"\.(zip|7z|rar|archive)$", "", n, flags=re.I)
+    return re.sub(r"\.(zip|7z|rar|archive|gameclothes)$", "", n, flags=re.I)
 
 
 # A Nexus download's name: old 'Name-<mod id>-<version>-<unix time>', new 'Name <mod id> <version> <date>Z <code>'.
@@ -1691,7 +1691,7 @@ def find_versions(inputs, made, game, log, cancel):
     except Exception:
         return out  # the refit says what is wrong with the game folder
     for inp in inputs:
-        if inp in older or (os.path.isfile(inp) and inp.lower().endswith(".archive")):
+        if inp in older or (os.path.isfile(inp) and inp.lower().endswith((".archive", ".gameclothes"))):
             continue
         try:
             n = sum(f.lower().endswith(".archive") for f in support.input_files(inp)[1])
@@ -1943,6 +1943,15 @@ def _stamp_of(p):
     """Size and change time of an installed file: uninstall only removes it while it is still the tool's copy."""
     st = os.stat(p)
     return [st.st_size, int(st.st_mtime)]
+
+
+def restamp(entry, p, log):
+    """File p of an entry of the uninstall list was changed by this tool itself: it stays this tool's."""
+    lst = installed(log)
+    for e in lst:
+        if _key(e) == _key(entry):
+            e["stamp"] = _stamp_of(p)
+    _save_installed(lst)
 
 
 def _key(e):
@@ -2392,9 +2401,10 @@ def run_batch(
     chest: 'Chest shape', one of CHEST_SHAPES for all or {input: one}, see refit.refit_mod. With a choice an outfit made
     for tag isn't left out: its tops are refit to the body's other chest shape.
     pick: {input: [versions to use]} for downloads with several versions of the same clothes, see find_versions.
+    An input can also be a choice of the game's own clothes (gameclothes.clothes_file).
     one_archive: all refits of this call go into one .archive (+ one .xl), see refit.pack_refits; "whole": only when
     every one of them could be made. With a single outfit there is nothing to put together."""
-    import refit
+    import gameclothes, refit
 
     cancel = cancel or threading.Event()
     _JOB.cancel = cancel
@@ -2489,7 +2499,11 @@ def run_batch(
         work = _work_dir("job")
         try:
             mine, seen = (pick or {}).get(inp) or (), []
-            arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game, mine, seen)
+            own = gameclothes.is_choice(inp)
+            if own and (src != "vanilla" or male_body(tag)):
+                raise ToolError("The game's own clothes are made for the normal female body: 'Outfit made for' must be Vanilla, and 'V:' Female V.")
+            clothes = gameclothes.unpack(inp, os.path.join(work, "src"), game, tag, log) if own else None
+            arcs = [] if own else prepare_input(inp, os.path.join(work, "in"), log, src, game, mine, seen)
             extra = [a for a, m in addon.items() if m == inp]
             for k, a in enumerate(extra):
                 arcs += prepare_input(a, os.path.join(work, "in%d" % (k + 1)), log, src, game, (pick or {}).get(a) or ())
@@ -2497,7 +2511,7 @@ def run_batch(
                 arcs = pick_variants(arcs, game, log)
             left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
             warns = []  # refit_mod's warnings: the refit is made, but something about it may be wrong
-            res = refit.refit_mod(
+            res = None if own and not clothes else refit.refit_mod(
                 arcs,
                 name,
                 work,
@@ -2523,6 +2537,7 @@ def run_batch(
                 pasties_side=pasties_side,
                 chest=chests.get(inp) or "",
                 other_name=other,
+                clothes=clothes,
             )
             if left_out:
                 log(
@@ -2534,7 +2549,7 @@ def run_batch(
                 )
             if res and not stage:
                 drop_old_output(res, shown, log)
-            missing = bool(res) and original_missing(arcs, game)
+            missing = bool(res) and not own and original_missing(arcs, game)
             again = dict(
                 source=os.path.abspath(inp),
                 addons=[os.path.abspath(a) for a in extra],
@@ -2561,7 +2576,9 @@ def run_batch(
                         log("Stopped before installing.")
                         break
                     put_in = install(refit_files(res), game, log, shown, again)
-                    missing = add_original(inp, arcs, work, game, log, shown)
+                    if own and put_in:
+                        gameclothes.take_out_of_older(res, game, wk, log)
+                    missing = not own and add_original(inp, arcs, work, game, log, shown)
             elif missing and not (stage and do_install):
                 log(MISSING_TEXT % shown)
             if not put_in:
@@ -2638,7 +2655,7 @@ def add_original(inp, arcs, work, game, log, shown):
 def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, game, log, do_install, make_zip, cancel, whole):
     """The end of run_batch with one_archive: the finished refits become one, which is zipped and installed like a
     single one. -> run_batch's results; the archive of every outfit in it is the one."""
-    import refit
+    import gameclothes, refit
 
     made = {inputs[p[0]]: k for k, p in enumerate(parts)}
     fail = lambda why: [(r[0], None, why, False) if r[0] in made else r for r in results]
@@ -2672,6 +2689,8 @@ def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, gam
                 return fail("stopped")
             shown = "%d outfits: %s" % (len(parts), ", ".join(p[1] for p in parts))
             put_in = install(refit_files(res), game, log, shown, {"body": tag, "pack": [p[4] for p in parts]})
+            if put_in and any(gameclothes.is_choice(inputs[p[0]]) for p in parts):
+                gameclothes.take_out_of_older(res, game, wk, log)
             still = {k: add_original(*o) for k, o in originals.items()}
         if not put_in:
             note = "the refit is made but not installed into the game (the log says why)"

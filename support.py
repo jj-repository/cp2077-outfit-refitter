@@ -185,6 +185,8 @@ def input_files(path):
 
 def outfit_parts(path):
     """-> (original .archive names, .xl names, r6\\tweaks paths relative to the game) the download would install."""
+    if path.lower().endswith(".gameclothes"):  # the game's own clothes
+        return [], [], []
     root, files = input_files(path)
     arcs = core.choose_archives(
         [f for f in files if f.lower().endswith(".archive")], root, lambda m: None
