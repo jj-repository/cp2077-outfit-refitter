@@ -249,6 +249,15 @@
       },
       "tag_mod": "the mod 'Vanilla Small and Big Body Tags' (nexusmods.com/cyberpunk2077/mods/19286, file Small)"
     },
+    "big": {
+      "held": "not tested in game yet",
+      "name": "VTK Vanilla HD Big Breasts",
+      "archives": ["*VanillaHD_BigBreast*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/7482",
+      "hints": ["vanilla big", "vanilla_big", "big vanilla", "big_vanilla", "big breast", "big breasts", "big_breast", "bigbreast", "big boobs", "big booba"],
+      "creator_breast": "big",
+      "tag_mod": "the mod 'Vanilla Small and Big Body Tags' (nexusmods.com/cyberpunk2077/mods/19286, file Big)"
+    },
     "vanilla_male": {
       "held": "male V: not tested in game yet",
       "name": "Vanilla male (normal body)",

@@ -104,6 +104,17 @@ BODY_SUFFIX = re.compile(
 )
 
 
+def body_end(k, meshes):
+    """The word at the end of mesh k's name that says which body it is for, or None. 'big' (VTK Big) is also an ordinary
+    word (a big earring): only with another body's file of the same name next to it."""
+    m = BODY_SUFFIX.search(k[: -len(".mesh")])
+    if m and m.group(1).lower() == "big":
+        rest = k[: -len("big.mesh")]
+        if not any(o.startswith(rest) and BODY_SUFFIX.fullmatch("_" + o[len(rest) : -len(".mesh")]) and o[len(rest) :] not in ("big.mesh", "small.mesh") for o in meshes):
+            return None
+    return m and m.group(1)
+
+
 # ---------------- glb geometry (WolvenKit glb export) ----------------
 
 ACC_N = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
@@ -2892,8 +2903,8 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
             else:
                 skipped.append((t, own_version))
             continue
-        if BODY_SUFFIX.search(stem):
-            skipped.append((k, "its name ends in a body or chest-size word (%s), left as it is" % BODY_SUFFIX.search(stem).group(1)))
+        if body_end(k, meshes):
+            skipped.append((k, "its name ends in a body or chest-size word (%s), left as it is" % body_end(k, meshes)))
             continue
         jobs.append((k, k))  # static: override in place
     return jobs, skipped
@@ -3526,7 +3537,7 @@ def refit_mod(
                 s, t, "a first-person arm piece (the arms are the same on every body)"
             )
             continue
-        if not BODY_SUFFIX.search(stem) and far_from_body(pts, (c_src, c_tgt)):
+        if not body_end(s, meshes) and far_from_body(pts, (c_src, c_tgt)):
             as_is(s, t, "not worn on the body (same on every body)")
             continue
         tdir = os.path.dirname(t)
