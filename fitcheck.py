@@ -606,6 +606,30 @@ def run(src, tgt, female=True):
             % (np.abs(d1 - d0).max() * mm, fit2.height(Qst, crushed)[0].min() * mm),
         )
 
+        # ... and a barbell (two such balls 14 mm apart, the bar a part of its own) stays one piece
+        t = np.linspace(-0.007, 0.007, 9)
+        r = np.linspace(0, 2 * np.pi, 8, endpoint=False)
+        bar = np.array([[u, 0.0008 * np.cos(v), 0.0008 * np.sin(v)] for u in t for v in r])
+        i = np.arange(64)
+        j = i - i % 8 + (i + 1) % 8
+        Fb = np.vstack([np.stack([i, j, i + 8], 1), np.stack([j, j + 8, i + 8], 1)])
+        Bb = np.vstack([ball * 0.002 + [-0.007, 0, 0], ball * 0.002 + [0.007, 0, 0], bar])
+        Bb = qb + nb_ * 0.0025 + Bb[:, [0]] * ex + Bb[:, [1]] * ey + Bb[:, [2]] * nb_
+        Qbb = fit2.fit([Bb], [np.vstack([Fs, Fs + len(ball), Fb + 2 * len(ball)])], src, tgt, shown=two)[0][0]
+        l0, l1 = (np.linalg.norm(P[:, None] - P[None], axis=2).max() * mm for P in (Bb, Qbb))
+        add("a barbell of three pieces keeps its length", abs(l1 - l0) < 1, "%.1f mm, made with %.1f" % (l1, l0))
+
+        # ... and one that its author sank halfway into the skin stays as deep (it stood 3 mm too far out)
+        Bs = Bb - nb_ * 0.0025
+        Qs_ = fit2.fit([Bs], [np.vstack([Fs, Fs + len(ball), Fb + 2 * len(ball)])], src, tgt)[0][0]
+        l0, l1 = (np.linalg.norm(P[:, None] - P[None], axis=2).max() * mm for P in (Bs, Qs_))
+        h0_, h1_ = fit2.height(Bs, src)[0].mean() * mm, fit2.height(Qs_, tgt)[0].mean() * mm
+        add(
+            "a barbell sunk into the skin stays as deep",
+            abs(l1 - l0) < 1 and abs(h1_ - h0_) < 1.25,  # ebb +1.4, eve +2.1 before; the bodies' curve alone gives eve 1.1
+            "mean height %.1f mm, made with %.1f; length %.1f mm, made with %.1f" % (h1_, h0_, l1, l0),
+        )
+
     # 14. the squashed (GarmentSupport) shape comes out of the rest shape's fit: a skin at 3 mm that its author
     #     squashes by up to 2.5 mm. The squashed shape may not fold against the rest shape, may not end inside the
     #     crushed body, and keeps most of the squash.

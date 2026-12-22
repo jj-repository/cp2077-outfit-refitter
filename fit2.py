@@ -33,7 +33,10 @@ SLIDE_ROUNDS, SLIDE_ANCHOR, SLIDE_PLANE = 4, 0.05, 10  # sliding solve: rounds, 
 SLIDE_TIE, SLIDE_PART = 0.003, 0.001  # m: separate pieces this close are tied (ties) when sliding alone parts them this much, where it parts them half of it
 FILL_SMOOTH = 4  # 'fill' match: rounds of smoothing the filled displacement (corr; ELEGY: 3 leaves more coat flips, 6 folds the cleavage band)
 SLIDE_MAX = 150000  # welded vertices up to which the sliding solve is run (memory / time)
-TINY = 0.012  # m: a loose piece up to this size (a stud, a ring) is lifted off the skin as one
+TINY = 0.012  # m: a loose piece up to this size (a stud, a ring) is fitted and lifted as one
+LONE = 0.03  # m: ... and one with nothing else around it (a ring, a star of a piercing) up to this size
+GROUP_GAP, GROUP_SIZE = 0.0025, 0.045  # m: small pieces this close (a barbell's balls and bar) are one, up to this size
+PAIR = 0.015  # m: two equal tiny pieces this close, nothing else around: the ends of a barbell whose bar is not modelled
 RIGID_SIZE, RIGID_RMS = 0.06, 0.002  # m: a stiff part is at most this big, or its soft fit is this close to rigid
 RIGID_HEIGHT_SHARE = 0.5  # ... and moves its vertices by at most this share of their height over the skin (95 %)
 SQ_SPREAD = (12, 0.85)  # squashed shape: rings / share per ring for spreading its lift over the crushed body
@@ -654,6 +657,44 @@ def rigid_parts(n, E, sig):
     return lab, [int(c) for c in np.nonzero(same & (cnt >= 4))[0]]
 
 
+def tiny_parts(X, lab, rig):
+    """rigid_parts' (lab, rig) with small loose pieces as rigid parts too: tiny ones (TINY), lone ones up to LONE, and as
+    one part up to GROUP_SIZE small pieces within GROUP_GAP of each other, one of them tiny, or a PAIR. Fitted one by one,
+    piercings came out bent and longer: Kwek's barbell on EVE 21 -> 26 mm (its author kept 21 - 22 mm on every body), a
+    ring 12 -> 14 mm. A longer row of studs stays apart."""
+    ks = np.split(np.argsort(lab, kind="stable"), np.cumsum(np.unique(lab, return_counts=True)[1])[:-1])
+    size = {lab[k[0]]: np.linalg.norm(np.ptp(X[k], axis=0)) for k in ks}
+    small = [k for k in ks if len(k) >= 4 and size[lab[k[0]]] <= GROUP_SIZE]
+    if not small:
+        return lab, rig
+    tree, old, lab, rig = cKDTree(X), lab, lab.copy(), set(rig)
+    link, near = [], [set() for _ in small]  # near: the other parts within GROUP_GAP
+    at = {lab[k[0]]: i for i, k in enumerate(small)}
+    for i, k in enumerate(small):
+        around = lambda r: {int(c) for c in np.unique(lab[np.unique(np.concatenate(tree.query_ball_point(X[k], r)).astype(int))])} - {int(lab[k[0]])}
+        near[i] = around(GROUP_GAP)
+        link += [(i, at[c]) for c in near[i] if c in at]
+        if not near[i] and size[lab[k[0]]] < TINY:
+            pair = around(PAIR)
+            if len(pair) == 1:
+                j = at.get(pair.pop(), i)
+                if j != i and len(small[j]) == len(k) and abs(size[lab[small[j][0]]] - size[lab[k[0]]]) < 0.0005:
+                    link.append((i, j))
+    a, b = np.array(link, int).reshape(-1, 2).T
+    grp = connected_components(sp.coo_matrix((np.ones(len(a)), (a, b)), (len(small),) * 2), directed=False)[1]
+    for g in range(grp.max() + 1):
+        i = np.nonzero(grp == g)[0]
+        k = np.concatenate([small[c] for c in i])
+        tiny = [c for c in i if size[old[small[c][0]]] < TINY]
+        if tiny and len(i) > 1 and np.linalg.norm(np.ptp(X[k], axis=0)) <= GROUP_SIZE:
+            rig -= set(lab[k].tolist())
+            lab[k] = lab[k[0]]
+            rig.add(int(lab[k[0]]))
+        else:
+            rig |= {int(old[small[c][0]]) for c in i if c in tiny or (not near[c] and size[old[small[c][0]]] < LONE)}
+    return lab, sorted(rig)
+
+
 def attach(X, Y, E, Pa, Da):
     """Keep a soft mesh (a strap) on a hard part of the same outfit it touches (the backpack's buckle): every vertex
     within ATTACH of the hard part's original points Pa gets that part's move Da, the correction fading out over
@@ -908,6 +949,8 @@ def clear(Y, A, shown, want, vis, lab=None, rigid=(), spread=(4, 0.6)):
             for k in parts:
                 if m[k].any():
                     O[k] = req[k][np.linalg.norm(req[k], axis=1).argmax()]
+                    if np.linalg.norm(np.ptp(Y[k], axis=0)) <= GROUP_SIZE:  # straight out under its middle: off its lowest
+                        O[k] = _unit(n[k].mean(0)) * np.linalg.norm(O[k[0]])  # vertex EVE's barbell went 4 mm sideways
             Y += O
         if not moved:
             break
@@ -1433,6 +1476,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
         )
+        lab, rig = tiny_parts(X, lab, rig)
         # a part with the same skin weights everywhere moves as one stiff piece in game. It is refit rigidly when
         # it is small (a button, a buckle) or when its soft fit is rigid anyway (a knife, a bag: nothing pulls it
         # out of shape). A bra hanging on one bone is neither: it must take the shape of the new chest.
@@ -1451,6 +1495,11 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 Y[k] = Yr
                 keep.append(c)
         rig = keep
+        for c in rig:  # a small hard part sunk into the skin on purpose (the balls of a nipple barbell) stays as deep: cleared
+            k = np.nonzero(lab == c)[0]  # like cloth it stood 3 mm further out than its author's own version for the body
+            if (h0[k] < -0.001).any() and np.linalg.norm(np.ptp(X[k], axis=0)) <= GROUP_SIZE:
+                vis[k] &= h0[k] > 0
+                want[k] = np.minimum(want[k], np.maximum(h0[k] - 0.001, 0))
     # the tattoo / scar layers are decals: the ink draws through a garment closer to them than to the base game's own
     # (as floors: a little more for a higher vertex, so stacked layers keep their order)
     g = h0 - TATTOO
