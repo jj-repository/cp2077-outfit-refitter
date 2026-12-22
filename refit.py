@@ -24,6 +24,7 @@ import base64, filecmp, glob, hashlib, json, os, re, shutil, struct
 
 import numpy as np
 from scipy.spatial import cKDTree
+from scipy.spatial.transform import Rotation
 
 import rdar
 from core import (
@@ -67,6 +68,14 @@ def is_female(k, meshes):
     return bool(re.search(rx, b)) and (d + "\\" if d else "") + re.sub(rx, r"\1\2m\3", b) in meshes
 
 
+def other_v(k, g):
+    """Mesh path k with every word that says male V turned into the female one (g "w"), or back (g "m")."""
+    old, new = ("m", "w") if g == "w" else ("w", "m")
+    k = re.sub(r"(?<![a-z0-9])(p?)%s(a?)(?![a-z0-9])" % old, r"\1%s\2" % new, k)
+    long = ("male", "female") if g == "w" else ("female", "male")
+    return re.sub(r"(?<![a-z])%s(?![a-z])" % long[0], long[1], k)
+
+
 def is_male(k, meshes):
     """Is mesh path k for male V? Named so, or the same name with the word 'm' ('ma', 'pma') turned into 'w' ('wa',
     'pwa') is another mesh of the outfit (m_base_body / w_base_body, vest_m / vest_w, m / w, x_ma_y / x_wa_y).
@@ -96,7 +105,7 @@ BODY_SUFFIX = re.compile(
 
 # ---------------- glb geometry (WolvenKit glb export) ----------------
 
-ACC_N = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4}
+ACC_N = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT4": 16}
 
 
 def load(p):
@@ -739,6 +748,91 @@ def body_skin(paths):
     return _BSKIN[paths]
 
 
+# ---------------- the other V's skeleton ----------------
+# Male and female V have the same bones at other places (hips 7 cm, elbows 6 cm apart). A mesh holds where the bones were
+# when it was modelled, so the game bends one made for male V into female V's build when she wears it: 'posed' does that
+# before the fit, and the refit then holds her bones. (The two bodies share submeshes and UVs, so fit 2.0 does the rest.)
+
+
+def bind_pose(d, j, b):
+    """{bone: its 4x4 transform in the pose the mesh was modelled in} (row vectors: point @ matrix)."""
+    s = j["skins"][0]
+    M = read(d, j, b, s["inverseBindMatrices"]).reshape(-1, 4, 4)
+    return {j["nodes"][n].get("name"): np.linalg.inv(m) for n, m in zip(s["joints"], M)}
+
+
+def body_rig(paths):
+    """bind_pose of a body (glb paths joined with ';'). Cached."""
+    if ("rig", paths) not in _BSKIN:
+        rig = {}
+        for p in paths.split(";"):
+            rig.update(bind_pose(*load(spec_opts(p)[0])))
+        _BSKIN["rig", paths] = rig
+    return _BSKIN["rig", paths]
+
+
+def posed(glb, out, rig):
+    """The WolvenKit export glb of a mesh made for one V, bent by its own skin weights into the skeleton rig (body_rig) of
+    the other: positions, normals, tangents, morph targets and the bones themselves. -> False (nothing written) when it has
+    none of V's body bones, e.g. a hat: the game puts that on the head by itself.
+    ponytail: a bone the body doesn't have moves with the nearest one it has; above the neck it stays (head and upper
+    neck of the two V are within 5 mm of each other)"""
+    d, j, b = load(glb)
+    if not j.get("skins"):
+        return False
+    joints, own = j["skins"][0]["joints"], bind_pose(d, j, b)
+    names = [j["nodes"][n].get("name") for n in joints]
+    known = [n for n in names if n in rig]
+    if not known:
+        return False
+    turn = {n: np.linalg.inv(own[n]) @ rig[n] for n in known}
+    near = cKDTree([own[n][3, :3] for n in known])
+    for n in names:
+        if n not in turn:
+            p = own[n][3, :3]
+            turn[n] = np.eye(4) if p[1] > rig["Neck"][3, 1] else turn[known[near.query(p)[1]]]
+    A = np.array([turn[n] for n in names])
+    for m in j["meshes"]:
+        for pr in m["primitives"]:
+            sk = prim_skin(d, j, b, pr)
+            if sk is None:
+                continue
+            J, W, _ = sk
+            T = np.einsum("nk,nkab->nab", W / np.maximum(W.sum(1, keepdims=True), 1e-9), A[J])
+            for at, moved in [(pr["attributes"], 1.0)] + [(t, 0.0) for t in pr.get("targets", [])]:
+                for k in ("POSITION", "NORMAL", "TANGENT"):
+                    if k in at:
+                        V = read(d, j, b, at[k])
+                        V[:, :3] = np.einsum("na,nab->nb", V[:, :3], T[:, :3, :3])
+                        if k == "POSITION":
+                            V[:, :3] += moved * T[:, 3, :3]
+                        elif moved:
+                            V[:, :3] /= np.maximum(np.linalg.norm(V[:, :3], axis=1, keepdims=True), 1e-9)
+                        write(d, j, b, at[k], V)
+    child = {c for n in joints for c in j["nodes"][n].get("children", [])}
+    if child & set(joints):
+        raise ValueError("its bones are not stored as WolvenKit stores them")
+    new = [own[n] @ turn[n] for n in names]
+    for n, M in zip(joints, new):
+        j["nodes"][n].update(rotation=Rotation.from_matrix(M[:3, :3].T).as_quat().tolist(), translation=M[3, :3].tolist())
+    write(d, j, b, j["skins"][0]["inverseBindMatrices"], np.linalg.inv(new).reshape(-1, 16))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    save_glb(out, d, j)
+    return True
+
+
+def body_for_other(cage, tgt):
+    """The body shape cage of one V, posed in the skeleton of body shape tgt of the other V: the source body of a refit
+    from male to female V (or back). Named like tgt's files, by which the two bodies' parts are matched."""
+    to = [os.path.basename(spec_opts(p)[0]) for p in tgt.split(";")]
+    out = []
+    for p in cage.split(";"):
+        n = next(t for t in to if t.replace("_pwa_", "_pma_") == os.path.basename(p).replace("_pwa_", "_pma_"))
+        out.append(os.path.join(os.path.dirname(p), "as_" + body_key(tgt), n))
+        posed(p, out[-1], body_rig(tgt))
+    return ";".join(out)
+
+
 def rigid(J, W):
     """True for a rigid part (prop, buckle, scabbard, bag): every vertex is led by one of at most 2 bones (cloth on
     the body is led by many: a top 12, trousers 28). ponytail: a naive heuristic; a part led by 3+ bones counts as
@@ -1313,6 +1407,44 @@ def strip(o):  # JSON compare: no HandleIds, floats at float32 precision
     return [strip(v) for v in o] if isinstance(o, list) else o
 
 
+def put_rig(rc, h, buf, sp, old, new):
+    """For from_glb: a refit for the other V (posed) also writes glb new's bones and its normals and tangents (they turn
+    by up to 20 degrees with the bones) over glb old's into the mesh JSON rc (its header h) and render buffer buf.
+    Any other refit: nothing."""
+    if not new[1].get("skins"):
+        return
+    a, bones = bind_pose(*old), bind_pose(*new)
+    if all(np.abs(a[n] - bones[n]).max() < 1e-4 for n in a):
+        return
+    for i, n in enumerate(x["$value"] for x in rc["boneNames"]):
+        X, Z, Y, W = from_glb_space(np.linalg.inv(bones[n])[:, :3])
+        for row, v in zip("XYZW", (X, -Y, Z, W)):
+            rc["boneRigMatrices"][i][row].update({k: float(np.float32(f)) for k, f in zip("XYZ", v)})
+        h["bonePositions"][i].update({k: float(np.float32(f)) for k, f in zip("XYZ", from_glb_space(bones[n][3:, :3])[0])})
+    prims = lambda j: [pr["attributes"] for m in j["meshes"] for pr in m["primitives"]]
+    for c, (_, _, n), at0, at1 in zip(h["renderChunkInfos"], sp, prims(old[1]), prims(new[1])):
+        cv = c["chunkVertices"]
+        els = [e for e in cv["vertexLayout"]["elements"]["Elements"] if e["usage"] in ("PS_Normal", "PS_Tangent")]
+        if any(e["type"] != "PT_Dec4" for e in els) or len({e["streamIndex"] for e in els}) != 1:
+            continue
+        s = els[0]["streamIndex"]
+        start, step = cv["byteOffsets"]["Elements"][s], cv["vertexLayout"]["slotStrides"]["Elements"][s]
+        if step != 4 * len(els):  # something else in this stream: where the normals are is not known
+            continue
+        for k, e in enumerate(els):
+            key = {"PS_Normal": "NORMAL", "PS_Tangent": "TANGENT"}[e["usage"]]
+            if key not in at0 or key not in at1:
+                continue
+            ix = (start + 4 * k + np.arange(n)[:, None] * step + np.arange(4)[None]).ravel()
+            raw = np.frombuffer(buf, np.uint8)
+            u = raw[ix].view("<u4")
+            was = np.stack([(u >> b) & 1023 for b in (0, 10, 20)], 1) / 511.5 - 1
+            if np.percentile(np.abs(was - from_glb_space(read(*old, at0[key])[:, :3])).max(1), 90) > 0.02:
+                continue  # not stored the way this reads it: left as it is
+            q = np.clip(np.round((from_glb_space(read(*new, at1[key])[:, :3]) + 1) * 511.5), 0, 1023).astype("<u4")
+            raw[ix] = (q[:, 0] | q[:, 1] << 10 | q[:, 2] << 20 | u & 0xC0000000).astype("<u4").view(np.uint8)
+
+
 def from_glb(sm, g, tg, tmp, wk, game):
     """Refit CR2W bytes for source mesh file sm: the positions of refit glb tg (g = WolvenKit export of sm) written
     straight into sm's render buffer and compressed with the game's own Oodle. Verified by a WolvenKit round trip."""
@@ -1357,6 +1489,7 @@ def from_glb(sm, g, tg, tmp, wk, game):
         for v in range(n):
             struct.pack_into("<3h", buf, o + v * s, *qi[i])
             i += 1
+    put_rig(rc, h, buf, sp, load(g), load(tg))
     rb["renderBuffer"]["Bytes"] = base64.b64encode(bytes(buf)).decode()
     bb = rc["boundingBox"]
     for ix, k in enumerate("XYZ"):
@@ -2537,6 +2670,31 @@ def shapes_by_mesh(js):
     return out
 
 
+def only_for(js, v):
+    """The meshes (norm_mesh paths) that the outfit's serialized .ent / .app files in folder js name only in appearances
+    of V v ("m" / "w": '&Male' / '&Female' of the game's suffixes, '&gender=m' of ArchiveXL): the other V never sees
+    them, whatever is refit."""
+    says = lambda n: next((w for w, rx in (("m", r"&(Male|gender=m)\b"), ("w", r"&(Female|gender=w)\b")) if re.search(rx, n)), None)
+    text = lambda o, k: str((o.get(k) or {}).get("$value", ""))
+    used = {}  # (.app, its appearance) -> the V of the .ent appearances that take it
+    for f in glob.glob(os.path.join(js, "**", "*.ent.json"), recursive=True):
+        try:
+            looks = json.load(open(f, encoding="utf-8", errors="ignore"))["Data"]["RootChunk"].get("appearances") or []
+        except (ValueError, KeyError, TypeError):
+            continue
+        for a in looks:
+            res = ((a.get("appearanceResource") or {}).get("DepotPath") or {}).get("$value")
+            n = text(a, "appearanceName")
+            used.setdefault((norm_path(str(res)), text(a, "name") if n in ("", "None") else n), set()).add(says(text(a, "name")))
+    seen = {}
+    for f, _, o, found in appearances(js):
+        n = text(o, "name")
+        vs = {says(n)} if says(n) else used.get((norm_path(os.path.relpath(f, js)[: -len(".json")]), n), {None})
+        for m in found():
+            seen.setdefault(norm_mesh(m), set()).update(vs)
+    return {m for m, vs in seen.items() if vs == {v}}
+
+
 def names_mesh(pat, rel, xls):
     """Does path pat of an appearance (norm_mesh; may hold ArchiveXL tokens) mean mesh rel for one of the {body} names xls?"""
     if "{" not in pat:
@@ -2609,22 +2767,24 @@ def mesh_shape(tags, rel, body_xl):
     return None
 
 
-def family_pairs(pat, meshes, sx, tx):
+def family_pairs(pat, meshes, sx, tx, to=None):
     """ArchiveXL dynamic path pat ({body} and maybe other tokens such as {feet}) -> (regex of the whole family,
     [(source path, target path)]). {body} is the source body sx in the source path and tx in the target; every other
     token takes each value the outfit ships a source-body mesh for (..._{body}_{feet}: _base_body_flat ->
-    _angel_flat, _base_body_lifted -> _angel_lifted, ...). Only {body}: one pair, the source may be missing."""
+    _angel_flat, _base_body_lifted -> _angel_lifted, ...). Only {body}: one pair, the source may be missing.
+    to: the target's path when it differs in more than {body} (the other V's {gender})."""
+    to = to or pat
     esc = re.escape(pat)
     fam = re.sub(r"\\\{\w+\\\}", "[a-z0-9_]+", esc)
     if not re.search(r"\{(?!body\})", pat):
-        return fam, [(pat.replace("{body}", sx), pat.replace("{body}", tx))]
+        return fam, [(pat.replace("{body}", sx), to.replace("{body}", tx))]
     # ponytail: a token used twice in one path (duplicate group name) raises re.error; the caller skips that family
     src = re.sub(r"\\\{(\w+)\\\}", r"(?P<\1>[a-z0-9_]+)", esc.replace(re.escape("{body}"), re.escape(sx)))
     pairs = []
     for k in sorted(meshes):
         m = re.fullmatch(src, k)
         if m:
-            pairs.append((k, re.sub(r"\{(\w+)\}", lambda g: tx if g.group(1) == "body" else m.group(g.group(1)), pat)))
+            pairs.append((k, re.sub(r"\{(\w+)\}", lambda g: tx if g.group(1) == "body" else m.group(g.group(1)), to)))
     return fam, pairs
 
 
@@ -2641,17 +2801,34 @@ def unread_warning(unread, jobs, skipped):
     )
 
 
-def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod already has a version for that body", g="w"):
+def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod already has a version for that body", g="w", made=None):
     """Which meshes to refit: meshes {rel path: file}, dyn: the outfit's ArchiveXL {body} paths, sx / tx: the {body}
     names of the source and target body, g: ArchiveXL {gender} of the target V ("w" female, "m" male: then the
     outfit's female meshes are skipped instead of its male ones).
+    made: {gender} of the V the outfit is made for, when that is the other one: what the outfit has for that V only is
+    refit, to the path ArchiveXL looks for on the target V; what it also has for the target V is left alone.
     -> (jobs [(source rel path, target rel path)], skipped [(path, why)])."""
     jobs, covered, skipped = [], set(), []
-    other = (lambda k: is_female(k, meshes), "female mesh") if g == "m" else (lambda k: is_male(k, meshes), "male mesh")
+    made = made or g
+    his, word = (is_female, "female") if g == "m" else (is_male, "male")  # the other V's meshes
+    hers, mine = (is_male, "male") if g == "m" else (is_female, "female")  # the target V's
+    both = made != g and any(hers(k, meshes) for k in meshes)
+
+    def skip(k):
+        """Why mesh k is none to refit (False: it is one), as far as V goes."""
+        if made == g:
+            return his(k, meshes) and word + " mesh"
+        if hers(k, meshes):
+            return mine + " mesh"
+        if other_v(k, g) != k and other_v(k, g) in meshes:
+            return "the outfit has its own version of it for %s V" % mine
+        return both and not his(k, meshes) and "its name doesn't say which V it is for, and the outfit has clothes for both"
+
     for pat in sorted(dyn):
-        pat = pat.replace("{gender}", g)  # ArchiveXL: female V -> "w", male V -> "m"
+        to = pat.replace("{gender}", g)  # ArchiveXL: female V -> "w", male V -> "m"
+        pat = pat.replace("{gender}", made)
         try:
-            fam, pairs = family_pairs(pat, meshes, sx, tx)
+            fam, pairs = family_pairs(pat, meshes, sx, tx, to)
         except re.error:
             skipped.append((pat, "uses an ArchiveXL token twice"))
             continue
@@ -2659,9 +2836,9 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
         if not pairs:
             skipped.append((pat, "no %s mesh to start from" % sx))
         for s, t in pairs:
-            if other[0](s):
-                skipped.append((s, other[1]))
-            elif t in meshes and not (replace_own and s in meshes):
+            if skip(s):
+                skipped.append((s, skip(s)))
+            elif t in meshes and not (replace_own and s in meshes) and not (t == s and made != g):  # that one: a file for both V
                 skipped.append((t, own_version))
             elif s in meshes:
                 jobs.append((s, t))
@@ -2687,8 +2864,8 @@ def plan_jobs(meshes, dyn, sx, tx, replace_own=False, own_version="the mod alrea
         ):  # bundled with the outfit: refit, it would replace the user's own body
             skipped.append((k, "a body file, not clothing (left out of the refit)"))
             continue
-        if other[0](k):
-            skipped.append((k, other[1]))
+        if skip(k):
+            skipped.append((k, skip(k)))
             continue
         if stem.endswith(
             "_" + sx
@@ -2976,6 +3153,7 @@ def refit_mod(
         log("Clothes move with the body: used although it is off, %s bends differently from the game's body." % bodies()["bodies"][tgt]["name"])
     chest = chest if bodies()["bodies"][tgt].get("uncovered") else ""
     sx, tx = xl_name(src_body), xl_name(tgt)
+    cross = male_body(src_body) != male_body(tgt)  # an outfit for one V, worn by the other
     # fit2.fit's room: a plain number (the chest) as before, (chest, butt) only when the butt is adjusted
     room = (chest_room / 1000.0, butt_room / 1000.0) if butt_room else chest_room / 1000.0
     slide_by = (pasties_shift / 1000.0, pasties_side / 1000.0)
@@ -3036,7 +3214,7 @@ def refit_mod(
             unread.append(os.path.basename(f))
     for f in glob.glob(os.path.join(js, "**", "*.json"), recursive=True):
         for m in re.finditer(
-            r"\*?[A-Za-z0-9_\\/.\-{}]+\{body\}[A-Za-z0-9_\\/.\-{}]*\.mesh",
+            r"\*?[A-Za-z0-9_\\/.\-{}]+\{%s\}[A-Za-z0-9_\\/.\-{}]*\.mesh" % ("(?:body|gender)" if cross else "body"),
             open(f, encoding="utf-8", errors="ignore").read(),
         ):
             dyn.add(norm_path(m.group()))
@@ -3054,7 +3232,13 @@ def refit_mod(
         else " (tick 'Replace the outfit's own version' to refit it anyway)",
     )
     g = "m" if male_body(tgt) else "w"
-    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own or bool(chest), own_version, g)
+    made = "m" if male_body(src_body) else "w"
+    jobs, skipped = plan_jobs(meshes, dyn, sx, tx, replace_own or bool(chest), own_version, g, made)
+    unseen = only_for(js, made) if cross else ()
+    for s, t in list(jobs):
+        if any(names_mesh(k, m, (sx, tx)) for k in unseen for m in (s, t)):
+            jobs.remove((s, t))
+            skipped.append((s, "the outfit shows it on %s only, a refit can't change that" % ("male V" if made == "m" else "female V")))
     if unread:
         w = unread_warning(unread, jobs, skipped)
         log("Warning: " + w)
@@ -3146,11 +3330,16 @@ def refit_mod(
         for s, why in skipped:
             log("  skipped %s: %s" % (os.path.basename(s), why))
         log("Nothing to refit in this mod.")
+        other = "vanilla" if made == "m" else "vanilla_male"  # the other V's normal body
+        if not cross and any(w in ("male mesh", "female mesh") for _, w in skipped) and not bodies()["bodies"][other].get("held"):
+            log("It has clothes for the other V only. To wear them, set 'Outfit made for' to %s and refit again." % body_name(other))
         return None
     log(
         "Refitting %d mesh(es) from %s to %s ..."
         % (len(jobs), body_name(src_body), body_name(tgt))
     )
+    if cross and any(s == t for s, t in jobs):
+        log("  Both V wear the same file here: the refit changes it for %s V too." % ("male" if made == "m" else "female"))
     replaced = [t for s, t in jobs if s != t and t in meshes]
     if replaced and (replace_own or not chest):  # (a chest choice replaces only tops, each named below)
         log(
@@ -3175,7 +3364,7 @@ def refit_mod(
         )
     slots = {}
     if len(jobs) > 1 or ENGINE == 2:
-        slots = garment_slots(src, js, tweak_items(origin or arcs), sx, wk, game, g)
+        slots = garment_slots(src, js, tweak_items(origin or arcs), sx, wk, game, made)
         slots = {s: slots[s] for s, _ in jobs if s in slots}
     if len(jobs) > 1:
         rank = lambda s: LAYER_SLOTS[slots[s]][1] if s in slots else 0
@@ -3251,6 +3440,12 @@ def refit_mod(
                 if os.path.exists(g):  # same file name in another folder: never read the earlier one's export
                     os.remove(g)
                 run([wk, "export", meshes[s], "-o", glbd, "-gp", game], game)
+            raw_glb = g
+            if cross:  # as the game bends it when the target V wears it
+                g = os.path.join(work, "posed", t[:-5] + ".glb")
+                if not posed(raw_glb, g, body_rig(cages[tgt])):
+                    as_is(s, t, "not worn on the body (same on every body)")
+                    continue
             pts = glb_points(g)
         except (
             ToolError
@@ -3258,6 +3453,8 @@ def refit_mod(
             raise
         except Exception:  # WolvenKit failed, or wrote no / an unreadable glb
             try:  # e.g. game 1.6-era meshes: the own reader needs only the vertex data
+                if cross:
+                    raise ToolError("without its bones it can't be made for the other V")
                 own = OwnMesh(open(meshes[s], "rb").read())
                 pts = to_glb(own.positions())
             except Exception:
@@ -3384,7 +3581,7 @@ def refit_mod(
             work, "srcglb", t[:-5] + ".glb"
         )  # own copy: glbd is keyed by basename
         os.makedirs(os.path.dirname(g2), exist_ok=True)
-        shutil.copy(g, g2)
+        shutil.copy(raw_glb, g2)
         try:
             stats = {}
             nv, pushed, lifted, parts, copied, gs = refit_glb(
@@ -3413,7 +3610,7 @@ def refit_mod(
                 os.remove(tglb)
             continue
         glbs[t] = (g2, tglb)
-        runs[t] = ((g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, slide_by, not skin), stats, judge)
+        runs[t] = ((g if cross else g2, tglb, c_src, c_tgt, inner, copy_moves, also, shown, red_cap), (room, slide_by, not skin), stats, judge)
         log(
             "  %s: %d vertices moved, %d pushed out of the skin%s%s"
             % (

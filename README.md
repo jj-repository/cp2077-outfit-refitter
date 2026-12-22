@@ -426,6 +426,14 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   any garment support looked the same, so the author's garment-support paint is left as it is (`refit.PAINT_CAP =
   False`; with True the cap is painted red over the part of the body its GarmentSupport key moves, which
   WolvenKit's import writes: checked by re-export).
+- **Clothes only the other V has** (`refit.posed`, `body_for_other`, `other_v`, `only_for`; not offered in the window yet,
+  like the male bodies: command line `--from vanilla_male --body angel`). Male and female V share bones, submeshes and
+  UVs, but the bones sit elsewhere (hips 7 cm, elbows 6 cm). A mesh stores where its bones were, so the game bends a male
+  jacket into female V's build by its skin weights. The refit does the same first, with the garment and with the male body,
+  then fits from that body to the target as usual, and writes the target's bones into the mesh. Target path: `{gender}`
+  and `{body}` filled in for the target V; a path without `{gender}` is one file for both V. Left alone: pieces the outfit
+  also has for the target V, and pieces that only appearances of the other V show (`&Male`, `&gender=m`). Checked against
+  an outfit whose author made both: 25 → 8 mm (jacket), 35 → 4 mm (belt) mean distance to the author's female version.
 - **Nipples** (`with_nipples`, bodies.json `nipples`): the surface to clear includes the base game's nipple patch,
   which the Hyst bodies leave at the vanilla chest's place (up to 2.6 mm out of Angel's upper breast). No radial
   `nipple_room`, no `underbreast_room`, no 4 mm floor in this engine.
