@@ -7,7 +7,9 @@ with refits you trust (e.g. ones made by hand).
 
 --case: refit OUTFIT from body SRC (default vanilla) to TAG; with a reference, print the vertex distance per mesh;
     'exact' = fail unless it is 0 (an unchanged refit).
---compare A=B: vertex distance between two archives (information).
+--compare A=B[=MAX_MEAN_MM]: vertex distance between two archives; without a limit it is information, not a check
+    (an author's own versions for two bodies are meant to differ). Files made by a --case may be named by their path
+    in --out.
 --roundtrip TAG=OUTFIT[=MAX_MEAN_MM]: vanilla -> TAG -> vanilla, compared with the vanilla original.
 --layers TAG=OUTFIT=STEM,STEM,...: garment layers (mesh stems inner -> outer): outer-layer vertices below an inner
     layer in 1.5 (recomputed) and in the output (must be 0).
@@ -37,9 +39,16 @@ with refits you trust (e.g. ones made by hand).
     every button once, the two options with real refits (unticked / 0 = no change, room -2.0 / +6.0 mm, pasties
     -30 / +30 mm), wrong inputs (text file, empty folder, an already refit archive), an outfit whose refit needs
     its .xl (pair OUTFIT -> EVE) and the incomplete result (lone ARCHIVE without its .xl -> EVE).
-Exit code 0 = everything passed."""
 
-import glob, json, os, re, shutil, struct, sys, tempfile, traceback, zipfile
+Quicker, or in pieces:
+--quick: only what needs no game, no WolvenKit and no body mod (about a minute).
+--parts N: the whole self-test with the options above, cut into parts that run in processes of their own, N at a time.
+    Each writes <out>\<part>\ and <out>\<part>.log; the bodies and WolvenKit come from a copy of --home. Started
+    again with the same --out, it goes on with the parts that have no result for this code yet (a FAIL is a result).
+--part NAME: run this part (again); --list-parts: only show them.
+Exit code 0 = everything passed, 1 = something failed, crashed or never ran, 2 = nothing failed, but not all could run."""
+
+import glob, hashlib, json, os, re, shutil, struct, subprocess, sys, tempfile, threading, time, traceback, zipfile
 
 
 def opt_all(a, k):
@@ -114,7 +123,7 @@ def compare(wk, game, new, ref, work, log):
 
 
 def show_compare(wk, game, new, ref, log, what="reference"):
-    """compare() with its own work folder; information, never a pass/fail gate. -> (worst, mean) or (None, None)."""
+    """compare() with its own work folder; the caller decides what passes. -> (worst, mean) or (None, None)."""
     import core
 
     work = tempfile.mkdtemp(prefix="cmp_", dir=core._work_root())
@@ -834,6 +843,8 @@ def fake_batch(core, refit, t, tag="angel"):
     open(os.path.join(game, "bin", "x64", "Cyberpunk2077.exe"), "w").close()
 
     class Words:
+        crc_ok = True
+
         def __init__(self, path):
             self.names = []
             self.words = set(open(path).read().split())
@@ -849,7 +860,16 @@ def fake_batch(core, refit, t, tag="angel"):
         with open(os.path.join(work, "new"), "w") as f:
             f.write(words)
         name = core.free_name(f.name, name, k["other_name"], pre, out, game)
-        run.made.append((words, src, tgt, a[6:10] + (k["butt_room"], k["chest"])))
+        run.made.append((words, src, tgt, a[6:10] + (k["butt_room"], k["pasties_side"], k["chest"])))
+        for w in words.split():  # what WolvenKit packs: a file for each word
+            os.makedirs(os.path.join(work, "pack", "m"), exist_ok=True)
+            with open(os.path.join(work, "pack", "m", w + ".mesh"), "w") as f2:
+                f2.write(words)
+            if w.startswith("xl"):
+                os.makedirs(out, exist_ok=True)
+                with open(os.path.join(out, pre + name + ".xl"), "w") as f2:
+                    f2.write("resource:\n  patch:\n    m\\mat.mesh:\n      - m\\%s.mesh\n" % w)
+        os.makedirs(out, exist_ok=True)
         return shutil.copy(f.name, os.path.join(out, pre + name + ".archive"))
 
     def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {}), chest="", again=None, **more):
@@ -859,12 +879,41 @@ def fake_batch(core, refit, t, tag="angel"):
         try:
             if again:
                 return core.refit_again(again, more.pop("tag", tag), game, out, log, **more)
-            return core.run_batch(files, tag, game, out, log, do_install=install, src=src, chest=chest, **more)
+            return core.run_batch(files, more.pop("tag", tag), game, out, log, do_install=install, src=src, chest=chest, **more)
         finally:
             core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
 
     run.made = []  # what refit_mod got: (words, src, tgt, options)
     return run, game, out
+
+
+def check_aside(src, tgt):
+    """'Move pasties sideways': a flat patch over each breast tip goes the same way outwards / inwards on both sides, at its
+    own height; one patch across both breasts is left alone. -> text"""
+    import fit2, numpy as np, refit
+
+    P, N, F = refit.surface(src)[:3]
+    near = np.linalg.norm(P[:, None] - refit.breast_tips(src)[None], axis=2).min(1) < 0.02
+    ids, f = np.unique(F[near[F].all(1)], return_inverse=True)
+    V, f = P[ids] + N[ids] * 0.001, f.reshape(-1, 3)
+    right, said = V[:, 0] > 0, []
+
+    def fit(move, f=f):
+        notes = []
+        return refit.refit_lods([dict(lod=1, P=V, F=f)], src, tgt, shift=move, notes=notes)[0][0], "shifted" in notes
+
+    Q0 = fit(0.0)[0]
+    for mm in 6, -6:
+        Q, moved = fit((0.0, mm / 1000.0))
+        d = [(Q[s] - Q0[s]).mean(0) * 1000 * (1 if s is right else -1, 1, 1) for s in (right, ~right)]
+        dh = np.abs(fit2.height(Q, tgt)[0] - fit2.height(Q0, tgt)[0]).max() * 1000
+        said.append("%+d mm: right %+.1f, left %+.1f, height change %.2f" % (mm, d[0][0], d[1][0], dh))
+        assert moved and dh < 0.3, said
+        for v in d:
+            assert v[0] * mm > 0 and 4.5 < np.linalg.norm(v) < 7 and abs(v[0]) > 2 * abs(v[1]), said
+    join = np.vstack([f, [np.nonzero(right)[0][0], np.nonzero(~right)[0][0], np.nonzero(~right)[0][1]]])
+    assert not fit((0.0, 0.006), join)[1], "a piece across both breasts was pulled apart"
+    return "; ".join(said)
 
 
 def check_chest_shape(refit):
@@ -977,6 +1026,106 @@ def chest_shape_test(core, wk, game, spec, run_case, barch, log, fails):
             log("  chest shape %s OK" % shape)
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+def check_one_archive(core, refit, gui):
+    """'Put all refits into one .archive': one file (+ one .xl with every outfit's lines, one zip, one row in the
+    uninstall list); a game file two outfits replace is named for both; 'Refit again' makes the whole file again or
+    leaves the old one; without the option nothing changes."""
+    import tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_onearc_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    find, core.mo2_instance = core.mo2_instance, lambda: None
+    tool, meshes, root = refit.run, core.rdar.archive_meshes, None
+
+    def pack(args, game=None, ok=None):  # WolvenKit's 'pack': the names of all files
+        names = [f[:-5] for _, _, fs in os.walk(args[2]) for f in fs]
+        with open(os.path.join(args[4], "all.archive"), "w") as f:
+            f.write(" ".join(sorted(names)))
+        return "Finished packing"
+
+    def outfit(name, words):
+        p = os.path.join(t, "in", name + ".archive")
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p, "w") as f:
+            f.write(words)
+        return p
+
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        refit.run = pack
+        core.rdar.archive_meshes = lambda a: [(w, b"", []) for w in open(a).read().split()]
+        md, msgs = core.mod_dir(game), []
+        os.makedirs(md)
+        mine = lambda d=md: {f: open(os.path.join(d, f), errors="replace").read() for f in os.listdir(d) if "Refit_" in f}
+        words = lambda d=md: sorted(" ".join(v for f, v in mine(d).items() if f.endswith(".archive")).split())
+        a, b, c = outfit("Coat", "coat xl1 belt"), outfit("Dress", "dress xl2"), outfit("Hat", "hat belt")
+        run([a, b], True, msgs.append)  # off: one file each
+        assert sorted(mine()) == ["!!!AngelRefit_%s.%s" % x for x in (
+            ("Coat", "archive"), ("Coat", "xl"), ("Dress", "archive"), ("Dress", "xl"))], mine()
+        shutil.rmtree(out)
+        res = run([a, b, c], True, msgs.append, one_archive=True, make_zip=True)
+        got = mine(out)
+        assert sorted(os.path.splitext(f)[1] for f in got) == [".archive", ".xl", ".zip"], (list(got), msgs)
+        one = next(f for f in got if f.endswith(".archive"))
+        assert got[one].split() == ["belt", "coat", "dress", "hat", "xl1", "xl2"], got[one]
+        assert {os.path.basename(r[1]) for r in res} == {one} and one.startswith("!!!AngelRefit_"), res
+        xl = refit.xl_info([core.xl_beside(os.path.join(out, one))])
+        assert [(s, sorted(tg)) for s, tg, _, _ in xl["patch"]] == [("m\\mat.mesh", ["m\\xl1.mesh", "m\\xl2.mesh"])], xl
+        with zipfile.ZipFile(os.path.join(out, one[:-8] + ".zip")) as z:
+            assert sorted(z.namelist()) == sorted("archive/pc/mod/" + f for f in (one, one[:-8] + ".xl"))
+        # the belt of two outfits: the first one's, and it is said for the other one
+        said = {core.shown_name(r[0]): r[2] for r in res}
+        assert said["Coat"] == said["Dress"] == "ok" and "Coat" in said["Hat"] and "belt.mesh" in said["Hat"], said
+        assert core.outcome(res[2])[0] == "done", res[2]
+        # in the game: the one file took the place of the single refits, and is one row in the window
+        assert sorted(mine()) == sorted((one, one[:-8] + ".xl")), (list(mine()), msgs)
+        root = tk.Tk()
+        root.withdraw()
+        app = gui.App(root, [])
+        app.game.set(game)
+        w = app.uninstall()
+        w.withdraw()
+        rows = [r for r in w.lb.get(0, "end") if r.startswith("Refit file")]
+        assert len(rows) == 1 and all(n in rows[0] for n in ("Coat", "Dress", "Hat")), rows
+        # refit again: the whole file, also for another body; one that can't be made keeps the old file
+        items = core.installed_refits(game)
+        assert len(items) == 1 and core.again_problem(items[0]) is None, items
+        outfit("Dress", "dressnew xl2")
+        run(None, True, msgs.append, again=items)
+        assert "dressnew" in words() and len(mine()) == 2, mine()
+        outfit("Dress", "broken")
+        before = mine()
+        res = run(None, True, msgs.append, again=core.installed_refits(game))
+        assert mine() == before and not any(r[1] for r in res), (mine(), res)
+        outfit("Dress", "dress xl2")
+        run(None, True, msgs.append, again=core.installed_refits(game), tag="ebb")
+        assert len(mine()) == 2 and all("Ebb" in f for f in mine()), (list(mine()), msgs)
+        os.rename(c, c + "x")
+        assert core.again_problem(core.installed_refits(game)[0]) == ("gone", c)
+        # one of them refit alone: the one file stays, it holds the others; taken out, all of it is gone
+        run([a], True, msgs.append, tag="ebb")
+        assert len([f for f in mine() if f.endswith(".archive")]) == 2, list(mine())
+        w = app.uninstall()
+        w.withdraw()
+        w.lb.select_set(next(i for i, r in enumerate(w.lb.get(0, "end")) if "Hat" in r and r.startswith("Refit file")))
+        w.remove()
+        assert sorted(mine()) == ["!!!EbbRefit_Coat.archive", "!!!EbbRefit_Coat.xl"], (list(mine()), msgs)
+        # a mesh that is not stored as in the single refit: nothing is written
+        core.uninstall(core.installed(), msgs.append)
+        shutil.rmtree(out)
+        core.rdar.archive_meshes = lambda a: [(w, os.path.basename(a).encode(), []) for w in open(a).read().split()]
+        res = run([a, b], True, msgs.append, one_archive=True)
+        assert not mine() and not any(r[1] for r in res) and core.outcome(res[0])[0] == "failed", (res, mine())
+    finally:
+        refit.run, core.rdar.archive_meshes, core.mo2_instance = tool, meshes, find
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
 
 
 def check_outfit_names(core, refit):
@@ -1206,7 +1355,7 @@ def check_versions(core, refit, gui):
         assert [m[0] for m in run.made] == ["belt dress red"], run.made
         # the worker asks the window and waits for the answer
         q, seen = __import__("queue").Queue(), {}
-        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-1]) or []
+        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-3]) or []
         th = threading.Thread(target=gui.App.work, daemon=True, args=(
             q, [names], "angel", game, out, False, {}, None, threading.Event(), made, False, False, False, 0.0, 0, 0.0, {}))
         try:
@@ -1253,7 +1402,7 @@ def check_again(core, refit, gui):
         log = lambda m: None
         dress, gone, bad = outfit("Dress.archive", "dress"), outfit("Gone.archive", "gone"), outfit("Bad.archive", "bad")
         a, b = outfit("a\\Top.archive", "topA"), outfit("b\\Top.archive", "topB")
-        run([dress], True, log, "eve", chest="natural", chest_room=2.0, butt_room=1.0, pasties_shift=7, replace_own=True)
+        run([dress], True, log, "eve", chest="natural", chest_room=2.0, butt_room=1.0, pasties_shift=7, pasties_side=-3, replace_own=True)
         run([gone, bad], True, log)
         for p in a, b, a:  # one after the other, not in one list
             run([p], True, log)
@@ -1296,8 +1445,8 @@ def check_again(core, refit, gui):
         kinds = {core.shown_name(r[0]): core.outcome(r)[0] for r in res}
         assert kinds == {"Dress": "done", "Gone": "failed", "Old": "failed", "Bad": "failed", "Top": "done"}, (kinds, msgs)
         opts = {m[0]: m[1:] for m in run.made}
-        assert opts["dress new"] == ("eve", "ebb", (True, False, 2.0, 7, 1.0, "natural")), opts
-        assert opts["topA"] == ("vanilla", "ebb", (False, False, 0.0, 0, 0.0, "")), opts
+        assert opts["dress new"] == ("eve", "ebb", (True, False, 2.0, 7, 1.0, -3, "natural")), opts
+        assert opts["topA"] == ("vanilla", "ebb", (False, False, 0.0, 0, 0.0, 0, "")), opts
         now = read()
         assert now.pop("!!!EbbRefit_Dress.archive") == "dress new" and "!!!AngelRefit_Dress.archive" not in now, now
         for n in "Gone", "Old", "Bad":
@@ -3398,7 +3547,7 @@ def support_tests(core, gui, a, log, fails):
         app.game.set(gB)
         app.out.set(out)
         w = app.uninstall()
-        items = core.installed()
+        items = w.items
         for i, e in enumerate(items):
             if e["kind"] == "refit" and "outlander" in e["file"].lower():
                 w.lb.select_set(i)
@@ -3926,7 +4075,7 @@ def own_test(core, rdar, wk, game, spec, barch, log, fails):
         shutil.rmtree(work, ignore_errors=True)
 
 
-def motion_test(core, wk, game, spec, barch, log, fails):
+def motion_test(core, wk, game, spec, run_case, barch, log, fails):
     """--motion TAG=OUTFIT: 'Make clothes move with the body', offline. Refit OUTFIT with the option off and on, move
     the body's chest bones 2 cm outward (as breast physics / rig mods do) and move body and clothes by their skin
     weights (linear blend skinning, translations only). With the option on, no clothing vertex may end up inside the
@@ -3972,21 +4121,12 @@ def motion_test(core, wk, game, spec, barch, log, fails):
     try:
         for on in (False, True):
             lines = []
-            r = core.run_batch(
-                [inp],
-                tag,
-                game,
-                os.path.join(work, str(on)),
-                lines.append,
-                body_files=barch,
-                copy_moves=on,
-            )
-            if not r[0][1]:
-                log("FAIL: no output (%s)" % r[0][2])
+            arch = run_case("vanilla", tag, inp, os.path.join(work, str(on)), lines, **({"copy_moves": True} if on else {}))
+            if not arch:
                 fails.append("motion " + os.path.basename(inp))
                 return
             src = os.path.join(work, "s%s" % on)
-            core.run([wk, "unbundle", r[0][1], "-o", src], game)
+            core.run([wk, "unbundle", arch, "-o", src], game)
             before = after = near = 0
             for m in glob.glob(os.path.join(src, "**", "*.mesh"), recursive=True):
                 gd = os.path.join(work, "g%s" % on, os.path.basename(m))
@@ -4561,26 +4701,310 @@ def check_langs():
     return bad
 
 
-def main(a):
-    if opt(a, "--home"):
-        os.environ["BODYREFIT_HOME"] = os.path.abspath(opt(a, "--home"))
-    import core, rdar
+def pair(spec):
+    """'angel' or 'eve>angel' -> [source body, target body]"""
+    return spec.split(">") if ">" in spec else ["vanilla", spec]
 
-    log = lambda m: print(m, flush=True)
-    fails, skipped = [], []
-    log("Outfit Refitter %s self-test" % core.VERSION)
-    if "--lang-template" in a:  # (re)write lang\en.json from the window's texts
-        import gui
 
-        with open(os.path.join(gui.LANG_DIR, "en.json"), "w", encoding="utf-8") as f:
-            json.dump(
-                dict({"_language": "English"}, **lang_keys()),
-                f,
-                ensure_ascii=False,
-                indent=1,
-            )
-        log("lang/en.json written")
+def body_tags(core, a, game):
+    """The bodies this run checks: those of --body-archive, of --case, and the ones installed in the game."""
+    known = core.bodies()["bodies"]
+    tags = {x.split("=", 1)[0] for x in opt_all(a, "--body-archive")}
+    tags |= {t for c in opt_all(a, "--case") for t in pair(c.split("=")[0])}
+    tags |= {t for t in known if known[t].get("archives") and core.find_body_archive(game, t)}
+    return sorted((set(known) & tags) - {"vanilla"})
+
+
+def parts_of(a, tags):
+    """The self-test main(a) would run, cut into parts: [(name, arguments, turn)]. Tests that need the same refit
+    share a part (run_case makes it once). A part of turn 1 reads what others made, one of turn 2 opens windows."""
+    import core
+
+    parts, by_key = [], {}
+    slug = lambda p: re.sub(r"\W+", "_", core.outfit_name(p))[:30].strip("_")
+
+    def add(name, args, turn=0, key=None):
+        if key in by_key:
+            by_key[key].extend(args[2:])
+            return
+        names = [p[0] for p in parts]
+        name = next(n for n in [name] + ["%s_%d" % (name, i) for i in range(2, 999)] if n not in names)
+        parts.append((name, args, turn))
+        if key:
+            by_key[key] = args
+
+    add("quick", ["--quick"])
+    add("xl", ["--only", "xl:" + ",".join(tags)])
+    for t in tags:
+        add("body_" + t, ["--only", "body:" + t])
+    only = ["--only", "tests"]
+    for v in opt_all(a, "--own-reader"):
+        add("reader_" + slug(v), only + ["--own-reader", v])
+    for k in ("--case", "--roundtrip", "--layers", "--chest", "--motion"):
+        for v in opt_all(a, k):
+            bodies, inp = v.split("=")[:2]
+            if k == "--case":
+                src, tag = pair(bodies)
+            else:
+                src, (tag, _, shape) = "vanilla", bodies.partition(":")
+                if shape not in ("", "notop"):  # refit as if it carried that chest tag: not the same refit
+                    tag += "_" + shape
+            name = "%s_%s" % (tag if src == "vanilla" else src + "_" + tag, slug(inp))
+            add(name, only + [k, v], 0, (src, tag, os.path.normcase(os.path.abspath(inp))))
+    for k, what in (("--chest-shape", "shape"), ("--replace-own", "own")):
+        for v in opt_all(a, k):
+            bodies, inp = v.split("=")[:2]
+            add("%s_%s_%s" % (what, re.sub(r"\W+", "_", bodies), slug(inp)), only + [k, v])
+    for v in opt_all(a, "--compare"):
+        add("compare_" + slug(v.split("=")[0]), only + ["--compare", v], 1)
+    if "--gui" in a:
+        add("gui", only + ["--gui"], 2)
+    for v in opt_all(a, "--gui-drop"):
+        add("gui_drop", only + ["--gui-drop", v], 2)
+    for k, more in (
+        ("--gui-source", ("--gui-source-outfit", "--gui-source-body", "--gui-source-own")),
+        ("--gui-install", ("--gui-install-outfit",)),
+        ("--support", ("--support-outfit",)),
+        ("--gui-extra", ("--gui-extra-pasties", "--gui-extra-pair", "--gui-extra-lone")),
+    ):
+        if opt(a, k):
+            add(k.strip("-").replace("-", "_"), only + [x for o in (k,) + more for v in opt_all(a, o) for x in (o, v)]
+                + ["--no-wait"] * (k == "--gui-install" and "--no-wait" in a), 2)
+    known = {x for p in parts for x in p[1]} | {"--selftest", "--home", "--out", "--game", "--wolvenkit", "--body-archive",
+                                                "--parts", "--part", "--list-parts"}
+    left = [x for x in a if x.startswith("--") and x not in known]
+    if left:  # never a test that silently doesn't run
+        raise core.ToolError("--parts doesn't know what to do with %s" % ", ".join(left))
+    return parts
+
+
+def code_stamp():
+    """A short checksum of the tool's own files: a part's result counts only for the code it was made with."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    h = hashlib.sha1()
+    for f in sorted(glob.glob(os.path.join(here, "*.py")) + glob.glob(os.path.join(here, "lang", "*.json"))
+                    + [os.path.join(here, "bodies.json")]):
+        h.update(open(f, "rb").read())
+    return h.hexdigest()[:12]
+
+
+def run_parts(parts, n, out, start, log, again=False):
+    """Run parts [(name, arguments, turn)], n at a time; start(name, arguments, slot, log file) -> the process.
+    The last line of <out>\\<name>.log holds the result: parts that have one are not run again (again: they are).
+    -> {name: "OK" | "INCOMPLETE" | what went wrong}, every part is in it."""
+    code = code_stamp()
+    mark = lambda args: hashlib.sha1((code + json.dumps(args)).encode("utf-8")).hexdigest()[:12]
+    path = lambda name: os.path.join(out, name + ".log")
+    res, left, running = {}, [], {}
+
+    def last_lines(f):
+        return [x for x in open(f, encoding="utf-8", errors="replace").read().splitlines() if x.strip()] or [""]
+
+    for name, args, turn in parts:
+        old = not again and os.path.isfile(path(name)) and last_lines(path(name))[-1].split(" ", 3)
+        if old and old[:2] == ["RESULT", mark(args)]:
+            res[name] = old[3]
+            log("part %-45s %s (from the run before)" % (name, old[3]))
+        else:
+            left.append((name, args, turn))
+    try:
+        while left or running:
+            for slot in [s for s in range(n) if s not in running]:
+                if not left or running and (left[0][2] == 2 or left[0][2] > min(r[2] for r in running.values())):
+                    break
+                name, args, turn = left.pop(0)
+                shutil.rmtree(os.path.join(out, name), ignore_errors=True)
+                os.makedirs(os.path.join(out, name), exist_ok=True)
+                f = open(path(name), "w", encoding="utf-8")
+                log("part %-45s started" % name)
+                running[slot] = (name, args, turn, start(name, args, slot, f), f, time.time())
+            time.sleep(0.2)
+            for slot, (name, args, turn, p, f, t0) in list(running.items()):
+                if p.poll() is None:
+                    continue
+                del running[slot]
+                f.close()
+                end = last_lines(path(name))[-1]
+                if p.returncode == 0 and end.startswith("PART OK"):
+                    r = "OK"
+                elif p.returncode == 2 and end.startswith("SELFTEST INCOMPLETE"):
+                    r = "INCOMPLETE" + end[19:]
+                elif p.returncode == 1 and end.startswith("SELFTEST FAILED"):
+                    r = "FAIL" + end[15:]
+                else:
+                    r = "FAIL: crashed (exit code %s)" % p.returncode
+                res[name] = r
+                with open(path(name), "a", encoding="utf-8") as g:
+                    g.write("\nRESULT %s %d %s\n" % (mark(args), time.time() - t0, r))
+                log("part %-45s %s, %d s" % (name, r, time.time() - t0))
+    finally:  # stopped: what still runs has no result, the next start does it again
+        for r in running.values():
+            r[3].kill()
+            r[4].close()
+    return res
+
+
+def show_parts(parts, res, log):
+    """The sum of all parts. -> exit code"""
+    bad = [(p[0], res.get(p[0], "FAIL: never ran")) for p in parts if not res.get(p[0], "").startswith(("OK", "INCOMPLETE"))]
+    half = [p[0] for p in parts if res.get(p[0], "").startswith("INCOMPLETE")]
+    log("\n%d parts: %d OK, %d failed, %d incomplete" % (len(parts), len(parts) - len(bad) - len(half), len(bad), len(half)))
+    for name, r in bad:
+        log("  %s: %s" % (name, r))
+    if bad:
+        log("\nSELFTEST FAILED: %s" % [b[0] for b in bad])
+        return 1
+    if half:
+        log("\nSELFTEST INCOMPLETE (no failures, but not everything could run: %s)" % ", ".join(half))
+        return 2
+    log("\nSELFTEST PASSED")
+    return 0
+
+
+def main_parts(a, log):
+    """--parts N / --part NAME / --list-parts"""
+    import core
+
+    if getattr(sys, "frozen", False):
+        log("FAIL: --parts runs from the source code only, not from the .exe")
+        return 1
+    game = opt(a, "--game") or core.find_game()
+    if not core.is_game_dir(game):
+        log("FAIL: game not found")
+        return 1
+    tags = body_tags(core, a, game)
+    parts = parts_of(a, tags)
+    if "--list-parts" in a:
+        for name, args, _ in parts:
+            log("%-45s %s" % (name, " ".join(os.path.basename(x) for x in args)))
         return 0
+    one = opt(a, "--part")
+    if one:
+        parts = [p for p in parts if p[0] == one]
+        if not parts:
+            log("FAIL: no part '%s' (see --list-parts)" % one)
+            return 1
+    out = os.path.abspath(opt(a, "--out") or tempfile.mkdtemp(prefix="bodyrefit_selftest_"))
+    os.makedirs(out, exist_ok=True)
+    log("output: %s" % out)
+    # once, before the copies are made: WolvenKit and the body shapes (a shape that fails is the body part's to tell)
+    core.ensure_oodle(game)
+    core.ensure_wolvenkit(log, lambda f: None, opt(a, "--wolvenkit"))
+    barch = dict(x.split("=", 1) for x in opt_all(a, "--body-archive"))
+    for t in tags:
+        try:
+            core.setup(game, "vanilla_male" if core.male_body(t) else "vanilla", t, lambda m: None, body_files=barch)
+        except core.ToolError as e:
+            log("body shape %s: %s" % (t, e))
+    for h in glob.glob(os.path.join(glob.escape(out), "home_*")):  # of a run that was stopped
+        if not core._running(int(h.split("_")[-2])):
+            shutil.rmtree(h, ignore_errors=True)
+    home = lambda slot: os.path.join(out, "home_%d_%d" % (os.getpid(), slot))
+    common = ["--game", game] + [x for v in opt_all(a, "--body-archive") for x in ("--body-archive", v)]
+
+    def made(v):
+        """A=B of --compare: a file named in --out lies in the folder of the part that made it."""
+        got = []
+        for f in v.split("="):
+            hits = os.path.normcase(os.path.dirname(f)) == os.path.normcase(out) and glob.glob(
+                os.path.join(glob.escape(out), "*", glob.escape(os.path.basename(f))))
+            got.append(hits[0] if hits else f)
+        return "=".join(got)
+
+    def start(name, args, slot, f):
+        h = home(slot)
+        if not os.path.isdir(h):  # only what is read there: never the list of installed files or the settings
+            os.makedirs(h)
+            for d in ("cages", "wolvenkit"):
+                if os.path.isdir(os.path.join(core.DATA, d)):
+                    shutil.copytree(os.path.join(core.DATA, d), os.path.join(h, d))
+            if os.path.isfile(os.path.join(core.DATA, "basegame_meshes.json")):
+                shutil.copy2(os.path.join(core.DATA, "basegame_meshes.json"), h)
+        args = [made(x) if i and args[i - 1] == "--compare" else x for i, x in enumerate(args)]
+        main_py = os.path.join(os.path.dirname(os.path.abspath(__file__)), "outfit_refitter.py")
+        return subprocess.Popen(
+            [sys.executable, "-u", main_py, "--selftest", "--home", h, "--out", os.path.join(out, name)]
+            + ["--parent", str(os.getpid())] + common + args,
+            stdout=f, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, creationflags=0x08000000,  # no console window
+            env=dict(os.environ, PYTHONIOENCODING="utf-8", BODYREFIT_HOME=h),
+        )
+
+    n = opt(a, "--parts", "")
+    n = max(1, int(n)) if n.isdigit() else 1
+    try:
+        res = run_parts(parts, n, out, start, log, again=bool(one))
+    finally:
+        for slot in range(n):
+            shutil.rmtree(home(slot), ignore_errors=True)
+    return show_parts(parts, res, log)
+
+
+def check_parts(core):
+    """--parts: every test of the full run is in exactly one part, tests on the same refit share one; a part that
+    fails, crashes or never runs fails the whole; a second start runs only what has no result."""
+    a = ["--selftest", "--game", "G", "--case", "angel=a.zip=r.archive=exact", "--case", "eve>angel=a.zip", "--compare",
+         "x=y=3", "--roundtrip", "angel=b.zip", "--layers", "angel=a.zip=s,t", "--chest", "angel=a.zip", "--chest",
+         "angel:notop=a.zip", "--chest", "angel:tag=a.zip", "--motion", "angel=a.zip", "--chest-shape", "eve:normal=a.zip",
+         "--replace-own", "angel=a.zip", "--own-reader", "a.zip", "--gui", "--gui-extra", "d", "--gui-extra-pasties", "p"]
+    parts = parts_of(a, ["angel", "eve"])
+    plain = lambda x: sorted(zip(x, x[1:] + [""]))
+    got = sorted((k, v) for _, args, _ in parts for k, v in plain(args) if k.startswith("--") and k not in ("--quick", "--only"))
+    want = sorted((k, v) for k, v in plain(a[3:]) if k.startswith("--"))
+    fix = lambda x: [(k, "" if k == "--gui" else v) for k, v in x]
+    assert fix(got) == fix(want), (got, want)
+    try:
+        parts_of(a + ["--new-test", "x"], [])
+        assert False, "a test that is in no part was not noticed"
+    except core.ToolError:
+        pass
+    names = [p[0] for p in parts]
+    assert len(set(names)) == len(names) and {"quick", "xl", "body_angel", "body_eve"} <= set(names), names
+    same = [x for _, x, _ in parts if "--layers" in x][0]
+    assert [x for x in same if x.startswith("--")] == ["--only", "--case", "--layers", "--chest", "--chest", "--motion"], same
+    t = tempfile.mkdtemp(prefix="parts_ä_")
+    ran = []
+
+    def start(name, args, slot, f):
+        ran.append(name)
+        return subprocess.Popen([sys.executable, "-c", args[0]], stdout=f, stderr=f, creationflags=0x08000000)
+
+    said = []
+    todo = [("good", ["print('PART OK')"], 0), ("bad", ["print('SELFTEST FAILED: x');raise SystemExit(1)"], 0),
+            ("crash", ["import os;print('PART OK');os._exit(9)"], 0), ("quiet", ["print('hm')"], 1)]
+    try:
+        if getattr(sys, "frozen", False):
+            return
+        res = run_parts(todo[:2], 2, t, start, said.append)
+        assert res == {"good": "OK", "bad": "FAIL: x"}, res
+        assert show_parts(todo[:1], res, said.append) == 0 and show_parts(todo[:2], res, said.append) == 1
+        assert show_parts(todo[:1] + todo[2:3], res, said.append) == 1, "a part that never ran"
+        res = run_parts(todo, 2, t, start, said.append)
+        assert sorted(ran) == ["bad", "crash", "good", "quiet"], ran
+        assert "crashed" in res["crash"] and "crashed" in res["quiet"], res
+        todo[0] = ("good", ["print('PART OK') "], 0)  # another test under the old name: the old result doesn't count
+        run_parts(todo[:1], 1, t, start, said.append)
+        assert ran.count("good") == 2, ran
+    finally:
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def quick_windows():
+    """The windows of the quick checks: see-through and without a title bar, nothing pops up or takes the keyboard."""
+    import tkinter as tk
+
+    init = tk.Tk.__init__
+
+    def quiet(self, *a, **k):
+        init(self, *a, **k)
+        self.overrideredirect(True)
+        self.attributes("-alpha", 0)
+
+    tk.Tk.__init__ = quiet
+    return lambda: setattr(tk.Tk, "__init__", init)
+
+
+def quick_checks(core, rdar, log, fails):
+    """Everything that needs no game, no WolvenKit and no body mod."""
     bad = check_langs()
     log("languages %s" % ("OK" if not bad else "FAIL: " + "; ".join(bad)))
     if bad:
@@ -4795,6 +5219,12 @@ def main(a):
         log("FAIL 'Refit again': %s" % (e,))
         fails.append("refit again")
     try:
+        check_one_archive(core, __import__("refit"), __import__("gui"))
+        log("all refits in one .archive (+ .xl, zip, one row to uninstall, refit again) OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL all refits in one .archive: %s" % (e,))
+        fails.append("one archive")
+    try:
         check_who_wins(core, __import__("gui"))
         log("a mod that wins over a refit is named (file name, modlist.txt) OK")
     except (AssertionError, OSError) as e:
@@ -4849,6 +5279,66 @@ def main(a):
     except AssertionError as e:
         log("FAIL support report privacy scrub: %s" % e)
         fails.append("scrub")
+    try:
+        check_parts(core)
+        log("the self-test in parts: all tests in, a crash or a missing part fails it OK")
+    except AssertionError as e:
+        log("FAIL the self-test in parts: %s" % (e,))
+        fails.append("parts")
+    data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_room_")
+    try:
+        if __import__("gui").room_test(log):
+            fails.append("room / pasties controls")
+    finally:
+        shutil.rmtree(core.DATA, ignore_errors=True)
+        core.DATA = data
+
+
+def main(a):
+    only, _, only_tags = (opt(a, "--only") or "").partition(":")  # one part of --parts
+    if "--quick" in a:
+        only = "quick"
+    temp = "--quick" in a and not opt(a, "--home") and tempfile.mkdtemp(prefix="outfitrefit_quick_")
+    if opt(a, "--home") or temp:
+        os.environ["BODYREFIT_HOME"] = os.path.abspath(opt(a, "--home") or temp)
+    import core, rdar
+
+    log = lambda m: print(m, flush=True)
+    fails, skipped = [], []
+    log("Outfit Refitter %s self-test" % core.VERSION)
+    if "--lang-template" in a:  # (re)write lang\en.json from the window's texts
+        import gui
+
+        with open(os.path.join(gui.LANG_DIR, "en.json"), "w", encoding="utf-8") as f:
+            json.dump(
+                dict({"_language": "English"}, **lang_keys()),
+                f,
+                ensure_ascii=False,
+                indent=1,
+            )
+        log("lang/en.json written")
+        return 0
+    if opt(a, "--parent"):  # started by --parts: when that is stopped, don't go on alone
+
+        def watch(pid=int(opt(a, "--parent"))):
+            while core._running(pid):
+                time.sleep(2)
+            os._exit(3)
+
+        threading.Thread(target=watch, daemon=True).start()
+    if "--list-parts" in a or "--parts" in a or opt(a, "--part"):
+        return main_parts(a, log)
+    if only in ("", "quick"):
+        t0, back = time.time(), quick_windows()
+        try:
+            quick_checks(core, rdar, log, fails)
+        finally:
+            back()
+            if temp:
+                shutil.rmtree(temp, ignore_errors=True)
+        if only:
+            log("\nSELFTEST FAILED: %s" % fails if fails else "\nPART OK: quick, %d s (no game needed; not the whole self-test)" % (time.time() - t0))
+            return 1 if fails else 0
     out = os.path.abspath(
         opt(a, "--out") or tempfile.mkdtemp(prefix="bodyrefit_selftest_")
     )
@@ -4863,7 +5353,8 @@ def main(a):
     log("WolvenKit OK: %s" % wk)
     # 'WolvenKit...' with the folder above WolvenKit's own (1.9.2): found below it, not refused
     if (
-        core.ensure_wolvenkit(log, lambda f: None, os.path.dirname(os.path.dirname(wk)))
+        only in ("", "xl")
+        and core.ensure_wolvenkit(log, lambda f: None, os.path.dirname(os.path.dirname(wk)))
         != wk
     ):
         log("FAIL: WolvenKit not found below the picked folder")
@@ -4881,24 +5372,8 @@ def main(a):
         if bad:
             fails.append("own reader " + os.path.basename(o))
     barch = dict(x.split("=", 1) for x in opt_all(a, "--body-archive"))
-    pair = lambda spec: spec.split(">") if ">" in spec else ["vanilla", spec]
-    tags = sorted(
-        (
-            set(core.bodies()["bodies"])
-            & (
-                {t for t in barch}
-                | {t for c in opt_all(a, "--case") for t in pair(c.split("=")[0])}
-                | {
-                    t
-                    for t in core.bodies()["bodies"]
-                    if core.bodies()["bodies"][t].get("archives")
-                    and core.find_body_archive(game, t)
-                }
-            )
-        )
-        - {"vanilla"}
-    )
-    for t in tags:
+    tags = [t for t in only_tags.split(",") if t] if only else body_tags(core, a, game)
+    for t in tags if only != "xl" else ():
         v = (
             "vanilla_male" if core.male_body(t) else "vanilla"
         )  # a male V body is checked against the male vanilla body
@@ -4940,14 +5415,20 @@ def main(a):
                 log("     (a known limit of %s: bodies.json 'known_limits')" % t)
             elif not ok:
                 fails.append("fit %s: %s" % (t, name))
+        if not core.male_body(t):
+            try:
+                log("OK   move pasties sideways, %s: %s" % (t, check_aside(cages[v], cages[t])))
+            except Exception as e:
+                log("FAIL move pasties sideways, %s: %r" % (t, e))
+                fails.append("pasties sideways %s" % t)
 
-    if not tags:  # no body to read: say so loudly, never a plain PASSED (a run on a game without Angel / EVE)
+    if not tags and only in ("", "xl"):  # no body to read: say so loudly, never a plain PASSED (a run on a game without Angel / EVE)
         skipped.append(
             "body shapes, fit checks, .xl case (no body mod: pass --body-archive or a --game with Angel / EVE)"
         )
         log("\nWARNING: SKIPPED " + skipped[-1])
     ftags = [t for t in tags if not core.male_body(t)]
-    if ftags:  # an outfit patched by its .xl, all the way through refit_mod and the final check (female V bodies)
+    if ftags and only in ("", "xl"):  # an outfit patched by its .xl, all the way through refit_mod and the final check (female V bodies)
         try:
             xl_case(core, rdar, wk, game, ftags, barch, out, log, fails)
         except Exception:
@@ -4955,11 +5436,21 @@ def main(a):
             fails.append("xl case")
 
     seen = []  # log lines of the last run_case
+    made, kept = {}, None  # refits already made in this run: {what was asked for: (archive, log lines)}
 
     def run_case(src, tag, inp, dest, seen_out=None, **opt):
         """One refit like the window does it, plus the safety check of the output. -> output archive or None.
-        seen_out: a list that gets the refit's log lines."""
+        seen_out: a list that gets the refit's log lines. The same refit (outfit, bodies, all options, chest tag)
+        is made once per run; later tests get a copy of it."""
+        nonlocal kept
         log("\n### case %s: %s -> %s" % (os.path.basename(inp), src, tag))
+        asked = (src, tag, os.path.normcase(os.path.abspath(inp)), __import__("refit").mesh_shape, tuple(sorted(opt.items())))
+        if asked in made:
+            arch, seen[:] = made[asked][0], made[asked][1]
+            if seen_out is not None:
+                seen_out.extend(seen)
+            log("  the same refit as before in this run: %s" % os.path.basename(arch))
+            return arch
         seen[:] = []
         res = core.run_batch(
             [inp],
@@ -4993,6 +5484,13 @@ def main(a):
             log("    " + n)
         if bad or not r.crc_ok:
             fails.append(inp)
+        kept = kept or tempfile.mkdtemp(prefix="kept_", dir=core._work_root())
+        d = os.path.join(kept, str(len(made)))
+        os.makedirs(d)
+        for f in core.refit_files(arch):
+            if os.path.isfile(f):
+                shutil.copy2(f, d)
+        made[asked] = (os.path.join(d, os.path.basename(arch)), list(seen))
         return arch
 
     # --case [SRC>]TGT=OUTFIT[=REFERENCE[=exact]]: exact = must give the reference's positions (within 0.0005 mm)
@@ -5003,14 +5501,22 @@ def main(a):
         arch = run_case(src, tag, inp, out)
         if arch and ref:
             w, _ = show_compare(wk, game, arch, ref, log)
+            if parts[3:] != ["exact"]:
+                log("  (information, not a check)")
             if parts[3:] == ["exact"] and (w is None or w > 0.0005):
                 log("FAIL: not the same as the reference")
                 fails.append("exact " + os.path.basename(inp))
-    # --compare A=B: how far apart two archives are (information, e.g. an author's Angel and vanilla versions)
+    # --compare A=B[=MAX_MEAN_MM]: how far apart two archives are (e.g. an author's Angel and vanilla versions)
     for c in opt_all(a, "--compare"):
-        x, y = c.split("=", 1)
+        x, y, *most = c.split("=")
         log("\n### compare %s with %s" % (os.path.basename(x), os.path.basename(y)))
-        show_compare(wk, game, x, y, log, "")
+        w, m = show_compare(wk, game, x, y, log, "")
+        gone = [f for f in (x, y) if not os.path.isfile(f)]
+        if gone or most and (m is None or m > float(most[0])):
+            log("FAIL: %s" % ("not there: %s" % gone if gone else "further apart than %s mm on average" % most[0]))
+            fails.append("compare " + os.path.basename(x))
+        elif not most:
+            log("  (information, not a check: no limit given)")
     # --roundtrip TAG=OUTFIT[=MAX_MEAN_MM]: vanilla -> TAG -> vanilla must come back close to the vanilla original
     for c in opt_all(a, "--roundtrip"):
         parts = c.split("=")
@@ -5067,7 +5573,7 @@ def main(a):
             fails.append("replace own " + c)
     for c in opt_all(a, "--motion"):
         try:
-            motion_test(core, wk, game, c, barch, log, fails)
+            motion_test(core, wk, game, c, run_case, barch, log, fails)
         except Exception:
             log("FAIL: motion test crashed:\n" + traceback.format_exc())
             fails.append("motion " + c)
@@ -5156,11 +5662,16 @@ def main(a):
         except Exception:
             log("FAIL: extra window tests crashed:\n" + traceback.format_exc())
             fails.append("gui-extra")
+    if kept:
+        shutil.rmtree(kept, ignore_errors=True)
     if fails:
         log("\nSELFTEST FAILED: %s" % fails)
         return 1
     if skipped:  # not 'PASSED': scripts looking for that line must not take a partial run for a full one
         log("\nSELFTEST INCOMPLETE (no failures, but skipped: %s)" % "; ".join(skipped))
         return 2
+    if only:
+        log("\nPART OK")
+        return 0
     log("\nSELFTEST PASSED")
     return 0

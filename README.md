@@ -104,6 +104,10 @@ need a hand-made refit. Always look at the result in game.
    - **Also pack each refit into its own zip** (off at first): for Vortex or Mod Organizer 2. The zip
      (`archive\pc\mod\<refit>.archive` inside) is saved next to the refit in the output folder; add it to your mod
      manager like any other mod to turn the refit on and off there. Leave **Install** unticked then.
+   - **Put all refits into one .archive** (off at first): all outfits in the list go into one refit file (plus one `.xl` when
+     it needs one) instead of one file each. **Uninstall...** and **Refit again...** then treat it as one. If two outfits
+     replace the same game file, the one higher in the list is used and the log names both. The file holds the clothing
+     authors' meshes: keep it for your own game and don't share it without their permission.
 6. Click **Refit**.
    - The **first time** it downloads WolvenKit (about 45 MB) and reads the body shapes from your game.
      This takes a minute or two and only happens once.
@@ -461,6 +465,14 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   covers, tape): the piece slides that far along the skin (the skin point under its centre walks up the surface in
   1 mm steps, the piece follows as a rigid body and every vertex gets its own height back). Tops and bras are never
   touched; the log names the moved pieces.
+- **All refits in one .archive** (option, off by default; `refit.pack_refits`, `--one-archive`): every outfit is refit and
+  checked as usual, then WolvenKit packs all their files once, and the `.xl` files are merged. Each mesh must be stored
+  exactly as in the single refit, else nothing is written. The name says how many outfits are in it
+  (`!!!AngelRefit_3_outfits_<checksum>.archive`); the same outfits give the same name. The uninstall list keeps how each
+  outfit was made, so *Refit again* makes the whole file again, and only when none of its outfits fails.
+- **Move pasties sideways** (the second value of the same option; `refit.shift_aside`, `--pasties-side`): the same pieces
+  slide -30 .. +30 mm away from the body's middle, mirrored left / right, each as a rigid body at its own height; a second
+  small fit then clears the shapes the game shows there. A piece that spans both breasts is left alone.
 - **Normals and tangents** turn with the per-vertex rotation of the deformation (`fit2.rotations`).
 - **Fit report** per mesh in the log (`fit2.report`): % inside the shown body, lowest / median clearance, worst edge
   stretch, triangles turned, layer flips, rigid parts.
@@ -629,6 +641,11 @@ python outfit_refitter.py --selftest --home <empty folder> --out <folder>
        [--chest-shape "vanilla>ebb:natural=<outfit>"] [--chest-shape "vanilla>ebb:normal=<outfit with a chest tag>"]
 ```
 
+`--selftest --quick` runs only what needs no game, WolvenKit or body mod (about a minute). `--parts N` in front of the
+options above cuts the whole test into parts that run in processes of their own, N at a time, and sums them up; started
+again with the same `--out` it goes on with the parts that have no result yet. `--part NAME` runs one part again,
+`--list-parts` shows them.
+
 `--layers` refits a layered outfit and counts outer-layer vertices below an inner layer, in the 1.5 result
 (recomputed) and in the output (must be 0); `--chest` refits an outfit and counts garment vertices inside the
 body as the game shows it in clothes (must be 0); `--replace-own` checks that an outfit's own version is left alone
@@ -642,7 +659,8 @@ It checks the download-variant selection and the source-body logic (name guess, 
 download's version, body file checks), detects the game, downloads and checks WolvenKit into `--home`
 (a real first run), extracts the body shapes, refits each `--case` (`SRC>TGT`, source default vanilla), runs the
 safety check, lists the output archive and, if a reference refit is given, prints the vertex distance per mesh
-(`exact`: must be 0). `--compare` prints the distance between two archives; `--roundtrip` refits vanilla → body →
+(`exact`: must be 0). `--compare a=b` prints the distance between two archives (information; with
+`=<max mean mm>` at the end it is a check); `--roundtrip` refits vanilla → body →
 vanilla and compares with the original. `--gui-source <folder> --gui-source-outfit <Angel outfit>
 [--gui-source-body eve=<EVE download>]` tests **Outfit made for** in the real window (pre-fill, wrong source,
 same body twice, missing source body, body from a download, **Body file...**, closing mid-refit). `--gui` also opens
