@@ -1275,7 +1275,12 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # target's legs are cleared too (with_legs). A garment made on the full body lies up to 2 mm inside the game's leg
     # (pt5 pants, 134 vertices of a shin fold): hidden, they stayed behind in Angel's skin beside their lifted neighbours
     shown, judge = with_legs(shown or [tgt], tgt), with_legs(judge, tgt) if judge else None
-    hl = np.min([shown_height(X, s)[0] for s in R.leg_shapes(src)] + [np.full(len(X), np.inf)], axis=0)
+    hs = [shown_height(X, s) for s in R.leg_shapes(src)]
+    hl = np.min([h[0] for h in hs] + [np.full(len(X), np.inf)], axis=0)
+    # ... and the other way round: a vertex a little inside the full body but not inside the leg the game shows there is
+    # seen (pt5 pants, a dent in the shin 0.5 - 0.8 mm inside the full body, up to 0.7 mm inside the leg: it stayed behind, a notch with skin in it)
+    seen = np.any([(h[0] > -0.001) & (h[0] < LEG_IN) & ~h[3] for h in hs] + [np.zeros(len(X), bool)], axis=0) & (hl > -LEG_IN) & (h0 > -LEG_IN)
+    hvis = np.where(seen, np.maximum(hvis, 0), hvis)
     h0f = np.minimum(h0, hl)
     want, vis = floors(h0f, np.where(hl > -LEG_IN, hvis, np.minimum(hvis, hl)), MINVIS if relied else MINOWN)
     # a vertex the game showed although it is inside the body as authored (the body was crushed under the garment)
