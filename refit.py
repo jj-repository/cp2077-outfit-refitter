@@ -477,15 +477,24 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH):
         np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
     )
 
+    at, num, top = np.full_like(Xw, np.nan), np.zeros(len(Xw)), np.zeros(len(Xw))
+
+    def over(fo, ho):  # what lies under each skin point fo: number and top of the inner vertices (kept while it doesn't move)
+        new = np.nonzero((at != fo).any(1) & (np.abs(ho) < 0.06))[0]
+        at[new], num[new], top[new] = fo[new], 0, -np.inf
+        for s in range(0, len(new), 4000):  # (blocks: bounded memory)
+            m = new[s : s + 4000]
+            D = cKDTree(fo[m]).sparse_distance_matrix(ftree, reach, output_type="coo_matrix")
+            num[m] = np.bincount(D.row, minlength=len(m))
+            np.maximum.at(top, m[D.row], hi[D.col])
+        return (num >= 3) & (np.abs(ho) < 0.06)
+
     def push(stack):
         X = Xw.copy()
         lifted = np.zeros(len(X), bool)
         for _ in range(LAYER_PASSES):
             ho, fo, n = skin_height(X, tgt)
-            need = np.zeros(len(X))
-            for i, L in enumerate(ftree.query_ball_point(fo, reach)):
-                if len(L) >= 3 and abs(ho[i]) < 0.06:
-                    need[i] = hi[L].max() + gap - ho[i]
+            need = np.where(over(fo, ho), top + gap - ho, 0.0)
             if stack and (need > 1e-6).any():
                 need = stack_lift(need, fo, ho, reach)
             m = need > 1e-6
@@ -541,9 +550,10 @@ def stack_lift(need, foot, h, reach):
     k = np.nonzero((need > 1e-6) & (np.abs(h) < 0.06))[0]
     if not len(k):
         return out
-    for i, L in zip(k, cKDTree(foot[near]).query_ball_point(foot[k], reach)):
-        idx = near[L]
-        out[idx] = np.maximum(out[idx], need[i])
+    t = cKDTree(foot[near])
+    for s in range(0, len(k), 4000):  # (blocks: bounded memory)
+        D = cKDTree(foot[k[s : s + 4000]]).sparse_distance_matrix(t, reach, output_type="coo_matrix")
+        np.maximum.at(out, near[D.col], need[k[s + D.row]])
     return out
 
 

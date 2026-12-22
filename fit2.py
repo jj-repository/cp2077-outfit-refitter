@@ -1118,12 +1118,17 @@ def hill(v, foot, h, slope):
     if not len(up):
         return out
     up = up[np.argsort(-v[up])]
-    top = up[np.unique(np.round(foot[up] / (CELL / slope)).astype(int), axis=0, return_index=True)[1]]
-    t = cKDTree(foot[top])
-    for c in range(0, len(near), 4000):  # (blocks: bounded memory)
-        m = near[c : c + 4000]
-        D = cKDTree(foot[m]).sparse_distance_matrix(t, v[up[0]] / slope, output_type="coo_matrix")
-        np.maximum.at(out, m[D.row], v[top][D.col] - slope * D.data)
+    top = up[_uniq(np.round(foot[up] / (CELL / slope)).astype(int), return_index=True)[1]]
+    hi = v[up[0]]
+    for r in range(4):  # the high ones reach far, the many low ones only a little way
+        k = top[(v[top] <= hi) & ((v[top] > hi / 2) | (r == 3))]
+        if len(k):
+            t = cKDTree(foot[k], compact_nodes=False, balanced_tree=False)
+            for c in range(0, len(near), 4000):  # (blocks: bounded memory)
+                m = near[c : c + 4000]
+                D = cKDTree(foot[m]).sparse_distance_matrix(t, hi / slope, output_type="coo_matrix")
+                np.maximum.at(out, m[D.row], v[k][D.col] - slope * D.data)
+        hi /= 2
     return out
 
 
@@ -1148,19 +1153,21 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
     def low():  # -> (how much each vertex is below its want, skin foot, skin height, skin direction)
         hi, qi, ni = height(Y, ink)[:3]
         hs, fo, ns = height(Y, bt)[:3]
-        hq = height(qi, bt)[0]
         side = (ni * ns).sum(1) < INK_FACING
         dq = np.linalg.norm(Y - qi, axis=1)
         rim = side & (dq < INK_SIDE)
-        hi = np.where(rim, hs - hq, hi)
         ok = free & (want > -0.5) & (dq < 0.06) & (~side | rim)
+        k = np.nonzero(rim | (ok & (hi < want)))[0]  # (elsewhere the layer's own height over the skin decides nothing)
+        hq = np.zeros(len(Y))
+        hq[k] = height(qi[k], bt)[0]
+        hi = np.where(rim, hs - hq, hi)
         if not whole:
             ok &= (hq <= INK_FAR) & (hi >= want - INK_MOVE)
         need = np.where(ok, want - hi, 0.0).clip(0)
         if Fw is None or not (hi[free] < 0.003).any():
             return need, fo, hs, ns
-        covered, face = cover(fo, hs, ns)
         k = np.nonzero(need > 5e-5)[0]
+        covered, face = cover(fo, hs, ns)
         need[k[covered(fo[k], hs[k], face[k], None if lab is None else lab[k])]] = 0
         # ... and the middle of a triangle whose corners are clear: seen and in the layer, it asks its corners for the rest
         # (long knee triangles of the Kriostech bodysuit on Angel: corners 0.5 mm over the layer, 330 mm2 between them under it)
@@ -1195,17 +1202,25 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         F1, H1, C1 = mix(fo), mix(hs), mix(face)
         L1 = None if lab is None else np.concatenate([lab, np.repeat(lab[Fw[big, 0]], len(_FS))])
         near = np.nonzero(np.abs(C1) > 0.3)[0]
-        t = cKDTree(F1[near])
+        trees = {}
 
         def covered(fo, hs, face, lab):
             hid = np.zeros(len(fo), bool)
-            for c in range(0, len(fo), 4000):  # (blocks: bounded memory)
-                D = cKDTree(fo[c : c + 4000]).sparse_distance_matrix(t, INK_STACK, output_type="coo_matrix")
-                i, j = c + D.row, near[D.col]
-                other = (face[i] * C1[j] < 0) & (np.abs(face[i]) > 0.3)
-                if lab is not None:
-                    other |= lab[i] != L1[j]
-                hid[i[(H1[j] > hs[i] + 0.0003) & other]] = True
+            # first what faces the other way (few), then, for what is still seen, the other parts
+            for w in (1, -1, 0)[: 3 if lab is not None and (L1 != L1[0]).any() else 2]:
+                at = np.nonzero(face * w > 0.3 if w else ~hid)[0]
+                if not len(at):
+                    continue
+                if w not in trees:
+                    k = near[C1[near] * w < 0] if w else near
+                    trees[w] = k, cKDTree(F1[k], compact_nodes=False, balanced_tree=False)
+                k, t = trees[w]
+                for c in range(0, len(at), 4000):  # (blocks: bounded memory)
+                    m = at[c : c + 4000]
+                    D = cKDTree(fo[m]).sparse_distance_matrix(t, INK_STACK, output_type="coo_matrix")
+                    i, j = m[D.row], k[D.col]
+                    over = H1[j] > hs[i] + 0.0003
+                    hid[i[over if w else over & (lab[i] != L1[j])]] = True
             return hid
 
         return covered, face
