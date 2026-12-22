@@ -103,6 +103,25 @@ def with_legs(shown, tgt, foot=False):
     return out
 
 
+def _uniq(A, **kw):
+    """np.unique(A, axis=0, **kw) of whole numbers: each row packed into one number, about 10 times faster."""
+    if not len(A):
+        return np.unique(A, axis=0, **kw)
+    lo = A.min(0)
+    n = [int(x) for x in A.max(0) - lo + 1]
+    if float(np.prod(n, dtype=float)) > 4e18:
+        return np.unique(A, axis=0, **kw)
+    k = np.zeros(len(A), np.int64)
+    for c, m in enumerate(n):
+        k = k * m + (A[:, c] - lo[c])
+    out = np.unique(k, **kw)
+    u, rest = (out[0], out[1:]) if kw else (out, ())
+    rows = np.empty((len(u), len(n)), A.dtype)
+    for c in reversed(range(len(n))):
+        u, rows[:, c] = u // n[c], u % n[c] + lo[c]
+    return (rows, *rest) if kw else rows
+
+
 def _unit(v):
     return v / np.maximum(np.linalg.norm(v, axis=-1, keepdims=True), 1e-12)
 
@@ -278,10 +297,10 @@ def corr(src, tgt):
                 if ok[part == pp].mean() < 0.5:
                     ok[part == pp] = False
             Fb = R.surface(src)[2]
-            _, wi = np.unique(np.round(Ps / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+            _, wi = _uniq(np.round(Ps / 1e-5).astype(np.int64), return_inverse=True)
             wi = wi.ravel()
             Wf = wi[Fb]
-            Ew = np.unique(np.sort(np.vstack([Wf[:, [0, 1]], Wf[:, [1, 2]], Wf[:, [2, 0]]]), 1), axis=0)
+            Ew = _uniq(np.sort(np.vstack([Wf[:, [0, 1]], Wf[:, [1, 2]], Wf[:, [2, 0]]]), 1))
             Ew = Ew[Ew[:, 0] != Ew[:, 1]]
             nw = wi.max() + 1
             known, Dk = np.zeros(nw, bool), np.zeros((nw, 3))
@@ -334,7 +353,7 @@ def corr(src, tgt):
         if R.body_opt(tgt, "weld_seams") or R.body_opt(src, "weld_seams"):
             # bodies.json 'weld_seams' (Solo Ultimate): its UV seams are cut a little off the game's, so the two copies
             # of a seam vertex map 2 - 6 mm apart; one place for both (their mean)
-            _, wi = np.unique(np.round(Ps / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+            _, wi = _uniq(np.round(Ps / 1e-5).astype(np.int64), return_inverse=True)
             wi = wi.ravel()
             Dw, cnt = np.zeros((wi.max() + 1, 3)), np.zeros(wi.max() + 1)
             np.add.at(Dw, wi, D)
@@ -350,11 +369,11 @@ def rim_vertices(spec):
     ck = ("rim", spec)
     if ck not in R._CORR:
         P, _, F, _ = R.surface(spec)
-        _, inv = np.unique(np.round(P / 1e-5).astype(np.int64), axis=0, return_inverse=True)
+        _, inv = _uniq(np.round(P / 1e-5).astype(np.int64), return_inverse=True)
         W = inv.ravel()[F]
         E = np.sort(np.vstack([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]]), axis=1)
         E = E[E[:, 0] != E[:, 1]]
-        u, cnt = np.unique(E, axis=0, return_counts=True)
+        u, cnt = _uniq(E, return_counts=True)
         on = np.zeros(inv.max() + 1, bool)
         on[u[cnt == 1].ravel()] = True
         R._CORR[ck] = on[inv.ravel()]
@@ -523,9 +542,8 @@ def field(X, src, tgt, spot=False):
 
 def weld(X, F):
     """Coincident vertices as one: -> (welded positions, vertex -> welded index, unique welded edges)."""
-    _, first, inv = np.unique(
+    _, first, inv = _uniq(
         np.round(X / 1e-5).astype(np.int64),
-        axis=0,
         return_index=True,
         return_inverse=True,
     )
@@ -534,7 +552,7 @@ def weld(X, F):
         return X[first], inv, np.zeros((0, 2), np.int64)
     W = inv[F]
     E = np.vstack([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]])
-    E = np.unique(np.sort(E[E[:, 0] != E[:, 1]], axis=1), axis=0)
+    E = _uniq(np.sort(E[E[:, 0] != E[:, 1]], axis=1))
     return X[first], inv, E
 
 
@@ -626,7 +644,7 @@ def ties(X, E):
     has = other.any(1)
     a = np.nonzero(has)[0]
     b = nb[a, other[a].argmax(1)]
-    return np.unique(np.sort(np.column_stack([a, b]), 1), axis=0)
+    return _uniq(np.sort(np.column_stack([a, b]), 1))
 
 
 def slide(X, Y, E, he, weight, tgt, tied=None):
@@ -784,7 +802,7 @@ def guard(X, Y0, Y1, F, h0, shown, base_spec):
     if (hs1 < -1e-4).mean() * 100 > (hs0 < -1e-4).mean() * 100 + 0.01 or hs1.min() < hs0.min() - 5e-5:
         return False
     if F is not None and len(F):
-        Ed = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0)
+        Ed = _uniq(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1))
         l0 = np.linalg.norm(X[Ed[:, 0]] - X[Ed[:, 1]], axis=1)
         Ed, l0 = Ed[l0 > 1e-4], l0[l0 > 1e-4]
         q0 = np.linalg.norm(Y0[Ed[:, 0]] - Y0[Ed[:, 1]], axis=1) / l0
@@ -876,7 +894,7 @@ def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None, free=None):
         n0 = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
         turned = lambda Z: (n0 * np.cross(Z[F[:, 1]] - Z[F[:, 0]], Z[F[:, 2]] - Z[F[:, 0]])).sum(1) < 0
         f0, f1, fl = turned(Y0), turned(Y), lab[F[:, 0]]
-    ie = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0) if F is not None else E
+    ie = _uniq(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1)) if F is not None else E
     l0 = np.linalg.norm(X[ie[:, 0]] - X[ie[:, 1]], axis=1)
     ok_e = l0 > 1e-3
     ie, l0 = ie[ok_e], l0[ok_e]
@@ -1196,7 +1214,7 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
 
     def out(need, ns):  # the skin direction averaged over INK_FOLD around each lifted vertex: under the bust one side of a
         # strap took the breast's and the other the ribs', and they changed places (Angel, Heavy Hearts: 31 -> 336)
-        at, cell = np.unique(np.round(Y / (INK_FOLD / 5)).astype(int), axis=0, return_inverse=True)
+        at, cell = _uniq(np.round(Y / (INK_FOLD / 5)).astype(int), return_inverse=True)
         cell = cell.ravel()
         n = np.bincount(cell)
         P, S = (np.stack([np.bincount(cell, V[:, k]) for k in range(3)], 1) for V in (Y, ns))
@@ -1726,7 +1744,7 @@ def report(Ps, Qs, Fs, h0s, shown):
     if Fs and all(f is not None for f in Fs):
         off = np.cumsum([0] + [len(p) for p in Ps])[:-1]
         F = np.vstack([f + o for f, o in zip(Fs, off)])
-        E = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1), axis=0)
+        E = _uniq(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1))
         l0 = np.linalg.norm(P[E[:, 0]] - P[E[:, 1]], axis=1)
         l1 = np.linalg.norm(Q[E[:, 0]] - Q[E[:, 1]], axis=1)
         k = l0 > 1e-3
