@@ -28,6 +28,9 @@ if (
 VERSION = "2.1"  # also in version_info.txt (the exe's properties)
 
 
+CHEST_SHAPES = ("", "natural", "normal")  # 'Chest shape' of an outfit: automatic, natural chest, normal chest
+
+
 def pasties_value(on, text):
     """'Move pasties up / down' as whole mm: 0 when the box is unticked or the text is no number; else the number
     rounded and kept within -30 .. +30."""
@@ -2139,15 +2142,15 @@ def body_source(game, tag, body_files=None, log=lambda m: None):
 
 
 def setup(
-    game, src, tgt, log, progress=lambda f: None, body_files=None, wk_existing=None
+    game, src, tgt, log, progress=lambda f: None, body_files=None, wk_existing=None, same=False
 ):
     """Everything needed before refitting from body src to body tgt: -> (wolvenkit exe, {body tag: glb list}).
-    body_files: {body tag: file the user picked}."""
+    body_files: {body tag: file the user picked}. same: src may be tgt (only the chest shape changes)."""
     if not is_game_dir(game):
         raise ToolError(
             "Please choose your Cyberpunk 2077 game folder (the one with the 'bin' and 'archive' folders)."
         )
-    if src == tgt:
+    if src == tgt and not same:
         raise ToolError(
             "'Outfit made for' and 'Your body mod' are both %s, so there is nothing to refit. Set 'Outfit made for' "
             "to the body the outfit was made for." % body_name(src)
@@ -2183,7 +2186,7 @@ def setup(
             )
         )
     cages = {}
-    for t in (src, tgt):
+    for t in found:
         if found[t][0].lower().endswith(".archive"):
             check_body_archive(found[t][0], t)
         cages[t] = ensure_cages(t, found[t], game, wk, log)
@@ -2229,6 +2232,7 @@ def run_batch(
     chest_room=0.0,
     pasties_shift=0,
     butt_room=0.0,
+    chest="",
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -2242,7 +2246,9 @@ def run_batch(
     make_zip: also pack each refit into its own zip (archive/pc/mod/...) for Vortex / Mod Organizer 2.
     chest_room: 'Adjust room at the chest' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod.
-    butt_room: 'Adjust room at the butt' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod."""
+    butt_room: 'Adjust room at the butt' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
+    chest: 'Chest shape', one of CHEST_SHAPES for all or {input: one}, see refit.refit_mod. With a choice an outfit made
+    for tag isn't left out: its tops are refit to the body's other chest shape."""
     import refit
 
     cancel = cancel or threading.Event()
@@ -2251,11 +2257,16 @@ def run_batch(
     if do_install:
         installed(log)  # a damaged list is named before anything is refit
     made = src if isinstance(src, dict) else dict.fromkeys(inputs, src)
+    chests = chest if isinstance(chest, dict) else dict.fromkeys(inputs, chest)
+    if any(chests.values()) and not bodies()["bodies"][tag].get("uncovered"):
+        log("'Chest shape' has no effect: %s has only one chest shape this tool knows." % body_name(tag))
+        chests = {}
+    reshape = {i for i in inputs if made[i] == tag and chests.get(i)}  # made for tag, but for its other chest
     ready, wrong = {}, {}  # body the outfits are made for -> (wolvenkit exe, cages) / why it can't be used
     want = list(dict.fromkeys(made[i] for i in inputs))
-    for s in [s for s in want if s != tag] or want:  # only outfits made for tag: setup says so
+    for s in [s for s in want if s != tag or reshape] or want:  # only outfits made for tag: setup says so
         try:
-            ready[s] = setup(game, s, tag, log, progress, body_files, None if ready else wk_existing)
+            ready[s] = setup(game, s, tag, log, progress, body_files, None if ready else wk_existing, bool(reshape))
             log("Refitting from %s to %s." % (body_name(s), body_name(tag)))
         except ToolError as e:
             if stopped():
@@ -2302,7 +2313,7 @@ def run_batch(
         if cancel.is_set():
             break
         src = made[inp]
-        if src == tag:
+        if src == tag and inp not in reshape:
             log("")
             log("=== %s ===" % os.path.basename(inp))
             log("Left out: it is made for %s, so it already fits." % body_name(tag))
@@ -2352,6 +2363,7 @@ def run_batch(
                 left_out,
                 warns,
                 butt_room=butt_room,
+                chest=chests.get(inp) or "",
             )
             if left_out:
                 log(

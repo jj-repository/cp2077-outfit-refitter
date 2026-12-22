@@ -847,16 +847,128 @@ def fake_batch(core, refit, t, tag="angel"):
             f.write(" ".join(open(a).read() for a in arcs))
         return p
 
-    def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {})):
+    def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {}), chest=""):
         keep = core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod
         core.setup, core.rdar.Rdar, core.rig_mods = setup, Words, (lambda g: [])
         refit.refit_mod = refit_mod
         try:
-            return core.run_batch(files, tag, game, out, log, do_install=install, src=src)
+            return core.run_batch(files, tag, game, out, log, do_install=install, src=src, chest=chest)
         finally:
             core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
 
     return run, game, out
+
+
+def check_chest_shape(refit):
+    """'Chest shape': the refit carries the outfit's .app with the chest tag of the picked shape (other tags stay,
+    appearances of other meshes stay), a file that doesn't read back right stops the outfit, and an outfit made for
+    the target body is refit when a shape is picked for it (left out without one)."""
+    import core
+
+    m = "a\\top_{gender}_{body}_{feet}.mesh"
+    assert refit.names_mesh(refit.norm_mesh("*" + m), "a\\top_w_ebb_flat.mesh", ("base_body", "ebb"))
+    assert not refit.names_mesh(refit.norm_mesh("*" + m), "a\\top_w_eve_flat.mesh", ("base_body", "ebb"))
+    cname = lambda t: {"$type": "CName", "$storage": "string", "$value": t}
+    look = lambda mesh, *tags: {"mesh": mesh, "visualTags": {"$type": "redTagList", "tags": [cname(t) for t in tags]}}
+    t = tempfile.mkdtemp(prefix="outfitrefit_shape_")
+    data, real, broken = core.DATA, refit.run, []
+
+    def tool(args, game=None, ok=None):  # WolvenKit: .app = the JSON itself
+        f, d = args[3], args[args.index("-o") + 1]
+        back = args[2] == "serialize"
+        shutil.copy(f, os.path.join(d, os.path.basename(f) + ".json" if back else os.path.basename(f)[:-5]))
+        if back and broken:
+            open(os.path.join(d, os.path.basename(f) + ".json"), "w").write('{"Data": 1}')
+
+    try:
+        js, pack = os.path.join(t, "js"), os.path.join(t, "pack")
+        os.makedirs(os.path.join(js, "a"))
+        doc = {"Data": [look("*" + m, "hide_x", "hyst_boobs_natural"), look("a\\pants.mesh", "hyst_boobs_squish"), look("a\\bra.mesh")]}
+        with open(os.path.join(js, "a", "o.app.json"), "w") as f:
+            json.dump(doc, f)
+        refit.run = tool
+        go = lambda want, meshes, n: refit.retag(js, "", pack, want, meshes, ("base_body", "ebb"), "wk", "", os.path.join(t, n))
+        tags = lambda: [[x["$value"] for x in o["visualTags"]["tags"]] for o in json.load(open(os.path.join(pack, "a", "o.app")))["Data"]]
+        top = {"a\\top_w_ebb_flat.mesh"}
+        assert go(None, top, "1") == [os.path.join("a", "o.app")], "normal: the .app is not in the refit"
+        assert tags() == [["hide_x"], ["hyst_boobs_squish"], []], tags()
+        go("hyst_boobs_nipple", top | {"a\\bra.mesh"}, "2")
+        assert tags() == [["hide_x", "hyst_boobs_nipple"], ["hyst_boobs_squish"], ["hyst_boobs_nipple"]], tags()
+        assert go("hyst_boobs_natural", top, "3") == [], "nothing to change, but a file was written"
+        broken.append(1)
+        try:
+            go(None, top, "4")
+            assert False, "a .app that reads back differently was accepted"
+        except core.ToolError:
+            pass
+        # the batch: made for the target body
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        files = []
+        for n in ("A", "B"):
+            files.append(os.path.join(t, n + ".archive"))
+            open(files[-1], "w").write(n)
+        same = []
+        res = run(files, False, lambda m: None, src="angel", chest={files[0]: "natural"},
+                  setup=lambda *a, **k: (same.append(a[-1]), (None, {}))[1])
+        assert [bool(r[1]) for r in res] == [True, False] and same == [True], (res, same)
+    finally:
+        core.DATA, refit.run = data, real
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def chest_shape_test(core, wk, game, spec, run_case, barch, log, fails):
+    """--chest-shape SRC>TAG:natural|normal=OUTFIT: refit OUTFIT with that 'Chest shape'. The refit must hold an .app
+    whose appearances ask for that shape, and every refit chest garment must clear the chest the game then shows: a
+    vertex 0.5 mm - 2 cm above the source chest is not inside the target's picked chest, triangle-exact."""
+    import numpy as np
+    import refit
+
+    bodies, inp = spec.split("=", 1)
+    src, _, tag = bodies.partition(">")
+    tag, _, shape = tag.partition(":")
+    _, cages = core.setup(game, src, tag, log, body_files=barch, same=True)
+    want = core.bodies()["bodies"][tag]["uncovered"] if shape == "natural" else None
+    shown = core.shape_cage(cages[tag], tag, want)
+    if want and shown == cages[tag]:
+        log("FAIL: %s has no natural chest" % tag)
+        fails.append("chest shape " + spec)
+        return
+    work = tempfile.mkdtemp(prefix="shape_", dir=core._work_root())
+    try:
+        arch = run_case(src, tag, inp, os.path.join(work, "out"), chest=shape, replace_own=False)
+        x, js = os.path.join(work, "x"), os.path.join(work, "js")
+        if not arch:
+            fails.append("chest shape " + spec)
+            return
+        core.run([wk, "unbundle", arch, "-o", x, "-r", r"\.(app|ent)$"], game)
+        os.makedirs(js)
+        for f in glob.glob(os.path.join(x, "**", "*.*"), recursive=True):
+            core.run([wk, "convert", "serialize", f, "-o", js], game)
+        got = [refit.SHAPE_TAG.findall(json.dumps(o["visualTags"])) for _, _, o, _ in refit.appearances(js)]
+        ok = bool(got) and ([want] in got if want else not any(got))
+        log("  chest tags in the refit's .app: %s" % got)
+        spos = {}
+        for k, arc in enumerate(core.prepare_input(inp, os.path.join(work, "in"), lambda m: None, src)):
+            spos.update(positions(wk, game, arc, os.path.join(work, "s%d" % k)))
+        sx, tx = core.xl_name(src), core.xl_name(tag)
+        n = bad = 0
+        for name, parts in positions(wk, game, arch, os.path.join(work, "p")).items():
+            sp = spos.get(name.replace("_%s.mesh" % tx, "_%s.mesh" % sx)) or spos.get(name)
+            if sp is None or [len(p) for p in sp] != [len(p) for p in parts] or not refit.on_chest(np.vstack(sp), cages[src]):
+                continue
+            h0 = refit.skin_height(np.vstack(sp), cages[src])[0]
+            h1 = refit.skin_height(np.vstack(parts), shown)[0]
+            was = (h0 > 0.0005) & (h0 < 0.02) & (np.abs(h1) < 0.02)
+            n, bad = n + int(was.sum()), bad + int((was & (h1 < -0.0001)).sum())
+        log("  %d chest garment vertices near the skin, inside the %s chest: %d" % (n, shape, bad))
+        if not ok or not n or bad > n // 2000:
+            log("FAIL: chest shape %s" % shape)
+            fails.append("chest shape " + spec)
+        else:
+            log("  chest shape %s OK" % shape)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def check_outfit_names(core, refit):
@@ -961,14 +1073,15 @@ def check_outfit_names(core, refit):
 
 def check_made_for(core, gui):
     """In the window: every outfit in the list has its own 'made for', from its name or picked for it alone; an outfit
-    that leaves the list changes nothing for the others, nor for the next one. The refit gets them per outfit."""
+    that leaves the list changes nothing for the others, nor for the next one. The refit gets them per outfit. The same
+    for its 'Chest shape', which is remembered for the outfit; a body with one chest shape gets none."""
     import tkinter as tk
 
     data, core.DATA = core.DATA, tempfile.mkdtemp(prefix="outfitrefit_made_")
     root, batch, find = tk.Tk(), core.run_batch, core.mo2_instance
     root.withdraw()
     try:
-        app, got = gui.App(root, []), {}
+        app, got, chest = gui.App(root, []), {}, {}
         app.log = lambda m: None
         made = lambda: [app.made[f] for f in app.files()]
         corset, dress, top = "Corset for Angel {x}.zip", "c:\\a b\\Kwek Dress.zip", "Plain Top.zip"
@@ -992,17 +1105,33 @@ def check_made_for(core, gui):
         root.update()
         assert app.src_tag() == "angel", "the selected outfit's body is not shown"
         app.body.set(core.body_name("ebb"))
+        app.lst.selection_set([top])
+        app.shape.set("Natural chest")
+        app.picked_shape()
+        app.lst.selection_set([corset])
+        app.show_made()
+        assert app.shape.get() == "Automatic", "the selected outfit's chest shape is not shown"
         core.mo2_instance = lambda: None
 
         def fake(files, *a, **k):
             got.update(zip(files, [a[9][f] for f in files]))
+            chest.update(a[16])
             return []
 
         core.run_batch = fake
         app.start()
         app.worker.join(20)
         assert got == {dress: "vanilla", corset: "angel", top: "eve"}, got
+        assert chest == {dress: "", corset: "", top: "natural"}, chest
         app.busy = False
+        app.lst.selection_set([top])
+        app.remove_sel()
+        assert app.shape.get() == "Automatic", "a chest shape stayed after its outfit left"
+        app.add([top])
+        assert app.shapes[top] == "natural" and app.lst.set(top, "shape") == "Natural chest", "chest shape not remembered"
+        app.body.set(core.body_name("siren"))
+        assert app.chest_shapes() == {}, "a chest shape for a body that has only one"
+        app.body.set(core.body_name("ebb"))
         pick("eve", [])
         assert made() == ["eve"] * 3, made()
         app.add(["Next.zip"])
@@ -4234,6 +4363,7 @@ def main(a):
     for name, check in (
         ("tattoo layer cleared at the chest", check_chest_ink),
         ("clothes move with a body that bends differently", check_moves_forced),
+        ("chest shape picked for an outfit", check_chest_shape),
     ):
         try:
             check(__import__("refit"))
@@ -4610,6 +4740,12 @@ def main(a):
         except Exception:
             log("FAIL: clothed chest test crashed:\n" + traceback.format_exc())
             fails.append("chest " + c)
+    for c in opt_all(a, "--chest-shape"):
+        try:
+            chest_shape_test(core, wk, game, c, run_case, barch, log, fails)
+        except Exception:
+            log("FAIL: chest shape test crashed:\n" + traceback.format_exc())
+            fails.append("chest shape " + c)
     for c in opt_all(a, "--replace-own"):
         try:
             own_test(core, rdar, wk, game, c, barch, log, fails)
