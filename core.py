@@ -326,6 +326,28 @@ def run(args, game=None, ok=None):
     return out
 
 
+def check_names(archive):
+    """Raises a ToolError when a file name inside an .archive points outside the folder it is unpacked into."""
+    try:
+        bad = rdar.unsafe_names(archive)
+    except Exception:
+        bad = ["a list of names that can't be read"]
+    if bad:
+        raise ToolError(
+            "%s was not unpacked: it holds file names that a clothing or body mod never has (%s) and that could write files "
+            "anywhere on your PC. Better don't use this file; get the mod again from its own page."
+            % (os.path.basename(archive), ascii(bad[0][:80]))
+        )
+
+
+def unbundle(wk, archive, dest, game, only=None):
+    """The one way to unpack an .archive (or the game's own content folder) into dest, its file names checked first.
+    only: an expression for the names wanted."""
+    if not os.path.isdir(archive):
+        check_names(archive)
+    return run([wk, "unbundle", archive, "-o", dest] + (["-r", only] if only else []), game)
+
+
 def run_group(cmd, files, game):
     """One WolvenKit call for many files: starting it reads the game's whole file list, far longer than one file takes.
     cmd: paths -> arguments; files: {file: the output it gives}, outputs not there yet. -> the files that were done.
@@ -815,7 +837,7 @@ def ensure_nipples(d, game, wk, key=None):
     tmp = _work_dir("nip")
     try:
         for s in vanilla_sources(game):
-            run([wk, "unbundle", s, "-o", tmp, "-r", "^" + re.escape(m) + "$"], game)
+            unbundle(wk, s, tmp, game, "^" + re.escape(m) + "$")
         os.makedirs(od, exist_ok=True)
         run([wk, "export", os.path.join(tmp, m), "-o", od, "-gp", game], game)
     except (RuntimeError, OSError):
@@ -845,12 +867,12 @@ def ensure_decals(d, key, sources, game, wk, log):
         own = []
         if not bodies()["bodies"][key].get("game"):
             s = body_archive_in(sources[0], os.path.join(tmp, "dl"), key)
-            run([wk, "unbundle", s, "-o", ub, "-r", rx(names)], game)
+            unbundle(wk, s, ub, game, rx(names))
             own = [n for n in names if has(n)]
         rest = [n for n in names if n not in own]
         if rest:
             for s in vanilla_sources(game):
-                run([wk, "unbundle", s, "-o", ub, "-r", rx(rest)], game)
+                unbundle(wk, s, ub, game, rx(rest))
         shutil.rmtree(od, ignore_errors=True)
         os.makedirs(od)
         got, bad = [], []
@@ -905,12 +927,12 @@ def ensure_legs(d, key, sources, game, wk):
         if names and not bodies()["bodies"][key].get("game"):
             s = body_archive_in(sources[0], os.path.join(tmp, "dl"), key)
             leg = os.path.dirname(names[0]) + "\\l0_000_pwa_base__"
-            run([wk, "unbundle", s, "-o", ub, "-r", "^" + re.escape(leg) + r"[^\\]+\.mesh$"], game)
+            unbundle(wk, s, ub, game, "^" + re.escape(leg) + r"[^\\]+\.mesh$")
             own = sorted(glob.glob(os.path.join(ub, glob.escape(leg) + "*.mesh")))
         rest = [n for n in names if os.path.basename(n).lower() not in {os.path.basename(p).lower() for p in own}]
         if rest:
             for s in vanilla_sources(game):
-                run([wk, "unbundle", s, "-o", ub, "-r", "^(" + "|".join(re.escape(n) for n in rest) + ")$"], game)
+                unbundle(wk, s, ub, game, "^(" + "|".join(re.escape(n) for n in rest) + ")$")
         shutil.rmtree(od, ignore_errors=True)
         got = []
         for p, kind in [(p, "own") for p in own] + [(os.path.join(ub, n), "game") for n in rest]:
@@ -972,16 +994,16 @@ def ensure_cages(key, sources, game, wk, log):
                 check_body_archive(s, key)
                 beside = sorted(glob.glob(os.path.join(os.path.dirname(s), "*.archive")))
                 parts = [a for a in beside if a != s and is_part(a, key)] + [a for a in parts if a not in beside]
-            run([wk, "unbundle", s, "-o", ub, "-r", rx], game)
+            unbundle(wk, s, ub, game, rx)
         missing = [m for m in meshes if not os.path.isfile(os.path.join(ub, m))]
         for s in parts:  # the body's arms from another mod (Solo Arms): only what the body archive lacks
             if missing:
-                run([wk, "unbundle", s, "-o", ub, "-r", "^(" + "|".join(re.escape(m) for m in missing) + ")$"], game)
+                unbundle(wk, s, ub, game, "^(" + "|".join(re.escape(m) for m in missing) + ")$")
                 missing = [m for m in meshes if not os.path.isfile(os.path.join(ub, m))]
         if missing and not bodies()["bodies"][key].get("game"):
             # a body mod that keeps some of the game's meshes (Lush: the arms): V shows the game's own there
             for s in vanilla_sources(game):
-                run([wk, "unbundle", s, "-o", ub, "-r", "^(" + "|".join(re.escape(m) for m in missing) + ")$"], game)
+                unbundle(wk, s, ub, game, "^(" + "|".join(re.escape(m) for m in missing) + ")$")
         os.makedirs(d)
         for m in meshes:
             mp = os.path.join(ub, m)
@@ -2623,6 +2645,15 @@ def run_batch(
             if extra:
                 arcs = pick_variants(arcs, game, log)
             left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
+            for a in list(arcs):
+                try:
+                    check_names(a)
+                except ToolError as e:  # the outfit's other files are refit without it
+                    arcs.remove(a)
+                    if not arcs:
+                        raise
+                    log("Warning: %s" % e)
+                    left_out.append(str(e))
             warns = []  # refit_mod's warnings: the refit is made, but something about it may be wrong
             res = None if own and not clothes else refit.refit_mod(
                 arcs,

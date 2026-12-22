@@ -62,11 +62,11 @@ def opt(a, k, d=None):
 
 def positions(wk, game, arch, tmp):
     """{mesh name: [positions per primitive]} of every mesh in an archive (WolvenKit export)."""
-    import refit
+    import core, refit
     from core import run
 
     src, glbd = os.path.join(tmp, "src"), os.path.join(tmp, "glb")
-    run([wk, "unbundle", arch, "-o", src], game)
+    core.unbundle(wk, arch, src, game)
     out = {}
     for m in glob.glob(os.path.join(src, "**", "*.mesh"), recursive=True):
         rel = os.path.relpath(m, src).lower()
@@ -559,6 +559,93 @@ def check_pairs(core, refit):
         assert "dress half more" in state().values(), state()
     finally:
         core.DATA, core.DEFAULT_OUT, core.shutil.copy2 = data, out0, copy
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_archive_names(core, refit, rdar):
+    """No .archive is unpacked when a file name inside points outside the folder: an outfit's, a body's and an installed
+    one. The outfit's other files are refit; an archive without a name list is unpacked as before."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_names_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    run1, run2, got = core.run, refit.run, []
+
+    def named(name, names, size=None):
+        """A small archive with a name list (not compressed). size: a wrong one, the list can't be read then."""
+        raw = "\0".join(names + [""]).encode("utf-8")
+        p = os.path.join(t, name + ".archive")
+        write_rdar(p, [rdar.fnv(n) for n in names])
+        with open(p, "rb") as f:
+            b = bytearray(f.read())
+        b[8:16] = struct.pack("<Q", len(b))  # the index is found through the header: a second one behind the names
+        cust = b"SRXL" + struct.pack("<Iiii", 1, size or len(raw), len(raw), len(names)) + raw
+        b[40:44] = struct.pack("<I", len(cust))
+        idx = bytes(b[0xAC:])
+        b[8:16] = struct.pack("<Q", 0xAC + len(cust))
+        with open(p, "wb") as f:
+            f.write(bytes(b[:0xAC]) + cust + idx)
+        assert size or rdar.Rdar(p).names == names, rdar.Rdar(p).names
+        return p
+
+    def tool(args, game=None, ok=None):  # WolvenKit
+        got.append(os.path.basename(args[2]))
+        raise RuntimeError("made up")
+
+    body = core.body_meshes("angel")
+    bad = ["..\\..\\x.exe", "base\\..\\..\\x", "../x", "C:\\x.exe", "c:x", "x.mesh:stream", "\\x", "\\\\pc\\share\\x", "//pc/share/x",
+           ".. \\x", "a\\...\\x", "a\\b.\\x", "a\\x ", "con", "a\\NUL.txt", "a\\com1\\x", "a\nb"]
+    good = ["base\\characters\\garment\\x.mesh", "mod - v1.2\\it's (new)\\x_{body}.mesh", "console\\community.mesh", "a\\.hidden\\x",
+            "日本\\x.mesh", "a\\\\b.mesh", "*mod\\x.ent"]
+    try:
+        core.run = refit.run = tool
+
+        def unpacked(a):
+            """Is the archive handed to WolvenKit: as an outfit, as the body mod, as a refit already in the game?"""
+            out = []
+            for do in (
+                lambda w: refit.refit_mod([a], "x", w, os.path.join(t, "out"), "vanilla", "angel", {}, "wk", None, lambda m: None),
+                lambda w: core.ensure_cages("angel", [a], t, "wk", lambda m: None),
+            ):
+                got.clear()
+                w = tempfile.mkdtemp(dir=t)
+                try:
+                    do(w)
+                except Exception as e:
+                    out.append(bool(got))
+                    assert got or "was not unpacked" in str(e) or "9999" in a, e
+            assert len(out) == 2 and len(set(out)) == 1, (a, out)
+            return out[0]
+
+        for n in bad:
+            assert not unpacked(named("bad", body + [n])), "unpacked with the name %r" % n
+            assert not unpacked(named("bad", [n] + body)), "unpacked with the name %r" % n
+        assert not unpacked(named("9999", body, 9999)), "unpacked although its names can't be read"
+        assert unpacked(named("good", body + good))
+        write_rdar(os.path.join(t, "nolist.archive"), [rdar.fnv(n) for n in body])
+        assert unpacked(os.path.join(t, "nolist.archive"))
+        # one bad file in a download: the others are refit, and the result says what is missing
+        core.run, refit.run = run1, run2
+        run, game, out = fake_batch(core, refit, t)
+        d = os.path.join(t, "in", "Set")
+        os.makedirs(d)
+        with open(os.path.join(d, "top.archive"), "w") as f:
+            f.write("top")
+        shutil.copy(named("evil", ["..\\x.mesh"]), d)
+        lone = os.path.join(t, "in", "evil.archive")
+        shutil.copy(os.path.join(d, "evil.archive"), lone)
+        ids, core.mesh_ids = core.mesh_ids, lambda a: {a}
+        try:
+            res = run([d, lone], False, got.append)
+        finally:
+            core.mesh_ids = ids
+        assert [m[0] for m in run.made] == ["top"], run.made
+        assert [core.outcome(r)[0] for r in res] == ["partly", "failed"], res
+        assert all("evil.archive was not unpacked" in core.outcome(r)[1] for r in res), res
+        if not getattr(sys, "frozen", False):  # nobody starts WolvenKit's unbundle without the check
+            here = os.path.dirname(os.path.abspath(core.__file__))
+            calls = [f for f in glob.glob(os.path.join(here, "*.py")) for x in open(f, encoding="utf-8") if re.search(r'\[[^\]]*, "unbundle"', x)]
+            assert [os.path.basename(f) for f in calls] == ["core.py"], calls
+    finally:
+        core.run, refit.run, core.DATA = run1, run2, data
         shutil.rmtree(t, ignore_errors=True)
 
 
@@ -1203,7 +1290,7 @@ def chest_shape_test(core, wk, game, spec, run_case, barch, log, fails):
         if not arch:
             fails.append("chest shape " + spec)
             return
-        core.run([wk, "unbundle", arch, "-o", x, "-r", r"\.(app|ent)$"], game)
+        core.unbundle(wk, arch, x, game, r"\.(app|ent)$")
         os.makedirs(js)
         for f in glob.glob(os.path.join(x, "**", "*.*"), recursive=True):
             core.run([wk, "convert", "serialize", f, "-o", js], game)
@@ -3056,7 +3143,7 @@ def xl_outfit(wk, game, core, where):
     arm = core.bodies()["meshes"][1]
     ub, js, pk = (os.path.join(where, x) for x in ("ub", "js", "pk"))
     for s in core.vanilla_sources(game):
-        core.run([wk, "unbundle", s, "-o", ub, "-r", "^" + re.escape(arm) + "$"], game)
+        core.unbundle(wk, s, ub, game, "^" + re.escape(arm) + "$")
     mesh = os.path.join(ub, arm)
     assert os.path.isfile(mesh), "the game's arm mesh was not found"
     os.makedirs(js)
@@ -3255,7 +3342,7 @@ def check_own_reader(wk, game, outfit, work, log):
     src = os.path.join(work, "src")
     arcs = core.prepare_input(outfit, os.path.join(work, "in"), lambda m: None)
     for a in arcs:
-        core.run([wk, "unbundle", a, "-o", src], game)
+        core.unbundle(wk, a, src, game)
     if not all(rdar.Rdar(a).names for a in arcs):
         refit.recover_names(src, arcs)
     bad, n_own, n_wk = [], 0, 0
@@ -4735,7 +4822,7 @@ def motion_test(core, wk, game, spec, run_case, barch, log, fails):
                 fails.append("motion " + os.path.basename(inp))
                 return
             src = os.path.join(work, "s%s" % on)
-            core.run([wk, "unbundle", arch, "-o", src], game)
+            core.unbundle(wk, arch, src, game)
             before = after = near = 0
             for m in glob.glob(os.path.join(src, "**", "*.mesh"), recursive=True):
                 gd = os.path.join(work, "g%s" % on, os.path.basename(m))
@@ -5786,6 +5873,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError, core.ToolError) as e:
         log("FAIL a refit's files change all or not at all: %s" % (e,))
         fails.append("pairs")
+    try:
+        check_archive_names(core, __import__("refit"), rdar)
+        log("names inside an .archive are checked before it is unpacked OK")
+    except (AssertionError, OSError, RuntimeError) as e:
+        log("FAIL names inside an .archive: %s" % (e,))
+        fails.append("archive names")
     try:
         check_two_windows(core, __import__("gui"))
         log("two windows: one installs at a time, 'Uninstall...' doesn't freeze OK")

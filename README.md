@@ -587,6 +587,8 @@ Robustness (1.8):
 - Plain messages for Windows file errors (access denied / file in use, disk full, path too long); an install that
   fails keeps the refit in the output folder. A WolvenKit that doesn't start (not a .NET problem) is downloaded
   again once.
+- An `.archive` is only unpacked when every file name inside stays in its folder (`core.unbundle`, the one place that
+  starts WolvenKit's unbundle); another one is refused with a message, the rest of the outfit is refit.
 - `.7z` / `.rar` without 7-Zip: Windows' own `tar.exe` (libarchive); 7-Zip is also found through its registry entry.
 - Game folder: the Xbox app's `XboxGames\Cyberpunk 2077\Content` is searched; a picked folder one level off is
   corrected.

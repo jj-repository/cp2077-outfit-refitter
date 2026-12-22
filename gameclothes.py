@@ -394,7 +394,7 @@ def take_out_of_older(archive, game, wk, log):
         try:
             src, out = os.path.join(work, "src"), os.path.join(work, "out")
             os.makedirs(src), os.makedirs(out)
-            core.run([wk, "unbundle", p, "-o", src], game)
+            core.unbundle(wk, p, src, game)
             for f in glob.glob(os.path.join(glob.escape(src), "**", "*.mesh"), recursive=True):
                 if rdar.fnv(os.path.relpath(f, src)) in both:
                     os.remove(f)

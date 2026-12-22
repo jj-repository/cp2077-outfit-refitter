@@ -33,6 +33,7 @@ from core import (
     bodies,
     body_name,
     change_files,
+    check_names,
     free_name,
     male_body,
     run,
@@ -40,6 +41,7 @@ from core import (
     shape_cage,
     stop_here,
     stopped,
+    unbundle,
     xl_beside,
     xl_name,
 )
@@ -2281,7 +2283,7 @@ def recover_names(src, arcs):
         dst = os.path.normpath(os.path.join(src, n))
         if (  # names come from the download: never let one point outside the folder
             os.path.commonpath([dst, os.path.normpath(src)]) != os.path.normpath(src)
-            or ":" in n
+            or rdar.leaves_folder(n)
             or os.path.exists(dst)
         ):
             continue
@@ -3200,9 +3202,14 @@ def refit_mod(
     # the game loads the archives by name and the first one wins (a '0_' Garment Support add-on beats the main file):
     # unpacked in reverse order, the version the game shows is written last. ponytail: plain name order
     for a in sorted(arcs, key=os.path.basename, reverse=True):
-        run([wk, "unbundle", a, "-o", src], game)
+        unbundle(wk, a, src, game)
     for a, paths in shown_versions(arcs, game).items():
-        run([wk, "unbundle", a, "-o", src, "-r", "^(" + "|".join(re.escape(x) for x in paths) + ")$"], game)
+        try:
+            check_names(a)
+        except ToolError as e:
+            log("  Warning: %s" % e)
+            continue
+        unbundle(wk, a, src, game, "^(" + "|".join(re.escape(x) for x in paths) + ")$")
         log(
             "  %s: the game shows the version in %s (it loads first, e.g. a Garment Support add-on); the refit starts "
             "from that one" % (", ".join(os.path.basename(x) for x in paths), os.path.basename(a))

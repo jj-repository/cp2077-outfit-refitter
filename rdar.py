@@ -140,6 +140,41 @@ def fnv(s):
     return h
 
 
+def name_list(c):
+    """(all names in an archive's name list c, how many of them count)."""
+    if c[:4] != b"SRXL":
+        return [], 0
+    ver, size, zsize, count = struct.unpack_from("<Iiii", c, 4)
+    body = c[20 : 20 + zsize]
+    raw = body if zsize == size else oodle_dec(body, size)
+    return [n.decode("utf-8", "replace") for n in raw.split(b"\0")], count
+
+
+RESERVED = re.compile(r"(con|prn|aux|nul|conin\$|conout\$|(com|lpt)[0-9\u00b9\u00b2\u00b3]) *(\.|$)", re.I)
+
+
+def leaves_folder(name):
+    """Could a file of this name land outside the folder an archive is unpacked into, or on a device? True for '..', a
+    drive or stream (':'), a leading slash, a part that ends in a dot or space (Windows cuts those off: '.. ' is '..')
+    and the reserved names (CON, NUL, COM1, ...). None of 1666 real archives has such a name."""
+    parts = name.replace("/", "\\").split("\\")
+    return bool(
+        re.search(r"[:\x00-\x1f]", name)
+        or name and not parts[0]
+        or any(p and (p != p.rstrip(". ") or RESERVED.match(p)) for p in parts)
+    )
+
+
+def unsafe_names(path):
+    """The names in archive `path` that leaves_folder. Raises when it has a name list that can't be read (WolvenKit may
+    still take names from it); without a list ([]) the files are unpacked under numbers."""
+    with open(path, "rb") as f:
+        h = f.read(0xAC)
+        if h[:4] != b"RDAR" or len(h) < 0xAC:
+            return []  # not an archive: WolvenKit refuses it
+        return [n for n in name_list(f.read(struct.unpack_from("<I", h, 40)[0]))[0] if leaves_folder(n)]
+
+
 class Rdar:
     """Header, file names and index of one archive; data is read lazily."""
 
@@ -173,16 +208,8 @@ class Rdar:
     @property
     def names(self):  # needs Oodle when the name list is compressed
         if self._names is None:
-            c = self.cust
-            if not c or c[:4] != b"SRXL":
-                self._names = []
-            else:
-                ver, size, zsize, count = struct.unpack_from("<Iiii", c, 4)
-                body = c[20 : 20 + zsize]
-                raw = body if zsize == size else oodle_dec(body, size)
-                self._names = [
-                    n.decode("utf-8", "replace") for n in raw.split(b"\0")[:count]
-                ]
+            n, count = name_list(self.cust)
+            self._names = n[:count]
         return self._names
 
     def hashes(self):
