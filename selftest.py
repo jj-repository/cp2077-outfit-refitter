@@ -1515,8 +1515,7 @@ def check_one_archive(core, refit, gui):
         run([a, b], True, msgs.append)  # off: one file each
         assert sorted(mine()) == ["!!!AngelRefit_%s.%s" % x for x in (
             ("Coat", "archive"), ("Coat", "xl"), ("Dress", "archive"), ("Dress", "xl"))], mine()
-        shutil.rmtree(out)
-        res = run([a, b, c], True, msgs.append, one_archive=True, make_zip=True)
+        res = run([a, b, c], True, msgs.append, one_archive=True, make_zip=True)  # takes the single ones out of the output folder
         got = mine(out)
         assert sorted(os.path.splitext(f)[1] for f in got) == [".archive", ".xl", ".zip"], (list(got), msgs)
         one = next(f for f in got if f.endswith(".archive"))
@@ -1557,7 +1556,8 @@ def check_one_archive(core, refit, gui):
         assert core.again_problem(core.installed_refits(game)[0]) == ("gone", c)
         # one of them refit alone: the one file stays, it holds the others; taken out, all of it is gone
         run([a], True, msgs.append, tag="ebb")
-        assert len([f for f in mine() if f.endswith(".archive")]) == 2, list(mine())
+        got = core.in_load_order([f for f in mine() if f.endswith(".archive")], {})
+        assert len(got) == 2 and got[0] == "!!!EbbRefit_Coat.archive", "the outfit refit alone is loaded first: %s" % got
         w = app.uninstall()
         w.withdraw()
         w.lb.select_set(next(i for i, r in enumerate(w.lb.get(0, "end")) if "Hat" in r and r.startswith("Refit file")))
@@ -1748,6 +1748,12 @@ def check_who_wins(core, gui):
         put("!!!!EveRefit_Dress.archive", 1)
         assert core.who_wins([refit], t)[0][1:3] == ("refit", ["!!!!EveRefit_Dress.archive"]), core.who_wins([refit], t)
         os.remove(os.path.join(md, "!!!!EveRefit_Dress.archive"))
+        # one file with several outfits: taking it out takes the other outfits out too, that is said
+        one = "!!!AngelRefit_2_outfits_0123abc.archive"
+        put(one, 1, 2, 3)
+        got = core.who_wins([refit], t)
+        assert got[0][1:] == ("pack", [one], 3, 3) and "refit its other outfits again" in gui.win_text(got[0]), got
+        os.remove(os.path.join(md, one))
         # modlist.txt decides, whatever the names say
         with open(os.path.join(md, "modlist.txt"), "w", encoding="utf-8-sig") as f:
             f.write("Dress.archive\n!!!AngelRefit_Dress.archive\nmods.archive\n")

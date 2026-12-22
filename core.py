@@ -1832,6 +1832,7 @@ def find_versions(inputs, made, game, log, cancel):
 REFIT_NAME = re.compile(
     r"^!*([a-z]+)Refit_", re.I
 )  # this tool's own output: AngelRefit_x, !!!EveRefit_x
+PACK_NAME = re.compile(REFIT_NAME.pattern + r"(zz_)?\d+_outfits_[0-9a-f]{7}\.archive$", re.I)  # 'All refits in one .archive'
 
 
 def guess_body(texts, use=()):
@@ -2332,7 +2333,8 @@ def mod_list(game):
 def who_wins(refits, game):
     """Refits (.archive files, in the game or about to go there) that the game doesn't show, or not all of: another
     archive in archive\\pc\\mod holds the same files and is loaded first. -> [(refit's name, kind, the other archives,
-    files lost, files in the refit)]; kind: how they win: 'list' (modlist.txt), 'name', 'refit' (an older refit), or
+    files lost, files in the refit)]; kind: how they win: 'list' (modlist.txt), 'name', 'refit' (an older refit), 'pack'
+    (an older one with the refits of several outfits), or
     'unlisted': nothing wins, but there is a modlist.txt and the refit is not in it.
     Reads only the lists of contents, and only of archives that load before a refit. REDmods load after all of these."""
     md, listed = mod_dir(game), mod_list(game)
@@ -2367,7 +2369,7 @@ def who_wins(refits, game):
     for r, by in lost.items():
         win = sorted(by, key=lambda n: -by[n])
         if win:
-            kind = "refit" if REFIT_NAME.match(win[0]) else "list" if win[0].lower() in (listed or {}) else "name"
+            kind = "pack" if PACK_NAME.match(win[0]) else "refit" if REFIT_NAME.match(win[0]) else "list" if win[0].lower() in (listed or {}) else "name"
             out.append((r, kind, win, sum(by.values()), size[r]))
         elif listed and r.lower() not in listed:
             out.append((r, "unlisted", [], 0, size[r]))
@@ -2906,7 +2908,8 @@ def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, gam
         log("%s." % why.capitalize())
         return fail(why)
     names = sorted(outfit_name(inputs[p[0]]).lower() for p in parts)
-    name = "%d_outfits_%s" % (len(parts), hashlib.sha1("|".join(names).encode()).hexdigest()[:7])
+    # zz_: loaded after the single refits, so an outfit that is refit alone later shows
+    name = "zz_%d_outfits_%s" % (len(parts), hashlib.sha1("|".join(names).encode()).hexdigest()[:7])
     try:
         res, clash = refit.pack_refits([p[1:4] for p in parts], name, tag, out_dir, stage, wk, game, log)
     except Exception as e:
@@ -2915,6 +2918,14 @@ def _one_archive(results, parts, inputs, originals, tag, out_dir, stage, wk, gam
         why = explain(e) or repr(e)
         log("Could not put the refits into one .archive: %s" % why)
         return fail(why)
+    for p in parts:  # its single refit from before would win over the new one when the output folder is copied
+        old = os.path.join(out_dir, os.path.basename(p[3]))
+        try:
+            if os.path.isfile(old) and rdar.Rdar(old).hashes() <= rdar.Rdar(res).hashes():
+                change_files({}, [f for f in refit_files(old) + [old[:-8] + ".zip"] if os.path.isfile(f)])
+                log("Took the older refit of this outfit out of the output folder: %s" % os.path.basename(old))
+        except Exception as e:  # the new refit is fine all the same
+            log("An older refit of this outfit may still be in the output folder: %s" % (explain(e) or e))
     if make_zip:
         zip_refit(res, log)
     note, still = "", {}

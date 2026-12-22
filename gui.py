@@ -258,6 +258,8 @@ def win_text(row):
         text += " " + (
             T("It is an older refit: take it out with 'Uninstall...', or delete the file.")
             if kind == "refit"
+            else T("It holds the refits of several outfits: take it out with 'Uninstall...', then refit its other outfits again.")
+            if kind == "pack"
             else T("To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.")
             if kind == "list"
             else T("To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).")

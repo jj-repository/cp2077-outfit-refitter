@@ -138,6 +138,7 @@
  "it is not in the load order file modlist.txt (in archive\\pc\\mod), so other mods may win over it. Add its name at the top of that file, or sort it in your mod manager.": "non è nel file dell'ordine di caricamento modlist.txt (in archive\\pc\\mod), quindi altri mod possono coprirlo. Aggiungi il suo nome in cima a quel file o ordinalo nel tuo gestore di mod.",
  "the game shows %s instead of the refit (%d of its %d files), because that is loaded first.": "il gioco mostra %s al posto dell'adattamento (%d dei suoi %d file), perché viene caricato prima.",
  "It is an older refit: take it out with 'Uninstall...', or delete the file.": "È un adattamento più vecchio: toglilo con 'Disinstalla...' o cancella il file.",
+ "It holds the refits of several outfits: take it out with 'Uninstall...', then refit its other outfits again.": "Contiene gli adattamenti di più outfit: toglilo con 'Disinstalla...', poi adatta di nuovo i suoi altri outfit.",
  "To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.": "Per vedere l'adattamento, spostalo sopra quel mod in modlist.txt (in archive\\pc\\mod) o nel tuo gestore di mod, oppure togli quel mod.",
  "To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).": "Per vedere l'adattamento, togli quel mod o rinomina il suo .archive in modo che il nome venga dopo (per esempio con zz_ davanti).",
  "Put all refits into one .archive": "Metti tutti gli adattamenti in un solo .archive",

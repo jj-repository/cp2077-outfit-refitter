@@ -138,6 +138,7 @@
  "it is not in the load order file modlist.txt (in archive\\pc\\mod), so other mods may win over it. Add its name at the top of that file, or sort it in your mod manager.": "它不在加载顺序文件 modlist.txt(位于 archive\\pc\\mod)里,所以其他模组可能会盖过它。请把它的名字加到该文件最上面,或在模组管理器里排序。",
  "the game shows %s instead of the refit (%d of its %d files), because that is loaded first.": "游戏显示的是 %s 而不是适配结果(%d / %d 个文件),因为它先被加载。",
  "It is an older refit: take it out with 'Uninstall...', or delete the file.": "这是一个较旧的适配结果:请用“卸载...”移除它,或删除该文件。",
+ "It holds the refits of several outfits: take it out with 'Uninstall...', then refit its other outfits again.": "它包含多套服装的适配结果:请用“卸载...”移除它,然后重新适配其中的其他服装。",
  "To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.": "想看到适配结果,请在 modlist.txt(位于 archive\\pc\\mod)或模组管理器里把它移到那个模组上面,或者移除那个模组。",
  "To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).": "想看到适配结果,请移除那个模组,或把它的 .archive 改名,让名字排在后面(例如在前面加 zz_)。",
  "Put all refits into one .archive": "将所有适配结果放进一个 .archive",

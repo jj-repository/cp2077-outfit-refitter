@@ -138,6 +138,7 @@
  "it is not in the load order file modlist.txt (in archive\\pc\\mod), so other mods may win over it. Add its name at the top of that file, or sort it in your mod manager.": "読み込み順ファイル modlist.txt（archive\\pc\\mod 内）に載っていないため、他のModが優先されることがあります。そのファイルの一番上に名前を追加するか、Modマネージャーで並べ替えてください。",
  "the game shows %s instead of the refit (%d of its %d files), because that is loaded first.": "ゲームにはリフィットではなく %s が表示されます（%d / %d ファイル）。そちらが先に読み込まれるためです。",
  "It is an older refit: take it out with 'Uninstall...', or delete the file.": "これは古いリフィットです。「アンインストール...」で取り除くか、ファイルを削除してください。",
+ "It holds the refits of several outfits: take it out with 'Uninstall...', then refit its other outfits again.": "これには複数の衣装のリフィットが入っています。「アンインストール...」で取り除いてから、ほかの衣装をもう一度リフィットしてください。",
  "To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.": "リフィットを表示するには、modlist.txt（archive\\pc\\mod 内）またはModマネージャーでそのModより上に移動するか、そのModを外してください。",
  "To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).": "リフィットを表示するには、そのModを外すか、その .archive の名前を後ろの順番になるように変更してください（例: 先頭に zz_ を付ける）。",
  "Put all refits into one .archive": "すべてのリフィットを1つの.archiveにまとめる",

@@ -495,7 +495,8 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
 - **All refits in one .archive** (option, off by default; `refit.pack_refits`, `--one-archive`): every outfit is refit and
   checked as usual, then WolvenKit packs all their files once, and the `.xl` files are merged. Each mesh must be stored
   exactly as in the single refit, else nothing is written. The name says how many outfits are in it
-  (`!!!AngelRefit_3_outfits_<checksum>.archive`); the same outfits give the same name. The uninstall list keeps how each
+  (`!!!AngelRefit_zz_3_outfits_<checksum>.archive`); the same outfits give the same name. It loads after the single
+  refits, so an outfit of it that is refit alone later shows. The uninstall list keeps how each
   outfit was made, so *Refit again* makes the whole file again, and only when none of its outfits fails.
 - **The game's own clothes** (`gameclothes.py`, `--game-clothes`): the list is read from the game itself, without WolvenKit,
   in one or two seconds. TweakDB names each clothing item and its look, the look's `.app` file names the meshes it needs

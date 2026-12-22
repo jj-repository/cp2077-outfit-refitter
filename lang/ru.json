@@ -138,6 +138,7 @@
  "it is not in the load order file modlist.txt (in archive\\pc\\mod), so other mods may win over it. Add its name at the top of that file, or sort it in your mod manager.": "её нет в файле порядка загрузки modlist.txt (в archive\\pc\\mod), поэтому другие моды могут её перекрыть. Добавьте её имя в начало этого файла или настройте порядок в менеджере модов.",
  "the game shows %s instead of the refit (%d of its %d files), because that is loaded first.": "игра показывает %s вместо подгонки (%d из %d файлов), потому что он загружается раньше.",
  "It is an older refit: take it out with 'Uninstall...', or delete the file.": "Это старая подгонка: уберите её через 'Удалить...' или удалите файл.",
+ "It holds the refits of several outfits: take it out with 'Uninstall...', then refit its other outfits again.": "В нём подгонки нескольких нарядов: уберите его через 'Удалить...', затем заново подгоните остальные наряды из него.",
  "To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.": "Чтобы увидеть подгонку, поставьте её выше этого мода в modlist.txt (в archive\\pc\\mod) или в менеджере модов либо уберите этот мод.",
  "To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).": "Чтобы увидеть подгонку, уберите этот мод или переименуйте его .archive так, чтобы имя шло позже (например, с zz_ в начале).",
  "Put all refits into one .archive": "Собрать все подгонки в один файл .archive",
