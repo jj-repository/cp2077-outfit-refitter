@@ -356,7 +356,7 @@ def height(X, spec):
     if len(m):
         h, q, n, fv, bu = R.skin_height(X[m], spec, faces=True)
         rim = ((bu * rim_vertices(spec)[fv]).sum(1) > 0.999) & (np.abs(h) > 0.002)
-        if os.path.basename(os.path.dirname(R.spec_opts(spec)[0])) == "legs":
+        if os.path.basename(os.path.dirname(spec.split("|")[0])) == "legs":  # (always one file)
             # above the knee a legs mesh is no body: the full one is judged there. From Songbird's hip plates a skirt 2 mm
             # over the hip counted as 54 mm inside and was pushed 69 mm out
             rim |= X[m, 1] > LEG_TOP
