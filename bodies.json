@@ -232,7 +232,7 @@
       "xl": "base_body",
       "game": true,
       "sex": "m",
-      "hints": ["vanilla male"]
+      "hints": ["vanilla male", "male", "malev", "masc", "mascv"]
     },
     "gymfiend": {
       "held": "male V: not tested in game yet",

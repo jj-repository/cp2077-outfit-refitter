@@ -2066,6 +2066,33 @@ def check_male_target(core, refit):
         pass
 
 
+def check_male_options(core):
+    """Male V: 'vanilla' in an outfit's name is no warning (it means the normal body of either V), another body still
+    is; a download with a folder per V gives the one asked for; the chest options do nothing."""
+    said = []
+    core.variant_warning(["Coat - Vanilla Fem and Vanilla Male"], said.append, "vanilla_male")
+    core.variant_warning(["Coat MascV"], said.append, "vanilla")
+    assert not said, said
+    core.variant_warning(["Coat Gymfiend"], said.append, "vanilla_male")
+    assert len(said) == 1 and "Gymfiend" in said[0], said
+    arcs = [os.path.join("r", v, "coat.archive") for v in ("FemV", "MascV")]
+    for src, want in (("vanilla", arcs[0]), ("vanilla_male", arcs[1])):
+        assert core.choose_archives(arcs, "r", lambda m: None, src) == [want], src
+    import refit
+
+    old, got = (core.setup, core.prepare_input, core.rig_mods, refit.refit_mod), []
+    core.setup, core.prepare_input = lambda *a: ("", {}), lambda *a: []
+    core.rig_mods = lambda game: []
+    refit.refit_mod = lambda *a, **k: got.append((a[14:16], k["pasties_side"], k["butt_room"]))
+    try:
+        for tag, src in (("gymfiend", "vanilla_male"), ("angel", "vanilla")):
+            with tempfile.TemporaryDirectory() as d:
+                core.run_batch(["coat.zip"], tag, "", d, lambda m: None, src=src, chest_room=2, pasties_shift=5, butt_room=1, pasties_side=4)
+    finally:
+        core.setup, core.prepare_input, core.rig_mods, refit.refit_mod = old
+    assert got == [((0, 0), 0, 1), ((2, 5), 4, 1)], got
+
+
 def check_unread_warning(core, refit):
     """An .ent / .app WolvenKit can't read (22 archives in the input audit): its {body} families are unknown, so the
     result is a warning that names the file and the meshes refit as fixed files, not a silent 'ok'."""
@@ -5067,6 +5094,12 @@ def quick_checks(core, rdar, log, fails):
     except AssertionError as e:
         log("FAIL male V target: %s" % (e,))
         fails.append("male target")
+    try:
+        check_male_options(core)
+        log("male V: names, one folder per V, no chest options OK")
+    except AssertionError as e:
+        log("FAIL male V options: %s" % (e,))
+        fails.append("male options")
     try:
         check_unread_warning(core, __import__("refit"))
         log("unreadable .ent / .app: warning in the result OK")

@@ -986,7 +986,9 @@ class App:
         if not g:
             return
         word, t = g
-        if t is None:
+        if t and core.bodies()["bodies"][t].get("game") and t not in self.sex_tags():
+            return  # 'vanilla' / 'male' alone don't say which V is played
+        if t not in self.tags:  # None, or a body that is not offered yet
             self.log(
                 T(
                     "%s looks made for %s, which this tool can't refit from yet. Use the outfit's vanilla version if "

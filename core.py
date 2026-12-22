@@ -1750,6 +1750,8 @@ def variant_warning(texts, log, src="vanilla"):
     if not g or g[1] == src:
         return
     word, tag = g
+    if tag and {bodies()["bodies"][t].get("game") for t in (tag, src)} == {True}:
+        return  # 'vanilla' = the normal body of either V (a download for both: 'Vanilla Fem and Vanilla Male')
     if tag is None and src == "vanilla":
         log(
             "This looks like a version made for another body (%s). Refits work best from the outfit's normal "
@@ -2401,6 +2403,8 @@ def run_batch(
     if do_install:
         installed(log)  # a damaged list is named before anything is refit
     made = src if isinstance(src, dict) else dict.fromkeys(inputs, src)
+    if male_body(tag):  # as in the window: these three are for female V
+        chest_room = pasties_shift = pasties_side = 0
     chests = chest if isinstance(chest, dict) else dict.fromkeys(inputs, chest)
     if any(chests.values()) and not bodies()["bodies"][tag].get("uncovered"):
         log("'Chest shape' has no effect: %s has only one chest shape this tool knows." % body_name(tag))
@@ -2733,7 +2737,7 @@ def refit_again(
     make_zip=False,
 ):
     """Make installed refits (entries of installed_refits) once more, for body tag, each from its own download with the
-    options it had, and install them. A refit for the other V (tag is male, the outfit female) keeps its body.
+    options it had, and install them. A refit for the other V (tag is male, the refit female) keeps its body.
     The old refit stays in the game until the new one is there; one that can't be made again is named and left alone.
     -> results like run_batch's."""
     cancel = cancel or threading.Event()
@@ -2753,7 +2757,7 @@ def refit_again(
             results.append((name, None, why, False))
             continue
         rs = again_parts(e["again"])
-        to = tag if male_body(tag) == male_body(rs[0]["made"]) else rs[0]["body"]
+        to = tag if male_body(tag) == male_body(rs[0]["body"]) else rs[0]["body"]
         if all(r["made"] == to and not (r.get("chest") and bodies()["bodies"][to].get("uncovered")) for r in rs):
             why = "it is made for %s, so it needs no refit. Take its old refit out with 'Uninstall...'" % body_name(to)
             log("%s: %s." % (name, why))
