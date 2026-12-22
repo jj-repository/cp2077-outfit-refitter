@@ -39,7 +39,7 @@ SHARED = set(
     t2_148_pwa_jacket__harford_slim t2_pma_formal__basic_shadow t2_pwa_formal__basic_shadow
     """.split()
 )
-SECONDS_PER_MB = 40
+SECONDS_PER_MB = 25  # for the time estimate; measured: 8 garments, 10.8 MB of meshes, 5 min on one core
 END = ".gameclothes"  # a choice of clothes, see clothes_file
 
 

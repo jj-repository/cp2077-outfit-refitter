@@ -7,7 +7,7 @@ from tkinter import font as tkfont
 
 import json, subprocess, sys
 
-import core, support
+import core, gameclothes, support
 
 # ---------------- languages ----------------
 # lang\<code>.json next to the tool: {"_language": "<its own name>", "<English text>": "<translation>", ...,
@@ -190,6 +190,11 @@ Steps, in order
 
 Refit again
 When your body mod or this tool got an update, or when you changed your body: click 'Refit again...' under the list. It shows the refits this tool put into your game; the ones you pick are made again for 'Your body mod', each with the options it had. The old refit stays in the game until the new one is ready. The tool needs the outfit's download for this, so keep it where it was. If a download is gone, or the refit was made with an older version of the tool, the list says so: add the download and refit it once.
+
+The game's own clothes
+Click 'Game clothes...' under the list to refit clothes the game itself has, for example the netrunner suits, tank tops, trousers, coats and the clothes of patch 2.5. Pick your body mod first. The list shows each garment with the items in the game that use it: search for an item's name, pick what you wear and click 'Refit selected'. All of it becomes one refit file. Tick 'Install into the game when done' in the main window to put it straight into your game. When you refit a garment again later, it's taken out of the older refit, so it's never in two.
+Clothes that a mod in your game already replaces (for example your body mod's pack) stay with that mod and are not listed. Untick 'Only clothes no installed mod already replaces' to see them and to refit them too.
+Grey lines can't be refit: other people in the game wear the same clothes, and theirs would change with V's. 'Uninstall...' and 'Refit again...' work as for every other refit. Only for female V.
 
 Undo
 'Uninstall...' lists what this tool put into your game: refits, and original outfits it installed because they were missing. Select what to remove. Or delete the AngelRefit_ / EveRefit_ / VanillaRefit_ / ... file from archive\\pc\\mod yourself. If a file was changed since the tool installed it (for example you installed the same mod again with a mod manager), the tool leaves it alone and tells you.
@@ -466,6 +471,7 @@ class App:
         self.button(b, "Add folder...", self.add_folder).pack(side="left", padx=4)
         self.button(b, "Remove", self.remove_sel).pack(side="left")
         self.button(b, "Refit again...", self.again).pack(side="right")
+        self.button(b, "Game clothes...", self.game_clothes).pack(side="right", padx=4)
 
         o = ttk.Frame(root)
         o.pack(fill="x", **pad)
@@ -1445,8 +1451,156 @@ class App:
         w.lb, w.go = lb, go  # for the self-test
         return w
 
-    def run(self, files, install, again=None):
-        """Start the worker: refit files, or with again (entries of core.installed_refits) those once more."""
+    def game_clothes(self):
+        """'Game clothes...': what V can wear from the game itself, to pick from and refit for 'Your body mod'."""
+        if self.busy:
+            self.msg("info", T("Wait until the refit is done."))
+            return None
+        game, tag = self.game.get(), self.tag()
+        if self.male() or core.bodies()["bodies"][tag].get("game"):
+            self.msg("info", T("Pick your body mod under 'Your body mod' first. The game's own clothes can only be refit for a body mod for female V."))
+            return None
+        if not core.is_game_dir(game):
+            self.msg("info", T("Game folder not found automatically. Click 'Change...' and pick your Cyberpunk 2077 folder."))
+            return None
+        w = tk.Toplevel(self.root)
+        w.title(T("Game clothes"))
+        w.transient(self.root)
+        ttk.Label(
+            w,
+            text=T(
+                "The clothes the game itself has, to refit for %s. Pick what you wear (hold Ctrl for several, click a "
+                "heading for all under it). All of it becomes one refit file. The options of the main window count here too."
+            )
+            % self.body.get(),
+            wraplength=860,
+            justify="left",
+        ).pack(anchor="w", padx=8, pady=4)
+        fr = ttk.Frame(w)
+        fr.pack(fill="x", padx=8, pady=2)
+        ttk.Label(fr, text=T("Search:")).pack(side="left")
+        find, free, new = tk.StringVar(w), tk.BooleanVar(w, value=True), tk.BooleanVar(w)
+        ttk.Entry(fr, textvariable=find, width=28).pack(side="left", padx=(4, 12))
+        ttk.Checkbutton(fr, text=T("Only clothes no installed mod already replaces"), variable=free).pack(side="left")
+        tip_icon(
+            fr,
+            "Body mods often have a pack that already refits many of the game's clothes. Those are better left to the pack, "
+            "so they are not in the list. Untick this to see them and to refit them too: the refit then takes the place "
+            "of the pack's version.",
+        )
+        ttk.Checkbutton(fr, text=T("New in patch 2.5"), variable=new).pack(side="left", padx=(12, 0))
+        bf = ttk.Frame(w)  # below the list; packed first, so a small window cuts the list, not the buttons
+        bf.pack(side="bottom", fill="x", padx=8, pady=6)
+        note = ttk.Label(w, text=T("Reading the game's files ..."))
+        note.pack(side="bottom", anchor="w", padx=8)
+        lf = ttk.Frame(w)
+        lf.pack(fill="both", expand=True, padx=8)
+        lst = ttk.Treeview(lf, columns=("names", "state"), selectmode="extended", height=18, style="Outfits.Treeview")
+        for col, text, width in ("#0", T("Garment"), 260), ("names", T("Items in the game"), 380), ("state", T("Now"), 260):
+            lst.heading(col, text=text, anchor="w")
+            lst.column(col, width=width, stretch=True)
+        sb = ttk.Scrollbar(lf, command=lst.yview)
+        lst["yscrollcommand"] = sb.set
+        sb.pack(side="right", fill="y")
+        lst.pack(fill="both", expand=True)
+        lst.tag_configure("no", foreground="#888")
+        got, have = queue.Queue(), []  # have: gameclothes.clothes() once the thread has read them
+
+        def read():
+            try:
+                got.put(gameclothes.shown(game, tag, self.lang))
+            except Exception as e:
+                got.put(e)
+
+        def wait():
+            if not w.winfo_exists():
+                return
+            try:
+                r = got.get_nowait()
+            except queue.Empty:
+                self.root.after(100, wait)
+                return
+            if isinstance(r, Exception):
+                note["text"] = T("Could not read the game's clothes: %s") % (core.explain(r) or r)
+                self.rec("error", "game clothes: %r" % r)
+                return
+            have.extend(r)
+            fill()
+
+        def label(i):  # 't1_047_tank__pushup' -> 'tank: pushup  (t1_047)'
+            return "%s  (%s)" % (i[7:].replace("__", ": ", 1).replace("_", " "), i[:6])
+
+        def fill(*_):
+            keep = set(lst.selection())
+            lst.delete(*lst.get_children())
+            words = find.get().lower().split()
+            for e in have:
+                if (free.get() and e["left"]) or (new.get() and not e["new"]):
+                    continue
+                if not all(x in (e["id"] + " " + " ".join(e["names"])).lower() for x in words):
+                    continue
+                g = "group%d" % e["group"]
+                if not lst.exists(g):
+                    lst.insert("", "end", iid=g, text=T(gameclothes.GROUPS[e["group"]][0]), open=True)
+                state = (
+                    T("stays as it is: other people in the game wear it too")
+                    if not e["meshes"]
+                    else T("refit for %s by this tool") % self.bname(e["refit"])
+                    if e["refit"]
+                    else (T("replaced by %s") if e["left"] else T("some parts replaced by %s")) % ", ".join(e["by"])
+                    if e["by"]
+                    else ""
+                )
+                names = ", ".join(e["names"][:3]) + (" (+%d)" % (len(e["names"]) - 3) if len(e["names"]) > 3 else "")
+                lst.insert(g, "end", iid=e["id"], text=label(e["id"]), values=(names, state), tags=() if e["meshes"] else ("no",))
+            lst.selection_set([i for i in keep if lst.exists(i)])
+            count()
+
+        def ids(all_):
+            """The garments picked (a heading = all under it), or all shown, without those that can't be refit."""
+            rows = lst.get_children() if all_ else lst.selection()
+            rows = [i for r in rows for i in (lst.get_children(r) or (r,))]
+            return [i for i in dict.fromkeys(rows) if lst.exists(i) and not i.startswith("group") and "no" not in lst.item(i, "tags")]
+
+        def minutes(some):
+            return max(1, round(sum(e["size"] for e in have if e["id"] in some) / 1e6 * gameclothes.SECONDS_PER_MB / 60 + 1))
+
+        def count(*_):
+            if have:
+                a, b = ids(False), ids(True)
+                note["text"] = T("%d picked: about %d min. All %d shown: about %d min.") % (len(a), minutes(a) if a else 0, len(b), minutes(b) if b else 0)
+
+        def go(all_):
+            some = ids(all_)
+            if not some:
+                self.msg("info", T("Pick at least one garment first."))
+                return
+            if self.busy:
+                self.msg("info", T("Wait until the refit is done."))
+                return
+            w.destroy()
+            f = gameclothes.clothes_file(some, not free.get())
+            self.rec("action", "Game clothes refit started: %s, body %s, also those a mod replaces %s" % (", ".join(some), self.body.get(), not free.get()))
+            self.run([f], self.inst.get(), made={f: "vanilla"})
+
+        for v in find, free, new:
+            v.trace_add("write", fill)
+        lst.bind("<<TreeviewSelect>>", count)
+        ttk.Button(bf, text=T("Refit selected"), command=lambda: go(False)).pack(side="left")
+        ttk.Button(bf, text=T("Refit all shown"), command=lambda: go(True)).pack(side="left", padx=4)
+        ttk.Button(bf, text=T("Close"), command=w.destroy).pack(side="right")
+        x, y, _, h = work_area(self.root)
+        w.update_idletasks()
+        if w.winfo_reqheight() > h - 60:
+            w.geometry("%dx%d+%d+%d" % (w.winfo_reqwidth(), h - 60, x + 40, y + 10))
+        threading.Thread(target=read, daemon=True).start()
+        wait()
+        w.lst, w.go, w.find, w.free, w.new, w.note, w.have = lst, go, find, free, new, note, have  # for the self-test
+        return w
+
+    def run(self, files, install, again=None, made=None):
+        """Start the worker: refit files, or with again (entries of core.installed_refits) those once more.
+        made: {file: body it is made for} when the files are not in the list of outfits."""
         self.save()
         if install and core.mo2_instance():
             self.log(
@@ -1470,7 +1624,7 @@ class App:
             self.body_files(),
             self.s.get("wk_existing"),  # forgotten only once a refit worked with it
             self.cancel,
-            dict(self.made),
+            made or dict(self.made),
             self.own.get(),
             self.moves.get(),
             self.zip.get(),

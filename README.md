@@ -132,6 +132,18 @@ The tool reads the outfit's download again, so keep it where it was. The list sa
 the download is gone, or the refit was made before the tool could do this (add the download and refit it once).
 Refits you only saved to the output folder are not listed.
 
+## The game's own clothes
+
+Click **Game clothes...** under the outfit list to refit clothes the game itself has: netrunner suits, tank tops,
+trousers, coats, shoes, also those of patch 2.5. Pick your body mod first. The list shows each garment with the items
+in the game that use it. Search for an item's name, pick what you wear and click **Refit selected**. All of it becomes one refit
+file, which **Uninstall...** and **Refit again...** treat like any other.
+
+- Clothes that a mod in your game already replaces, for example your body mod's own pack, stay with that mod and are not
+  in the list. Untick **Only clothes no installed mod already replaces** to see them and refit them too.
+- Grey lines can't be refit: other people in the game wear the same clothes, and theirs would change with V's.
+- Only for female V.
+
 ## Removing refits
 
 Click **Uninstall...**. The list shows everything the tool put into your game:

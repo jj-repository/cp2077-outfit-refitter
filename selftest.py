@@ -1787,6 +1787,73 @@ def check_game_clothes(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def check_game_clothes_window(core, gui):
+    """'Game clothes...': reads the list without blocking the window, shows only what no mod replaces, finds item names, and
+    'Refit selected' hands the choice to the worker as vanilla clothes for the body picked. It fits a 1080p screen."""
+    import tkinter as tk, rdar
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_clothes_")
+    keep, top = (core.DATA, core.ensure_oodle, core.run_batch), gui.tk.Toplevel
+    core.DATA, core.ensure_oodle = os.path.join(t, "data"), lambda g: time.sleep(0.5)  # a slow disk
+
+    def unseen(*a, **k):
+        w = top(*a, **k)
+        w.attributes("-alpha", 0)
+        return w
+
+    root, got = None, []
+    try:
+        game = os.path.join(t, "game")
+        os.makedirs(os.path.join(game, "bin", "x64"))
+        open(os.path.join(game, "bin", "x64", "Cyberpunk2077.exe"), "w").close()
+        g = clothes_game(game)
+        write_rdar(os.path.join(core.mod_dir(game), "pack.archive"), [rdar.fnv(p) for p in g["top"]])
+        gui.tk.Toplevel = unseen
+        root = tk.Tk()
+        root.withdraw()
+        app, said = gui.App(root, []), []
+        app.log, app.msg = lambda m: None, lambda kind, m: said.append(m)
+        app.game.set(game)
+        app.body.set(core.body_name("vanilla"))
+        assert app.game_clothes() is None and said, "vanilla has nothing to refit"
+        app.body.set(core.body_name("angel"))
+        at = time.time()
+        w = app.game_clothes()
+        assert time.time() - at < 0.45, "the window waits for the game's files"
+        while not w.have and time.time() - at < 20:
+            root.update()
+            time.sleep(0.02)
+        shown = lambda: [i for h in w.lst.get_children() for i in w.lst.get_children(h)]
+        assert shown() == ["t0_005_body__t_bug", "t1_011_tank__plain", "t2_206_jacket__tw3_coat", "l1_012_pants__jeans"], (shown(), w.note["text"])
+        assert w.winfo_reqheight() < 900 and w.winfo_reqwidth() < 1500, (w.winfo_reqwidth(), w.winfo_reqheight())
+        w.free.set(False)
+        assert "t1_047_tank__pushup" in shown() and "pack.archive" in str(w.lst.item("t1_047_tank__pushup", "values")), shown()
+        w.find.set("item 13")
+        assert shown() == ["t1_047_tank__pushup"], shown()
+        w.find.set("")
+        w.new.set(True)
+        assert shown() == ["t2_206_jacket__tw3_coat"], shown()
+        w.new.set(False)
+        w.free.set(True)
+        w.go(False)
+        assert "Pick at least one" in said[-1], said
+        w.lst.selection_set(w.lst.get_children()[:2])  # two headings: all under them, but not what others wear too
+        core.run_batch = lambda files, tag, *a, **k: got.append((files, tag, a[8])) or []
+        w.go(False)
+        app.worker.join(20)
+        with open(got[0][0][0], encoding="utf-8") as f:
+            assert json.load(f) == {"clothes": ["t0_005_body__t_bug"], "take_covered": False}
+        assert got[0][1] == "angel" and got[0][2] == {got[0][0][0]: "vanilla"}, got
+    finally:
+        gui.tk.Toplevel = top
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA, core.ensure_oodle, core.run_batch = keep
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_made_batch(core, refit):
     """run_batch with a body per outfit: each is refit from its own body, one made for the target body is left out,
     one whose body shape is missing fails alone."""
@@ -4953,6 +5020,7 @@ def lang_keys():
                     ]  # not "body", "zip box "
     keys += [b["name"] for b in __import__("core").bodies()["bodies"].values()]
     keys += [a for a, b in gui.OUTFIT_TYPES]
+    keys += [a for a, b in gui.gameclothes.GROUPS]
     out = {k: k for k in keys if k}
     out["@help"] = gui.HELP_TEXT
     return out
@@ -5527,6 +5595,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, OSError, core.ToolError) as e:
         log("FAIL the game's own clothes: %s" % (e,))
         fails.append("game clothes")
+    try:
+        check_game_clothes_window(core, __import__("gui"))
+        log("'Game clothes...' window: list, search, what a mod replaces, refit selected OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL 'Game clothes...' window: %s" % (e,))
+        fails.append("game clothes window")
     try:
         check_one_archive(core, __import__("refit"), __import__("gui"))
         log("all refits in one .archive (+ .xl, zip, one row to uninstall, refit again) OK")
