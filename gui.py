@@ -5,7 +5,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from tkinter import font as tkfont
 
-import json, subprocess, sys
+import json, re, subprocess, sys
 
 import core, gameclothes, support
 
@@ -21,6 +21,15 @@ TEST_LANG = None  # the self-test always runs in English
 def T(text):
     """text in the picked language (English when there is no translation)."""
     return LANG.get(text) or text
+
+
+def tr(text):
+    """A message of core in the picked language; one that is not in core.USER_TEXTS stays English."""
+    for t in core.USER_TEXTS:
+        m = re.fullmatch(re.escape(t).replace("%s", "(.*?)"), text, re.S)
+        if m:
+            return T(t) % tuple(T(g) for g in m.groups())
+    return text
 
 
 def languages():
@@ -1226,7 +1235,7 @@ class App:
         try:
             core.check_body_file(f, t)
         except core.ToolError as e:
-            self.msg("error", str(e))
+            self.msg("error", tr(str(e)))
             return False
         except Exception as e:  # a broken zip or archive
             self.msg(
@@ -1856,7 +1865,7 @@ class App:
                 )
             put(T("Result for each outfit:"))
             for r in res:
-                kind, why = core.outcome(r)
+                kind, why = core.outcome((r[0], r[1], tr(r[2]), r[3]))
                 name = core.shown_name(r[0])
                 if kind == "done":
                     put(T("Done: %s") % name)
@@ -1889,8 +1898,8 @@ class App:
                 )
             q.put(("done", [(r[0], r[1]) for r in res]))
         except core.ToolError as e:
-            put(T("Stopped: %s") % e)
-            q.put(("error", str(e)))
+            put(T("Stopped: %s") % tr(str(e)))
+            q.put(("error", tr(str(e))))
         except Exception as e:
             why = core.explain(e)
             put(

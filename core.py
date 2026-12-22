@@ -449,9 +449,7 @@ def _wk_ready(exe, log):
                 for ver, r, x64 in rts
             )
             raise ToolError(
-                "WolvenKit needs the free Microsoft .NET 10 Runtime (64-bit / x64). Install it from %s "
-                "(pick '.NET Runtime 10', x64), then press Refit again.\n\n.NET found on this PC: %s.%s"
-                "\n\nWhat WolvenKit said:\n%s"
+                NO_DOTNET
                 % (
                     DOTNET_URL,
                     found or "none",
@@ -1327,6 +1325,22 @@ def drop_old_output(res, shown, log):
 
 
 DAMAGED = "%s is damaged or was not downloaded completely. Please download it again."
+NO_DOTNET = (
+    "WolvenKit needs the free Microsoft .NET 10 Runtime (64-bit / x64). Install it from %s "
+    "(pick '.NET Runtime 10', x64), then press Refit again.\n\n.NET found on this PC: %s.%s"
+    "\n\nWhat WolvenKit said:\n%s"
+)
+NO_BODY = (
+    "%s is not installed in the game (archive\\pc\\mod). Install the body mod first (%s), "
+    "or pick its download or .archive file with 'Body file...' next to 'Your body mod'. (With Mod "
+    "Organizer 2 your mods are not in the game folder, so always pick the body file that way.)"
+)
+NO_SOURCE_BODY = (
+    "The outfit is made for %s, so the tool needs the %s body shape, but %s is not installed in the game. "
+    "Click 'Body file...' next to 'Outfit made for' and pick the %s download (zip / 7z / rar) or its "
+    ".archive%s. It is only read, never installed."
+)
+USER_TEXTS = (DAMAGED, NO_DOTNET, NO_BODY, NO_SOURCE_BODY)  # the window shows these in its language (gui.tr)
 PASSWORD = "%s is locked with a password. Unpack it yourself and add the unpacked folder."
 
 
@@ -2334,16 +2348,12 @@ def setup(
     found = {t: body_source(game, t, body_files, log) for t in (src, tgt)}
     if not found[tgt]:
         raise ToolError(
-            "%s is not installed in the game (archive\\pc\\mod). Install the body mod first (%s), "
-            "or pick its download or .archive file with 'Body file...' next to 'Your body mod'. (With Mod "
-            "Organizer 2 your mods are not in the game folder, so always pick the body file that way.)"
+            NO_BODY
             % (body_name(tgt), bodies()["bodies"][tgt].get("page", ""))
         )
     if not found[src]:
         raise ToolError(
-            "The outfit is made for %s, so the tool needs the %s body shape, but %s is not installed in the game. "
-            "Click 'Body file...' next to 'Outfit made for' and pick the %s download (zip / 7z / rar) or its "
-            ".archive%s. It is only read, never installed."
+            NO_SOURCE_BODY
             % (
                 body_name(src),
                 body_name(src),
@@ -2367,6 +2377,31 @@ def setup(
 
 
 MISSING_TEXT = "The original outfit '%s' is not in your game yet. Install it too — the refit only works together with it."
+
+
+def bad_download(inp, src, game):
+    """Why nothing can be taken out of this download (damaged, no .archive in it ...), or "". Quick: only a download
+    whose list of files is unreadable or names no .archive is really unpacked."""
+    import support
+
+    if os.path.isdir(inp) or inp.lower().endswith((".archive", ".gameclothes")):
+        return ""
+    try:
+        if any(f.lower().endswith(".archive") for f in support.input_files(inp)[1]):
+            return ""
+    except Exception:
+        stop_here()  # else: unpacking it says what is wrong
+    work = _work_dir("look")
+    try:
+        prepare_input(inp, os.path.join(work, "in"), lambda m: None, src, game, (), None, "*.archive")
+    except ToolError as e:
+        stop_here()
+        return str(e)
+    except Exception:
+        stop_here()  # the refit says why
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    return ""
 
 
 def outcome(r):
@@ -2445,9 +2480,21 @@ def run_batch(
         log("'Chest shape' has no effect: %s has only one chest shape this tool knows." % body_name(tag))
         chests = {}
     reshape = {i for i in inputs if made[i] == tag and chests.get(i)}  # made for tag, but for its other chest
+    older = older_downloads(inputs)
+    bad = {}  # said now, not after the minutes the body shapes take
+    for i in inputs:
+        if i in older or (made[i] == tag and i not in reshape) or refit.GS_ADDON.search(shown_name(i)):
+            continue
+        why = bad_download(i, made[i], game)
+        if why:
+            bad[i] = why
+            log("")
+            log("=== %s ===" % os.path.basename(i))
+            log("Could not refit this outfit: %s" % why)
     ready, wrong = {}, {}  # body the outfits are made for -> (wolvenkit exe, cages) / why it can't be used
-    want = list(dict.fromkeys(made[i] for i in inputs))
-    for s in [s for s in want if s != tag or reshape] or want:  # only outfits made for tag: setup says so
+    want = list(dict.fromkeys(made[i] for i in inputs if i not in bad))
+    todo = [s for s in want if s != tag or reshape] or ([] if bad else want)  # only outfits made for tag: setup says so
+    for s in todo:
         try:
             ready[s] = setup(game, s, tag, log, progress, body_files, None if ready else wk_existing, bool(reshape))
             log("Changing the chest shape of outfits made for %s." % body_name(tag) if s == tag else "Refitting from %s to %s." % (body_name(s), body_name(tag)))
@@ -2455,7 +2502,7 @@ def run_batch(
             if stopped():
                 raise
             wrong[s] = e
-    if not ready:
+    if todo and not ready:
         raise next(iter(wrong.values()))
     for s, e in wrong.items():
         log("Outfits made for %s can't be refit now: %s" % (body_name(s), e))
@@ -2469,7 +2516,6 @@ def run_batch(
     results = []
     # a Garment Support add-on dropped next to its main file's download joins that refit
     key = lambda p: re.sub(r"[^a-z0-9]", "", outfit_id(shown_name(p))[0])
-    older = older_downloads(inputs)
     used = set()  # output names of this batch
     originals = {}  # one_archive: {place in results: what add_original needs}
     addon = {}
@@ -2507,8 +2553,8 @@ def run_batch(
             log("Left out: it is made for %s, so it already fits." % body_name(tag))
             results.append((inp, None, "left out: already made for %s" % body_name(tag), False))
             continue
-        if src in wrong:
-            results.append((inp, None, str(wrong[src]), False))
+        if inp in bad or src in wrong:
+            results.append((inp, None, bad.get(inp) or str(wrong[src]), False))
             continue
         wk, cages = ready[src]
         name = outfit_name(inp)
@@ -2645,7 +2691,7 @@ def run_batch(
         progress((i + 1) / len(inputs))
     if stage:
         try:
-            return _one_archive(results, parts, inputs, originals, tag, single_out, stage, next(iter(ready.values()))[0], game, log, do_install,
+            return _one_archive(results, parts, inputs, originals, tag, single_out, stage, next(iter(ready.values()), [""])[0], game, log, do_install,
                                 make_zip, cancel, one_archive == "whole")
         finally:
             for d in [stage] + [o[2] for o in originals.values()]:

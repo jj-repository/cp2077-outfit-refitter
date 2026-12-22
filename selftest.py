@@ -473,6 +473,56 @@ def check_stop(core, refit):
         refit.surface = keep
 
 
+def check_bad_downloads(core, refit, gui):
+    """A damaged download is reported before the body shapes are read, the others are still refit, in the list's
+    order; and the window shows core's most common errors in its language."""
+    import zipfile
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_bad_")
+    data = core.DATA
+    try:
+        core.DATA = os.path.join(t, "data")
+        run, game, out = fake_batch(core, refit, t)
+        p = lambda n: os.path.join(t, n)
+        with zipfile.ZipFile(p("Whole.zip"), "w") as z:
+            z.writestr("Whole.archive", "whole " * 2000)
+        raw = open(p("Whole.zip"), "rb").read()
+        open(p("Half.zip"), "wb").write(raw[: len(raw) // 2])
+        with open(p("Good.archive"), "w") as f:
+            f.write("Good")
+        log, calls = [], []
+
+        def setup(*a, **k):
+            calls.append(len(log))
+            return None, {}
+
+        assert core.bad_download(p("Whole.zip"), "vanilla", game) == ""
+        damaged = core.DAMAGED % "Half.zip"
+        res = run([p("Half.zip"), p("Good.archive")], False, log.append, setup=setup)
+        assert [core.outcome(r)[0] for r in res] == ["failed", "done"] and res[0][2] == damaged, res
+        said = [i for i, m in enumerate(log) if damaged in m]
+        assert len(said) == 1 and said[0] < calls[0], (said, calls)
+        del calls[:]
+        res = run([p("Half.zip")], False, log.append, setup=setup)
+        assert res == [(p("Half.zip"), None, damaged, False)] and not calls, (res, calls)
+        src = {p("Half.zip"): "vanilla", p("Good.archive"): "angel"}  # the good one is made for the body: left out
+        res = run(list(src), False, log.append, src=src, setup=setup, one_archive=True)
+        assert [core.outcome(r)[0] for r in res] == ["failed", "left out"] and not calls, (res, calls)
+    finally:
+        core.DATA = data
+        shutil.rmtree(t, ignore_errors=True)
+    try:
+        for lang in gui.languages():
+            gui.use_lang(lang)
+            for text in core.USER_TEXTS:
+                fill = tuple("<%d\n>" % i for i in range(text.count("%s")))
+                got = gui.tr(text % fill)
+                assert got == gui.T(text) % fill and (lang == "en" or got != text % fill), (lang, got)
+        assert gui.tr("something else (100%)") == "something else (100%)"
+    finally:
+        gui.use_lang("en")
+
+
 def check_outcomes(core, refit, gui):
     """The result per outfit at the end: done, partly done with the piece's name, failed with the reason, nothing to
     refit, left out; a refit that could not go into the game is not a plain 'done'."""
@@ -5158,6 +5208,7 @@ def lang_keys():
     keys += [b["name"] for b in __import__("core").bodies()["bodies"].values()]
     keys += [a for a, b in gui.OUTFIT_TYPES]
     keys += [a for a, b in gui.gameclothes.GROUPS]
+    keys += __import__("core").USER_TEXTS
     out = {k: k for k in keys if k}
     out["@help"] = gui.HELP_TEXT
     return out
@@ -5672,6 +5723,12 @@ def quick_checks(core, rdar, log, fails):
     except (AssertionError, core.ToolError) as e:
         log("FAIL 'Stop' during a fit: %s" % (e,))
         fails.append("stop")
+    try:
+        check_bad_downloads(core, __import__("refit"), __import__("gui"))
+        log("damaged downloads named before the long part, common errors in the window's language OK")
+    except (AssertionError, OSError, StopIteration) as e:
+        log("FAIL bad downloads: %s" % (e,))
+        fails.append("bad downloads")
     try:
         check_outcomes(core, __import__("refit"), __import__("gui"))
         log("result per outfit at the end (done / partly / failed) OK")
