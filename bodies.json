@@ -3,7 +3,7 @@
   "_help_body_words": "body_words = name endings (regular expressions) that mean a mesh is made for another body or chest size than the ones above: other body mods' ArchiveXL {body} names and chest sizes. With every body's key and 'xl' name they make refit.BODY_SUFFIX: such a mesh is never refit as clothing.",
   "_help_parts": "parts = file-name patterns of another mod's .archive that adds this body's arms (Solo: the separate Solo Arms mod). Read from the same download / folder as the body archive, or from the installed mods; body meshes neither has come from the game.",
   "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
-  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log; a list of names, or name: why), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities).",
+  "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log; a list of names, or name: why), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities), 'creator_breast' (small / big: the body has that chest size whatever the character creator says; the game's nipples, tattoos and scars are taken in that size, which V must be set to).",
   "_help_extra": "extra_meshes = more meshes of the body mod that are part of the skin the game shows (Songbird: its upper back is in the seamfix mesh); read into the body shape with the full body.",
   "_help_shells": "shells = cyber parts of the body shape that stand out of it as open shells with cavities and gaps (Songbird: back plate, leg and arm mechanics), per mesh file stem the submesh numbers (LOD 1, as WolvenKit exports them): clothes are carried onto and clear the outer hull over them (refit.make_hull: the vanilla shape shrink-wrapped onto the body, one more shown shape), not the cavity floors.",
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
@@ -236,6 +236,18 @@
       "known_limits": {
         "squashed shape not lifted over a chest that is not shown": "two mirrored points in the cleavage, over the breasts, rise 1.75 mm (limit 1.0): the lift for this body's higher chest with nothing worn spreads to them"
       }
+    },
+    "small": {
+      "held": "not tested in game yet",
+      "name": "VTK Vanilla HD Small Breasts",
+      "archives": ["*VanillaHD_SmallBreast*.archive"],
+      "page": "https://www.nexusmods.com/cyberpunk2077/mods/7482",
+      "hints": ["vanilla small", "vanilla_small", "small breast", "small breasts", "small_breast", "smallbreast", "small boobs", "small booba"],
+      "creator_breast": "small",
+      "known_limits": {
+        "move pasties up / down": "slid 10 mm down, a pasty ends up to 0.24 mm nearer to or further from the skin (limit 0.2): the small breast curves more tightly"
+      },
+      "tag_mod": "the mod 'Vanilla Small and Big Body Tags' (nexusmods.com/cyberpunk2077/mods/19286, file Small)"
     },
     "vanilla_male": {
       "held": "male V: not tested in game yet",

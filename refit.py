@@ -148,7 +148,8 @@ def spec_opts(spec):
     """One body glb spec 'file.glb|hide=0,1,2|gs|extra' -> (path, hidden submeshes, gs, extra). hide: a chest shape
     add-on replaces those submeshes (as the body mod's .xl does with hide: [0, 1, 2]); gs: the body with its
     GarmentSupport shape key applied (the shape the game shows under a garment that crushes it); extra: geometry
-    that is shown on the body but has no part in the body-to-body correspondence (nipple meshes)."""
+    that is shown on the body but has no part in the body-to-body correspondence (nipple meshes); cc=small / cc=big:
+    with that chest size of the character creator (creator_key, read by body_prims)."""
     path, *opts = spec.split("|")
     hide = set()
     for o in opts:
@@ -193,6 +194,10 @@ def body_prims(paths):
                     t = pr["targets"][tn.index("GarmentSupport")].get("POSITION")
                     if t is not None:
                         P = P + gs * read(d, j, b, t)
+                cc = [o[3:] for o in p.split("|")[1:] if o.startswith("cc=")]
+                i = [i for i, n in enumerate(tn) if cc and "breast_" + cc[0] in n]
+                if i and "POSITION" in pr["targets"][i[0]]:
+                    P = P + read(d, j, b, pr["targets"][i[0]]["POSITION"])
                 out.append(((stem, int(k.group(1)) if k else 0), d, j, b, pr, P, extra))
     return out
 
@@ -577,7 +582,9 @@ def surface(paths):
             Ns.append(read(d, j, b, pr["attributes"]["NORMAL"]))
             Fs.append(read_index(d, j, b, pr["indices"]).reshape(-1, 3) + o)
             uv = pr["attributes"].get("TEXCOORD_0")
-            UVs.append(read(d, j, b, uv) if uv is not None else np.zeros((len(P), 2)))
+            t = read(d, j, b, uv) if uv is not None else np.zeros((len(P), 2))
+            # whole tiles off are the same spot: textures repeat (VTK Small / Big: everything below the chest at v - 1)
+            UVs.append(t - np.floor(np.median(t, 0)))
             part.append(np.full(len(P), -1 if extra or uv is None else len(keys)))
             keys.append(key)
             o += len(P)
@@ -2484,6 +2491,14 @@ def chest_role(slot, pts, src):
     return "inner" if np.median(np.abs(skin_height(near, src)[0])) < 0.012 else "outer"
 
 
+def creator_key(cage):
+    """'|cc=small' / '|cc=big' for a body whose own chest has that size whatever the character creator says (bodies.json
+    'creator_breast': VTK Small / Big): V has to be set to it, else the game's nipples, tattoos and scars stay where
+    the normal chest is (up to 15 mm in front of the small one, 25 mm inside the big one; set to it: 1 - 4 mm over it)."""
+    size = body_opt(cage, "creator_breast")
+    return "|cc=" + size if size else ""
+
+
 def with_nipples(cage, key):
     """The body shape `cage` plus the nipple mesh the game shows on V (the 'nipples' folder of the body's cage): the base
     game's own small patch, which the Hyst bodies leave at the vanilla chest's place, so on Angel it sticks out of
@@ -2495,7 +2510,7 @@ def with_nipples(cage, key):
             )
         )
     )
-    return cage + ";" + g[0] + "|extra" if g else cage
+    return cage + ";" + g[0] + "|extra" + creator_key(cage) if g else cage
 
 
 def leg_shapes(cage):
@@ -2611,7 +2626,7 @@ def decal_layer(cage):
             )
         )
     )
-    return ";".join(p + "|extra" for p in g) or None
+    return ";".join(p + "|extra" + creator_key(cage) for p in g) or None
 
 
 SHAPE_TAG = re.compile(r"\bhyst_boobs_[a-z]+\b")
@@ -3362,6 +3377,9 @@ def refit_mod(
             "takes that place."
             % (body_name(tgt), ", ".join(linked), body_name(src_body))
         )
+    tags = bodies()["bodies"][tgt].get("tag_mod")
+    if tags and any(s != t for s, t in jobs):
+        log("  Note: the game shows this refit only with %s installed: %s itself does not say which body it is." % (tags, body_name(tgt)))
     for p, ts in needs.items():
         log(
             "  Note: %d mesh(es) of this refit take their materials from %s, which is neither in this outfit nor in your "

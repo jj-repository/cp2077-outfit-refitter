@@ -2302,6 +2302,7 @@ def check_new_bodies(core, refit):
     fam, base = {"d\\top_{body}.mesh"}, "d\\top_base_body.mesh"
     for tag, files, made, ends in (
         ("rb", ["05_Hyst_Refit_ForcedBigBooty.archive"], ["Some Dress - RB", "Dress_RB"], "rb"),
+        ("small", ["xBaebsae_VanillaHD_SmallBreastBody.archive"], ["Dress Vanilla Small", "Small Breast Refits"], "small"),
     ):
         for f in files:
             got = [t for t, b in bs.items() if any(fnmatch.fnmatch(f.lower(), p.lower()) for p in b.get("archives", []))]
@@ -2315,6 +2316,10 @@ def check_new_bodies(core, refit):
     # Hyst RB: with nothing worn its chest is the body's own squash shape, as big as its page asks for
     full = "c\\t0_000_pwa_base__full.glb"
     assert refit.shape_cage(full + ";c\\arm.glb", "rb", bs["rb"]["uncovered_key"]) == full + "|gs;c\\arm.glb"
+    # a download with the normal and the VTK versions side by side: each body gets its own
+    arcs = [r"r\Vanilla Small\a.archive", r"r\Vanilla\a.archive"]
+    for src, want in (("vanilla", 1), ("small", 0)):
+        assert core.choose_archives(arcs, "r", lambda m: None, src) == [arcs[want]], src
 
 
 def check_male_target(core, refit):
@@ -5455,9 +5460,9 @@ def quick_checks(core, rdar, log, fails):
         fails.append("slim thin")
     try:
         check_new_bodies(core, __import__("refit"))
-        log("Hyst RB: downloads found, names told apart, refits named for them OK")
+        log("Hyst RB, VTK Small / Big: downloads found, names told apart, refits named for them OK")
     except AssertionError as e:
-        log("FAIL Hyst RB: %s" % (e,))
+        log("FAIL Hyst RB, VTK Small / Big: %s" % (e,))
         fails.append("new bodies")
     try:
         check_male_target(core, __import__("refit"))

@@ -163,8 +163,10 @@ def hint_rx(tag):
         "(?i:%s)" % re.escape(w) if w.islower() else re.escape(w)
         for w in bodies()["bodies"][tag].get("hints", [tag])
     )
-    if tag == "vanilla":
-        return re.compile(words)
+    if tag == "vanilla":  # but not in another body's name: 'Vanilla Small', 'Big Vanilla'
+        two = {tuple(re.split("[ _]?vanilla[ _]?", h)) for t, b in bodies()["bodies"].items() if t != tag for h in b.get("hints", []) if "vanilla" in h}
+        no = "".join(r"(?<!%s[ _])" % a if a else r"(?!vanilla[ _]%s(?![a-z]))" % b for a, b in sorted(two))
+        return re.compile("(?i:%s)(?:%s)" % (no, words))
     return re.compile(r"(^|[^a-zA-Z])(%s)([^a-zA-Z]|$)" % words)
 
 
@@ -805,6 +807,8 @@ def ensure_nipples(d, game, wk, key=None):
     'nipples_male' for a male body key), read once from the game's own archives. Without it (not found, WolvenKit
     fails) the fit goes on without that surface."""
     m = bodies().get("nipples_male" if key and male_body(key) else "nipples")
+    if key and bodies()["bodies"][key].get("creator_breast"):  # holds the creator's chest sizes (refit.creator_key)
+        m = m[: -len(".mesh")] + ".morphtarget"
     od = os.path.join(d, "nipples")
     if not m or glob.glob(os.path.join(od, "*.glb")):
         return
