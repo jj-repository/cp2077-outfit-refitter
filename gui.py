@@ -187,6 +187,9 @@ Steps, in order
 
 8. Done. If you didn't tick Install, click 'Open output folder' and copy the .archive file(s), and the .xl file of the same name when there is one, into <game folder>\\archive\\pc\\mod. The original outfit must be in your game as well; the refit only reshapes it. The log tells you if it is missing.
 
+Refit again
+When your body mod or this tool got an update, or when you changed your body: click 'Refit again...' under the list. It shows the refits this tool put into your game; the ones you pick are made again for 'Your body mod', each with the options it had. The old refit stays in the game until the new one is ready. The tool needs the outfit's download for this, so keep it where it was. If a download is gone, or the refit was made with an older version of the tool, the list says so: add the download and refit it once.
+
 Undo
 'Uninstall...' lists what this tool put into your game: refits, and original outfits it installed because they were missing. Select what to remove. Or delete the AngelRefit_ / EveRefit_ / VanillaRefit_ / ... file from archive\\pc\\mod yourself. If a file was changed since the tool installed it (for example you installed the same mod again with a mod manager), the tool leaves it alone and tells you.
 When you refit an outfit again, for example for the other body, the new refit replaces the tool's older refit of that outfit in your game, so the old one can't win over it.
@@ -199,7 +202,8 @@ Good to know
 - Outfits with several layers (for example a top, a shirt and a jacket): the tool keeps each layer 1 mm above the one under it, so the shirt doesn't poke through the jacket. It knows the order from the outfit's own files (when the outfit uses ArchiveXL outfit slots such as TorsoUnder / TorsoMiddle / TorsoOuter). Add the outfit's download, not only its .archive, so the tool can read them.
 - Chest size: Hyst tells you to set V's chest size ('Breast') to 'Big' for Angel and EVE. With 'Big', the game shows the bare chest shape also under clothes, together with the normal one. Refits fit both shapes and leave a little more room under the breasts, so nothing pokes through, also when V moves. With another chest size, tops can sit a little looser under the breasts.
 - Some outfits switch Angel's or EVE's chest to a different shape while they're worn ('natural' or 'squish', Hyst's shape add-ons). The tool sees that and fits those outfits to that shape; the log says so. With 'Chest shape' you can pick another one.
-- A download with several colours of the same clothes: the tool refits the colour installed in your game (or the first one, and says so).
+- A download with several colours of the same clothes: the tool asks which one you wear and refits that one. The one in your game is already picked (otherwise the first one).
+- If another mod in your game replaces the same clothes and is loaded first, the refit can't show. The log then names that mod and says what to do. The game loads mods by file name, or in the order of modlist.txt when that file is in archive\\pc\\mod.
 - Parts with cloth physics (some skirts and coats) stay unchanged, because changing them can crash the game. They may clip a little.
 - Layered outfits: when something is worn over a piece, the game squashes that piece toward the body. The tool fits that squashed shape to your body too.
 - Angel and EVE show nipples also under clothes. Refits leave a little more room over the breast tips so they don't poke through.
@@ -232,6 +236,27 @@ ERROR_LINES = (
     "Not removed",
     "Could not save the settings",
 )
+
+
+def win_text(row):
+    """One row of core.who_wins in words: which mod wins over a refit, and what to do."""
+    refit, kind, by, lost, size = row
+    by = ", ".join(by[:3]) + (", ..." if len(by) > 3 else "")
+    if kind == "unlisted":
+        text = T(
+            "it is not in the load order file modlist.txt (in archive\\pc\\mod), so other mods may win over it. Add its "
+            "name at the top of that file, or sort it in your mod manager."
+        )
+    else:
+        text = T("the game shows %s instead of the refit (%d of its %d files), because that is loaded first.") % (by, lost, size)
+        text += " " + (
+            T("It is an older refit: take it out with 'Uninstall...', or delete the file.")
+            if kind == "refit"
+            else T("To see the refit, move it above that mod in modlist.txt (in archive\\pc\\mod) or in your mod manager, or take that mod out.")
+            if kind == "list"
+            else T("To see the refit, take that mod out, or rename its .archive so its name comes later (for example with zz_ in front).")
+        )
+    return T("Warning, %s: %s") % (refit, text)
 
 
 def tip_icon(parent, text):
@@ -287,6 +312,7 @@ class App:
         self.session, self.results = support.Session(), []
         self.root, self.q, self.busy = root, queue.Queue(), False
         self.cancel, self.worker = threading.Event(), None
+        self.asking = None  # the open 'Which version?' window
         root.report_callback_exception = self.on_error
         root.protocol("WM_DELETE_WINDOW", self.close)
         self.s = core.load_settings()
@@ -438,6 +464,7 @@ class App:
         self.button(b, "Add outfit...", self.add_files).pack(side="left")
         self.button(b, "Add folder...", self.add_folder).pack(side="left", padx=4)
         self.button(b, "Remove", self.remove_sel).pack(side="left")
+        self.button(b, "Refit again...", self.again).pack(side="right")
 
         o = ttk.Frame(root)
         o.pack(fill="x", **pad)
@@ -783,6 +810,51 @@ class App:
             core.save_settings(self.s)
         except OSError as e:  # settings are a convenience: never stop the tool for them
             self.log(T("Could not save the settings: %s") % (core.explain(e) or e))
+
+    def ask_versions(self, found, reply):
+        """One question for all downloads that hold several colours / versions of the same clothes (core.find_versions):
+        a list for each, set to the one the tool would take. reply gets {outfit: [the ones picked]}; closing the window
+        takes them as they stand."""
+        w = self.asking = tk.Toplevel(self.root)
+        w.title(T("Which version?"))
+        w.transient(self.root)
+        ttk.Label(
+            w,
+            text=T(
+                "These downloads have several colours or versions of the same clothes. The game shows only one of them: "
+                "pick the one you wear. Already picked: the one in your game, otherwise the first one."
+            ),
+            wraplength=560,
+            justify="left",
+        ).grid(row=0, column=0, columnspan=2, sticky="w", padx=8, pady=6)
+        boxes = []
+        # ponytail: no scrolling, a list of more than about 25 rows would leave the screen
+        for f, groups in found.items():
+            for versions, default in groups:
+                files = [os.path.basename(v)[: -len(".archive")] for v in versions]
+                if len(set(files)) < len(files):  # one file name: the folders tell them apart
+                    files = [v[: -len(".archive")] for v in versions]
+                n = core.shown_name(f)
+                ttk.Label(w, text=n if len(n) < 45 else n[:42] + "...").grid(row=len(boxes) + 1, column=0, sticky="w", padx=8)
+                cb = ttk.Combobox(w, values=files, state="readonly", width=min(70, max(map(len, files)) + 2))
+                cb.current(versions.index(default))
+                cb.grid(row=len(boxes) + 1, column=1, sticky="ew", padx=8, pady=2)
+                boxes.append((f, versions, cb))
+
+        def ok():
+            got = {}
+            for f, versions, cb in boxes:
+                got.setdefault(f, []).append(versions[cb.current()])
+            self.rec("action", "versions picked: %s" % "; ".join(v for vs in got.values() for v in vs))
+            self.asking = None
+            w.destroy()
+            reply.put(got)
+
+        w.protocol("WM_DELETE_WINDOW", ok)
+        ttk.Button(w, text=T("Go on"), command=ok).grid(row=len(boxes) + 1, column=1, sticky="e", padx=8, pady=6)
+        w.columnconfigure(1, weight=1)
+        w.boxes, w.ok = boxes, ok  # for the self-test
+        return w
 
     def body_files(self):
         """{body tag: body file the user picked} (plain copy, safe to hand to the worker)."""
@@ -1253,7 +1325,6 @@ class App:
                 + T("Set 'Outfit made for' to the body the outfit was made for."),
             )
             return
-        self.save()
         self.rec(
             "action",
             "Refit started: %d outfit(s), made for %s, body %s, install %s, replace own version %s, move with the body %s, zip %s, chest shape %s, room at the chest %s, room at the butt %s, move pasties %s, game %s, "
@@ -1274,7 +1345,72 @@ class App:
                 self.out_dir(),
             ),
         )
-        if self.inst.get() and core.mo2_instance():
+        self.run(files, self.inst.get())
+
+    def again(self):
+        """'Refit again...': the refits in the game, all that can be made again picked; made for 'Your body mod' now."""
+        if self.busy:
+            self.msg("info", T("Wait until the refit is done."))
+            return None
+        items = core.installed_refits(self.game.get(), self.log)
+        if not items:
+            self.msg("info", T("No refit made by this tool is in your game. Refits show up here once the tool installed them."))
+            return None
+        w = tk.Toplevel(self.root)
+        w.title(T("Refit again"))
+        w.transient(self.root)
+        ttk.Label(
+            w,
+            text=T(
+                "For after an update of your body mod or of this tool, or when you changed your body. The refits you pick "
+                "are made again for %s, each with the options it had. The old refit stays in the game until the new one "
+                "is ready."
+            )
+            % self.body.get(),
+            wraplength=620,
+            justify="left",
+        ).pack(anchor="w", padx=8, pady=4)
+        fr = ttk.Frame(w)
+        fr.pack(fill="both", expand=True, padx=8)
+        lb = tk.Listbox(fr, selectmode="extended", width=100, height=12)
+        for a, side, fill, view in ("y", "right", "y", lb.yview), ("x", "bottom", "x", lb.xview):
+            sb = ttk.Scrollbar(fr, orient="vertical" if a == "y" else "horizontal", command=view)
+            sb.pack(side=side, fill=fill)
+            lb[a + "scrollcommand"] = sb.set
+        for i, e in enumerate(items):
+            why = core.again_problem(e)
+            text = "%s   (%s)" % (e.get("outfit") or e["file"], self.bname(e["again"]["body"]) if not why else e["date"])
+            if why:
+                text += " - " + (
+                    T("not possible: its download is gone (%s)") % why[1]
+                    if why[0] == "gone"
+                    else T("not possible yet: made with an older version of the tool. Add its download and refit it once")
+                )
+            lb.insert("end", text)
+            if why:
+                lb.itemconfig(i, foreground="#888")
+            else:
+                lb.select_set(i)
+        lb.pack(fill="both", expand=True)
+
+        def go():
+            sel = [items[i] for i in lb.curselection()]
+            w.destroy()
+            if sel and not self.busy:
+                self.rec("action", "Refit again started: %s, body %s" % (", ".join(e["file"] for e in sel), self.body.get()))
+                self.run([], True, sel)
+
+        bf = ttk.Frame(w)
+        bf.pack(fill="x", padx=8, pady=6)
+        ttk.Button(bf, text=T("Refit again"), command=go).pack(side="left")
+        ttk.Button(bf, text=T("Close"), command=w.destroy).pack(side="right")
+        w.lb, w.go = lb, go  # for the self-test
+        return w
+
+    def run(self, files, install, again=None):
+        """Start the worker: refit files, or with again (entries of core.installed_refits) those once more."""
+        self.save()
+        if install and core.mo2_instance():
             self.log(
                 T(
                     "You seem to use Mod Organizer 2, and 'Install into the game' is ticked: the refit goes into the"
@@ -1292,7 +1428,7 @@ class App:
             self.tag(),
             self.game.get(),
             self.out_dir(),
-            self.inst.get(),
+            install,
             self.body_files(),
             self.s.get("wk_existing"),  # forgotten only once a refit worked with it
             self.cancel,
@@ -1304,6 +1440,7 @@ class App:
             self.pasties_mm(),
             self.butt_mm(),
             self.chest_shapes(),
+            again,
         )
         # the worker gets only the queue and plain values, never the window objects (Tk is not thread-safe)
         self.worker = threading.Thread(
@@ -1330,10 +1467,37 @@ class App:
         pasties_shift=0,
         butt_room=0.0,
         chest="",
+        again=None,
     ):
         put = lambda m: q.put(("log", m))
         try:
-            res = core.run_batch(
+            pick = {}
+            if not again:  # which colour / version, before the long work starts; the window answers through reply
+                made = src if isinstance(src, dict) else dict.fromkeys(files, src)
+                todo = [f for f in files if made[f] != tag or (chest and chest.get(f))]  # the others are left out
+                found = core.find_versions(todo, made, game, put, cancel)
+                if found:
+                    reply = queue.Queue()
+                    q.put(("ask", (found, reply)))
+                    while True:
+                        core.stop_here()
+                        try:
+                            pick = reply.get(timeout=0.2)
+                            break
+                        except queue.Empty:
+                            pass
+            res = core.refit_again(
+                again,
+                tag,
+                game,
+                out,
+                put,
+                lambda f: q.put(("prog", f)),
+                body_files,
+                wk_existing,
+                cancel,
+                make_zip,
+            ) if again else core.run_batch(
                 files,
                 tag,
                 game,
@@ -1352,6 +1516,7 @@ class App:
                 pasties_shift,
                 butt_room,
                 chest,
+                pick,
             )
             ok = [r for r in res if r[1]]
             put("")
@@ -1390,6 +1555,8 @@ class App:
             for r in res:
                 if r[3]:
                     put(core.MISSING_TEXT % core.shown_name(r[0]))
+            for row in core.who_wins([r[1] for r in ok], game):
+                put(win_text(row))
             if ok:
                 put(
                     T(
@@ -1464,7 +1631,12 @@ class App:
                     self.log(v)
                 elif kind == "prog":
                     self.prog["value"] = v
+                elif kind == "ask":
+                    self.ask_versions(*v)
                 else:
+                    if self.asking:  # stopped while the question was open
+                        self.asking.destroy()
+                        self.asking = None
                     self.busy = False
                     self.go.config(text=T("Refit"), state="normal")
                     self.prog["value"] = 1.0 if kind == "done" else self.prog["value"]
@@ -1544,6 +1716,7 @@ def drive(
     gc.collect()  # drop Tk objects of an earlier window while we are still on the main thread
     root = tk.Tk()
     app = App(root, [])
+    app.ask_versions = lambda found, reply: reply.put({})  # nobody there to answer: the default
     errors, lines = [], []
     messagebox.showerror = lambda title, msg, **kw: errors.append(
         msg
@@ -1656,6 +1829,7 @@ def drive_script(script, log, timeout_s=900):
     gc.collect()
     root = tk.Tk()
     app = App(root, [])
+    app.ask_versions = lambda found, reply: reply.put({})
     gen, t0, state = script(app, root), time.time(), {"ok": False}
 
     def stop(delay=0):

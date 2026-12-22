@@ -163,8 +163,12 @@ class Rdar:
         ]
         sb = 28 + nf * 56
         self.segs = [struct.unpack_from("<QII", idx, sb + j * 16) for j in range(ns)]
-        self.crc_ok = crc64(idx[16:]) == self.crc
+        self._idx = idx[16:]
         self._names = None
+
+    @property
+    def crc_ok(self):  # slow in Python, so only for the few archives whose checksum is asked for
+        return crc64(self._idx) == self.crc
 
     @property
     def names(self):  # needs Oodle when the name list is compressed

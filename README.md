@@ -119,6 +119,15 @@ They are named after the body they fit, like `AngelRefit_<outfit>.archive`, `!!!
 If you did not let the tool install them: copy the files into `<game folder>\archive\pc\mod`.
 The original outfit must be in your game as well. If it is missing, the log says so.
 
+## Refit again after an update
+
+Your body mod or this tool got an update, or you changed your body? Click **Refit again...** under the outfit list.
+It shows the refits the tool put into your game. The ones you pick are made again for **Your body mod**, each with the
+options it had (chest shape, room, pasties, "made for"). The old refit stays in the game until the new one is ready.
+The tool reads the outfit's download again, so keep it where it was. The list says which refits can't be made again:
+the download is gone, or the refit was made before the tool could do this (add the download and refit it once).
+Refits you only saved to the output folder are not listed.
+
 ## Removing refits
 
 Click **Uninstall...**. The list shows everything the tool put into your game:
@@ -192,7 +201,7 @@ first to see what's inside.
   writes nothing and tells you, instead of giving you a file that could crash the game.
 - **Files starting with `!!!`** replace the outfit's meshes. They load before most mods. If another mod
   also replaces the same clothing, whichever loads first wins.
-- **Re-run after updates**: if the clothing mod or your body mod gets updated, refit the outfit again.
+- **Re-run after updates**: if your body mod gets updated, use **Refit again...**; if the clothing mod gets updated, refit its new download.
 - **Known issue: tops under jackets.** A refit top worn under a jacket can poke through the jacket in small spots. The top alone is fine.
 - **Gloves and tight hands** can look a little puffy, because the tool pushes clothing slightly out of the skin.
 - **Layered outfits** (since 1.6): when an outfit has several layers, for example a top, a shirt over it and a
@@ -213,8 +222,12 @@ first to see what's inside.
   already fits your body, set *Outfit made for* to your body.
 - **Refits made before 1.9.1** can poke through at the lower breast on Angel / EVE with chest size *Big*. Refit those
   outfits again; the new refit replaces the old one.
-- **Colour versions**: if a download has several colours of the same clothes, the tool refits the one installed in your
-  game (or the first one, and says so). The game only shows one of them at a time anyway.
+- **Colour versions**: if a download has several colours of the same clothes, the tool asks which one you wear
+  and refits that one; the one in your game is already picked (otherwise the first one). The game only shows one of them
+  at a time anyway. The command line never asks: it takes the picked-by-itself one and says so.
+- **Another mod wins**: when a mod in your game replaces the same clothes and is loaded before the refit, the game shows
+  that mod and not the refit. The log names it and says what to do. The game loads `archive\pc\mod` by file name (symbols,
+  digits, capitals, small letters), or in the order of `modlist.txt` when that file is there.
 - **Cloth physics**: parts with cloth physics (some skirts, coats) are left unchanged, because changing them can crash
   the game. They may clip a little on another body.
 - **Layered outfits**: when something is worn over a piece, the game squashes that piece toward the body. The tool fits
@@ -490,8 +503,9 @@ Fit details (1.9):
   both name styles (`Name-<id>-<version>-<time>` and `Name <id> <version> <date>Z <code>`) and a browser's ` (1)`. The
   version is left out, so an updated outfit replaces its old refit. Without both mod ids the refits must also replace a
   same game file.
-- Archives of one download that share mesh paths are alternatives (colour / FOMOD options): one is refit, the installed
-  one first, else the first by name (archives load by name; the first loaded wins).
+- Archives of one download that share mesh paths are alternatives (colour / FOMOD options): one is refit, the one
+  picked in the window, else the installed one, else the first by name (archives load by name; the first loaded wins).
+  `core.find_versions` looks for them before the refit starts; a download with only one `.archive` isn't unpacked for it.
 - Meshes that are the body itself (`bodies.json` `meshes` and chest shapes) are never refit, even when bundled.
 - Meshes with `meshMeshParamCloth` (cloth physics) are copied unchanged: the wiki notes a changed cloth mesh crashes
   the game, even for a refit.

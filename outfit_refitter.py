@@ -15,6 +15,9 @@ outfit_refitter.py --refit OUTFIT... --body angel [--from vanilla] [--body-file 
     --chest-shape: natural = fit the tops to the body's natural chest and let the game show it, normal = use the body's
     normal chest also for outfits made for another chest shape (default: what the outfit asks for). With it, --from may
     be the same body as --body: only the tops whose chest shape changes are refit.
+outfit_refitter.py --refit-again [--body angel] [--body-file TAG=FILE] [--out DIR] [--game DIR] [--zip]
+    make every refit this tool installed into the game once more (after an update of the body mod or the tool), each
+    with the options it had; with --body: for that body, otherwise each for the body it has now
 outfit_refitter.py --selftest ...                    see selftest.py
 outfit_refitter.py --version
 In the windowed .exe, --refit / --selftest / --version output goes to %TEMP%\OutfitRefitter_console.log.
@@ -38,16 +41,25 @@ def cli_refit(a):
         for i, x in enumerate(a)
         if not x.startswith("--") and (i == 0 or a[i - 1] not in valued)
     ]
+    body_files = dict(s.get("body_archive", {}))
+    body_files.update(x.split("=", 1) for x in opt_all(a, "--body-file"))
+    out = opt(a, "--out") or core.DEFAULT_OUT
+    if "--refit-again" in a:
+        each = {}
+        for e in core.installed_refits(game, print):
+            each.setdefault(opt(a, "--body") or (e.get("again") or {}).get("body", tag), []).append(e)
+        res = []
+        for t, es in each.items():
+            res += core.refit_again(es, t, game, out, print, body_files=body_files, make_zip="--zip" in a)
+        return cli_result(core, res, game)
     chest = opt(a, "--chest-shape", "")
     if chest not in core.CHEST_SHAPES:
         raise core.ToolError("--chest-shape is 'natural' or 'normal', not '%s'." % chest)
-    body_files = dict(s.get("body_archive", {}))
-    body_files.update(x.split("=", 1) for x in opt_all(a, "--body-file"))
     res = core.run_batch(
         files,
         tag,
         game,
-        opt(a, "--out") or core.DEFAULT_OUT,
+        out,
         print,
         do_install="--install" in a,
         body_files=body_files,
@@ -60,10 +72,18 @@ def cli_refit(a):
         butt_room=core.chest_room_value(True, opt(a, "--butt-room", "0")),
         chest=chest,
     )
+    return cli_result(core, res, game)
+
+
+def cli_result(core, res, game):
+    from gui import win_text
+
     print("\nResult for each outfit:")
     for r in res:
         kind, why = core.outcome(r)
         print("  %s: %s%s" % (kind, core.shown_name(r[0]), " - " + why if why else ""))
+    for row in core.who_wins([r[1] for r in res if r[1]], game):
+        print(win_text(row))
     return 0 if all(core.outcome(r)[0] in ("done", "nothing", "left out") for r in res) else 1
 
 
@@ -75,7 +95,7 @@ def main():
         ctypes.windll.kernel32.GetCurrentProcess(), 0x4000
     )
     if (sys.stdout is None or sys.stderr is None) and (
-        "--selftest" in a or "--refit" in a or "--version" in a
+        "--selftest" in a or "--refit" in a or "--refit-again" in a or "--version" in a
     ):
         # the windowed exe has no console: write the text to %TEMP%\OutfitRefitter_console.log instead
         import tempfile
@@ -96,7 +116,7 @@ def main():
             import selftest
 
             return selftest.main(a)
-        if "--refit" in a:
+        if "--refit" in a or "--refit-again" in a:
             return cli_refit([x for x in a if x != "--refit"])
     except Exception as e:  # ToolError messages are meant for people
         print("ERROR:", e)

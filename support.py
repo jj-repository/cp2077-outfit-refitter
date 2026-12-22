@@ -303,6 +303,11 @@ def check_game(game, out_dir, outfits, refits, lines):
     )
     for n in sorted(dup):
         lines.append("  DUPLICATE: " + ", ".join(dup[n]))
+    lines.append("Load order file modlist.txt: %s" % ("none" if core.mod_list(game) is None else "yes"))
+    wins = core.who_wins([os.path.join(core.mod_dir(game), e["file"]) for e in core.installed_refits(game)], game)
+    lines.append("Refits another mod wins over: %s" % ("none" if not wins else "yes, see below"))
+    for r, kind, by, lost, size in wins:
+        lines.append("  %s: %s, %d of %d files %s" % (r, kind, lost, size, ", ".join(by)))
     done = {os.path.normcase(i): o for i, o in refits}
     for inp in list(dict.fromkeys(list(outfits) + [i for i, _ in refits])):
         lines.append("")

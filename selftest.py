@@ -842,20 +842,28 @@ def fake_batch(core, refit, t, tag="angel"):
             return self.words
 
     def refit_mod(arcs, name, work, out, src, tgt, *a, **k):
-        p = os.path.join(out, "!!!%sRefit_%s.archive" % (tgt.capitalize(), name))
-        with open(p, "w") as f:
-            f.write(" ".join(open(a).read() for a in arcs))
-        return p
+        words = " ".join(open(a).read() for a in arcs)
+        if "broken" in words:
+            raise core.ToolError("made up failure")
+        pre = "!!!%sRefit_" % tgt.capitalize()
+        with open(os.path.join(work, "new"), "w") as f:
+            f.write(words)
+        name = core.free_name(f.name, name, k["other_name"], pre, out, game)
+        run.made.append((words, src, tgt, a[6:10] + (k["butt_room"], k["chest"])))
+        return shutil.copy(f.name, os.path.join(out, pre + name + ".archive"))
 
-    def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {}), chest=""):
+    def run(files, install, log, src="vanilla", setup=lambda *a, **k: (None, {}), chest="", again=None, **more):
         keep = core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod
         core.setup, core.rdar.Rdar, core.rig_mods = setup, Words, (lambda g: [])
         refit.refit_mod = refit_mod
         try:
-            return core.run_batch(files, tag, game, out, log, do_install=install, src=src, chest=chest)
+            if again:
+                return core.refit_again(again, more.pop("tag", tag), game, out, log, **more)
+            return core.run_batch(files, tag, game, out, log, do_install=install, src=src, chest=chest, **more)
         finally:
             core.setup, core.rdar.Rdar, core.rig_mods, refit.refit_mod = keep
 
+    run.made = []  # what refit_mod got: (words, src, tgt, options)
     return run, game, out
 
 
@@ -1071,6 +1079,248 @@ def check_outfit_names(core, refit):
         shutil.rmtree(t, ignore_errors=True)
 
 
+def write_rdar(path, hashes):
+    """A small archive that holds these files (their hashes; no data, no names)."""
+    idx = struct.pack("<III", len(hashes), 0, 0) + b"".join(struct.pack("<QQIIIII20s", h, 0, 0, 0, 0, 0, 0, b"") for h in hashes)
+    with open(path, "wb") as f:
+        f.write((b"RDAR" + struct.pack("<IQIQIQ", 12, 0xAC, 16 + len(idx), 0, 0, 0)).ljust(0xAC, b"\0"))
+        f.write(struct.pack("<IIQ", 8, 0, __import__("rdar").crc64(idx)) + idx)
+
+
+def check_who_wins(core, gui):
+    """A mod that replaces the same clothes and is loaded first is named, with what to do: by file name (capitals before
+    small letters), by modlist.txt, or an older refit. A mod loaded later, one without the same files and the outfit
+    itself are not; archives that load after the refit aren't even opened."""
+    t = tempfile.mkdtemp(prefix="outfitrefit_wins_")
+    real = core.rdar.Rdar
+    try:
+        md = core.mod_dir(t)
+        os.makedirs(os.path.join(md, "sub"))
+        put = lambda n, *h: write_rdar(os.path.join(md, n), h)
+        refit = os.path.join(t, "!!!AngelRefit_Dress.archive")
+        write_rdar(refit, (1, 2, 3))
+        put("dress.archive", 1, 2, 3, 4)
+        put("! other.archive", 9)
+        put("mods.archive", 1)
+        opened = []
+        core.rdar.Rdar = lambda p: opened.append(os.path.basename(p)) or real(p)
+        assert core.who_wins([refit], t) == [], core.who_wins([refit], t)
+        assert "dress.archive" not in opened and real(refit).crc_ok, opened
+        with open(os.path.join(md, "! broken.archive"), "w") as f:
+            f.write("no archive")
+        put("! recolor.archive", 1, 2, 8)
+        put("!! more.archive", 1, 3)
+        got = core.who_wins([refit], t)
+        assert got == [("!!!AngelRefit_Dress.archive", "name", ["! recolor.archive", "!! more.archive"], 3, 3)], got
+        text = gui.win_text(got[0])
+        assert "! recolor.archive, !! more.archive" in text and "3 of its 3" in text and "zz_" in text, text
+        # by name, the case counts; an older refit gets its own advice
+        low = os.path.join(t, "b.archive")
+        write_rdar(low, (1,))
+        assert core.in_load_order(["b", "a", "B", "!x", "_"], {}) == ["!x", "B", "_", "a", "b"]
+        os.remove(os.path.join(md, "! recolor.archive"))
+        os.remove(os.path.join(md, "!! more.archive"))
+        put("!!!!EveRefit_Dress.archive", 1)
+        assert core.who_wins([refit], t)[0][1:3] == ("refit", ["!!!!EveRefit_Dress.archive"]), core.who_wins([refit], t)
+        os.remove(os.path.join(md, "!!!!EveRefit_Dress.archive"))
+        # modlist.txt decides, whatever the names say
+        with open(os.path.join(md, "modlist.txt"), "w", encoding="utf-8-sig") as f:
+            f.write("Dress.archive\n!!!AngelRefit_Dress.archive\nmods.archive\n")
+        got = core.who_wins([refit], t)
+        assert got[0][1:] == ("list", ["dress.archive"], 3, 3) and "modlist.txt" in gui.win_text(got[0]), got
+        with open(os.path.join(md, "modlist.txt"), "w") as f:
+            f.write("! other.archive\n")
+        got = core.who_wins([refit], t)
+        assert got[0][1] == "unlisted" and "modlist.txt" in gui.win_text(got[0]), got
+        assert core.who_wins([refit], os.path.join(t, "nowhere")) == []
+    finally:
+        core.rdar.Rdar = real
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_versions(core, refit, gui):
+    """A download with several colours: the window asks once, before the refit, with the one in the game (else the first)
+    set; the one picked is refit and kept for 'Refit again'. Without a pick (command line) that default is used."""
+    import threading, tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_versions_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    ids, oodle, find = core.mesh_ids, core.rdar.init_oodle, core.mo2_instance
+    # an archive here is a text file: its first word is its mesh
+    core.mesh_ids = lambda a: set(open(a).read().split()[:1])
+    core.rdar.init_oodle = lambda game: None
+    core.mo2_instance = lambda: None
+    root = None
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+
+        def pack(name, files):
+            p = os.path.join(t, name)
+            with zipfile.ZipFile(p, "w") as z:
+                for f, words in files.items():
+                    z.writestr(f, words)
+            return p
+
+        names = pack("Dress.zip", {"Dress_Black.archive": "dress black", "Dress_Red.archive": "dress red", "Belt.archive": "belt"})
+        folders = pack("Coat.zip", {"Blue\\coat.archive": "coat blue", "White\\coat.archive": "coat white"})
+        twice = pack("Hat.zip", {"a\\hat.archive": "hat", "b\\hat.archive": "hat"})  # one file twice: no question
+        bodies = pack("Top.zip", {"Vanilla\\top.archive": "top", "EBB\\top.archive": "top ebb"})  # 'made for' decides
+        files = [names, folders, twice, bodies]
+        made = dict.fromkeys(files, "vanilla")
+        look = lambda: core.find_versions(files, made, game, lambda m: None, threading.Event())
+        got = look()
+        assert got == {
+            names: [(["Dress_Black.archive", "Dress_Red.archive"], "Dress_Black.archive")],
+            folders: [(["Blue\\coat.archive", "White\\coat.archive"], "Blue\\coat.archive")],
+        }, got
+        with open(os.path.join(md, "dress_red.archive"), "w") as f:
+            f.write("dress red")
+        with open(os.path.join(md, "coat.archive"), "w") as f:
+            f.write("coat white")
+        got = look()
+        assert got[names][0][1] == "Dress_Red.archive" and got[folders][0][1] == "White\\coat.archive", got
+        root = tk.Tk()
+        root.withdraw()
+        app = gui.App(root, [])
+        reply = __import__("queue").Queue()
+        w = app.ask_versions(got, reply)
+        w.withdraw()
+        shown = [(cb.get(), len(cb["values"])) for _, _, cb in w.boxes]
+        assert shown == [("Dress_Red", 2), ("White\\coat", 2)], shown
+        w.boxes[0][2].current(0)
+        w.ok()
+        pick = reply.get(timeout=5)
+        assert pick == {names: ["Dress_Black.archive"], folders: ["White\\coat.archive"]}, pick
+        msgs = []
+        run([names, folders], True, msgs.append, pick=pick)
+        words = sorted(m[0] for m in run.made)
+        assert words == ["belt dress black", "coat white"] and any("the one you picked" in m for m in msgs), (words, msgs)
+        run.made.clear()
+        run(None, True, msgs.append, again=core.installed_refits(game))
+        assert sorted(m[0] for m in run.made) == words, ("'Refit again' took another version", run.made)
+        run.made.clear()
+        core.uninstall(core.installed(), msgs.append)
+        run([names], False, msgs.append)
+        assert [m[0] for m in run.made] == ["belt dress red"], run.made
+        # the worker asks the window and waits for the answer
+        q, seen = __import__("queue").Queue(), {}
+        real, core.run_batch = core.run_batch, lambda *a: seen.update(a[-1]) or []
+        th = threading.Thread(target=gui.App.work, daemon=True, args=(
+            q, [names], "angel", game, out, False, {}, None, threading.Event(), made, False, False, False, 0.0, 0, 0.0, {}))
+        try:
+            th.start()
+            kind = ""
+            while kind != "ask":
+                kind, v = q.get(timeout=20)
+            v[1].put({names: ["Dress_Black.archive"]})
+            th.join(20)
+        finally:
+            core.run_batch = real
+        assert seen == {names: ["Dress_Black.archive"]}, seen
+    finally:
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA, core.mesh_ids, core.rdar.init_oodle, core.mo2_instance = data, ids, oodle, find
+        shutil.rmtree(t, ignore_errors=True)
+
+
+def check_again(core, refit, gui):
+    """'Refit again': every installed refit is made again from its own download with its own options, for the body now
+    picked; one whose download is gone, one from before this feature and one that fails keep their old refit and don't
+    stop the others. Two outfits of one name (no mod id) refit one after the other don't overwrite each other."""
+    import tkinter as tk
+
+    t = tempfile.mkdtemp(prefix="outfitrefit_again_")
+    data, core.DATA = core.DATA, os.path.join(t, "data")
+    find, core.mo2_instance = core.mo2_instance, lambda: None
+    root = None
+    try:
+        run, game, out = fake_batch(core, refit, t)
+        md = core.mod_dir(game)
+        os.makedirs(md)
+
+        def outfit(name, words):
+            p = os.path.join(t, "in", name)
+            os.makedirs(os.path.dirname(p), exist_ok=True)
+            with open(p, "w") as f:
+                f.write(words)
+            return p
+
+        log = lambda m: None
+        dress, gone, bad = outfit("Dress.archive", "dress"), outfit("Gone.archive", "gone"), outfit("Bad.archive", "bad")
+        a, b = outfit("a\\Top.archive", "topA"), outfit("b\\Top.archive", "topB")
+        run([dress], True, log, "eve", chest="natural", chest_room=2.0, butt_room=1.0, pasties_shift=7, replace_own=True)
+        run([gone, bad], True, log)
+        for p in a, b, a:  # one after the other, not in one list
+            run([p], True, log)
+        read = lambda: {f: open(os.path.join(md, f)).read() for f in os.listdir(md) if "Refit_" in f}
+        assert sorted(w for w in read().values() if w[:3] == "top") == ["topA", "topB"], ("overwritten", read())
+        with open(os.path.join(md, "!!!AngelRefit_Old.archive"), "w") as f:
+            f.write("old")
+        core._save_installed(core.installed() + [core._entry(f.name, game, "refit", "Old")])
+        os.remove(gone)
+        outfit("Bad.archive", "broken")
+        outfit("Dress.archive", "dress new")
+        before = read()
+        items = core.installed_refits(game)
+        assert len(items) == 6, items
+        why = {e["outfit"]: core.again_problem(e) for e in items}
+        assert why["Dress"] is None and why["Gone"] == ("gone", gone) and why["Old"][0] == "old", why
+        # the window lists all six, picks the ones that can be made again and hands them to the worker
+        root = tk.Tk()
+        root.withdraw()
+        app, got = gui.App(root, []), []
+        app.log = lambda m: None
+        app.game.set(game)
+        app.body.set(core.body_name("angel"))
+        w = app.again()
+        w.withdraw()
+        rows = w.lb.get(0, "end")
+        picked = [rows[i].split(" ")[0] for i in w.lb.curselection()]
+        assert len(rows) == 6 and sorted(picked) == ["Bad", "Dress", "Top", "Top"], (rows, picked)
+        real, core.refit_again = core.refit_again, lambda es, tag, *x: got.append((tag, [e["outfit"] for e in es])) or []
+        try:
+            w.go()
+            app.worker.join(20)
+        finally:
+            core.refit_again = real
+        assert len(got) == 1 and got[0][0] == "angel" and sorted(got[0][1]) == sorted(picked), got
+        # another body: made for it, each from its own body with its own options; the Angel refit goes only then
+        run.made.clear()
+        msgs = []
+        res = run(None, True, msgs.append, again=items, tag="ebb")
+        kinds = {core.shown_name(r[0]): core.outcome(r)[0] for r in res}
+        assert kinds == {"Dress": "done", "Gone": "failed", "Old": "failed", "Bad": "failed", "Top": "done"}, (kinds, msgs)
+        opts = {m[0]: m[1:] for m in run.made}
+        assert opts["dress new"] == ("eve", "ebb", (True, False, 2.0, 7, 1.0, "natural")), opts
+        assert opts["topA"] == ("vanilla", "ebb", (False, False, 0.0, 0, 0.0, "")), opts
+        now = read()
+        assert now.pop("!!!EbbRefit_Dress.archive") == "dress new" and "!!!AngelRefit_Dress.archive" not in now, now
+        for n in "Gone", "Old", "Bad":
+            f = "!!!AngelRefit_%s.archive" % n
+            assert now.get(f) == before[f], (n, now)
+        assert sorted(v for k, v in now.items() if "Top" in k) == ["topA", "topB"], now
+        assert all("Ebb" in k for k in now if "Top" in k), now
+        # made for the body picked now: nothing to do, and it says what to do with the old refit
+        res = run(None, True, log, again=[e for e in core.installed_refits(game) if e["outfit"] == "Dress"], tag="siren")
+        assert core.outcome(res[0])[0] == "done", res
+        plain = outfit("Eve.archive", "eve")
+        run([plain], True, log, "eve")
+        res = run(None, True, log, again=core.installed_refits(game)[-1:], tag="eve")
+        assert core.outcome(res[0])[0] == "left out" and "Uninstall" in res[0][2], res
+    finally:
+        if root:
+            for i in root.tk.call("after", "info"):
+                root.after_cancel(i)
+            root.destroy()
+        core.DATA, core.mo2_instance = data, find
+        shutil.rmtree(t, ignore_errors=True)
+
+
 def check_made_for(core, gui):
     """In the window: every outfit in the list has its own 'made for', from its name or picked for it alone; an outfit
     that leaves the list changes nothing for the others, nor for the next one. The refit gets them per outfit. The same
@@ -1213,7 +1463,7 @@ def check_made_batch(core, refit):
             return "wk", {src: "s", tgt: "t"}
 
         real = core.prepare_input
-        core.prepare_input = lambda p, d, log, src, game: (inputs.append((os.path.basename(p), src)), real(p, d, log, src, game))[1]
+        core.prepare_input = lambda p, d, log, src, *a: (inputs.append((os.path.basename(p), src)), real(p, d, log, src, *a))[1]
         try:
             made = dict(zip(files, ("vanilla", "eve", "angel", "ebb")))
             res = run(files, False, lambda m: None, made, setup)
@@ -4538,6 +4788,24 @@ def main(a):
     except (AssertionError, OSError) as e:
         log("FAIL updated outfits replace their older refit, same-named mods stay apart: %s" % (e,))
         fails.append("outfit names")
+    try:
+        check_again(core, __import__("refit"), __import__("gui"))
+        log("'Refit again' makes every installed refit again from its own download and options OK")
+    except (AssertionError, OSError, core.ToolError) as e:
+        log("FAIL 'Refit again': %s" % (e,))
+        fails.append("refit again")
+    try:
+        check_who_wins(core, __import__("gui"))
+        log("a mod that wins over a refit is named (file name, modlist.txt) OK")
+    except (AssertionError, OSError) as e:
+        log("FAIL naming the mod that wins over a refit: %s" % (e,))
+        fails.append("who wins")
+    try:
+        check_versions(core, __import__("refit"), __import__("gui"))
+        log("a download with several colours: the window asks, the pick is refit OK")
+    except (AssertionError, OSError, core.ToolError, __import__("queue").Empty) as e:
+        log("FAIL picking a colour / version: %r" % (e,))
+        fails.append("versions")
     try:
         check_made_for(core, __import__("gui"))
         check_made_batch(core, __import__("refit"))

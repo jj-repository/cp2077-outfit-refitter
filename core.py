@@ -1270,6 +1270,19 @@ def _same_files(a, b):
         return True
 
 
+def free_name(arch, name, other, prefix, out, game):
+    """The name for the finished refit arch: name, or other when a refit called name (in the output folder, or put into
+    the game by this tool) holds other clothes: two outfits from outside Nexus can have the same file name, and their
+    refits must not overwrite each other. An update of the same outfit shares files with its old refit and keeps the
+    name."""
+    if not other:
+        return name
+    there = [os.path.join(d, prefix + name + ".archive") for d in (out, mod_dir(game))]
+    mine = {_key(e) for e in installed()}
+    there = [p for i, p in enumerate(there) if os.path.isfile(p) and (i == 0 or os.path.normcase(p) in mine)]
+    return name if all(_same_files(arch, p) for p in there) else other
+
+
 def older_downloads(inputs):
     """{input: the newer one} for downloads of one and the same file in the list (an older version, or the same one
     downloaded twice): they would only overwrite each other's refit."""
@@ -1542,12 +1555,13 @@ def mesh_ids(a):
         return set()
 
 
-def pick_variants(arcs, game, log):
+def pick_variants(arcs, game, log, ask=lambda group, default: default):
     """Archives holding (nearly) the same meshes are alternatives (colour / FOMOD options); the game loads only one of
     them. -> arcs with one per such group: the one in the game (the first in load order if several), else the first by
     name. Refitting every colour is pointless: their refits replace the same files, so again only one would show.
     An archive that shares only a few meshes with another one (a patch, an add-on) is no version of it: both are
-    refit, unless only one of them is in the game."""
+    refit, unless only one of them is in the game.
+    ask(versions, the one this picks) -> the one to use."""
     ids = {a: mesh_ids(a) for a in arcs}
     version = lambda a, b: len(ids[a] & ids[b]) >= 0.75 * max(len(ids[a]), len(ids[b]))
     groups = []
@@ -1580,13 +1594,16 @@ def pick_variants(arcs, game, log):
         for a in g:
             k = next((k for k in kinds if any(version(a, b) for b in k)), None)
             k.append(a) if k else kinds.append([a])
-        picks = []
+        picks, there = [], []  # there: the picks of which a version is in the game
         for g in kinds:
             inst = [a for a in g if name(a) in have]
-            pick = min(
+            first = min(
                 inst or g, key=name
             )  # archives load by name; the first one loaded wins
+            pick = ask(g, first) if len(g) > 1 else first
             picks.append(pick)
+            if inst:
+                there.append(pick)
             if len(g) == 1:
                 continue
             log(
@@ -1595,12 +1612,14 @@ def pick_variants(arcs, game, log):
                     len(g),
                     ", ".join(sorted(os.path.basename(a) for a in g)),
                     os.path.basename(pick),
-                    "the one in your game"
+                    "the one you picked"
+                    if pick != first
+                    else "the one in your game"
                     if inst
                     else "the first one. For another one, install that one first, or pick its .archive file",
                 )
             )
-        inst = [a for a in picks if name(a) in have]
+        inst = there
         if inst and len(inst) < len(picks):
             log(
                 "Skipping %s: it changes some of the same pieces as %s, and only that is in your game."
@@ -1619,28 +1638,80 @@ def pick_variants(arcs, game, log):
     return [a for a in arcs if a in keep]
 
 
-def prepare_input(path, dest, log, src="vanilla", game=None):
+def prepare_input(path, dest, log, src="vanilla", game=None, pick=(), seen=None, only=None):
     """zip/7z/rar/folder/.archive -> list of the .archive files to refit (copied/extracted under dest).
     Downloads with several body versions (Vanilla / EBB / Angel folders with the same files) -> the one for src
     (the body the outfit is made for), else the vanilla one. Warns when the chosen files look made for another body.
-    Several colour versions of the same clothes -> one (pick_variants)."""
+    Several colour versions of the same clothes -> one (pick_variants): the one named in pick (paths inside the
+    download), else the one in the game, else the first. seen: a list that gets ([those versions], the one used), as
+    paths inside the download. only: see unpack()."""
     os.makedirs(dest, exist_ok=True)
     if not os.path.isdir(path) and path.lower().endswith(".archive") and file_kind(path) in ("archive", None):
         shutil.copy(path, dest)
         variant_warning([shown_name(path)], log, src)
         return [os.path.join(dest, os.path.basename(path))]
-    root = unpack(path, dest, log=log)
+    root = unpack(path, dest, only, log)
     arcs = sorted(glob.glob(os.path.join(root, "**", "*.archive"), recursive=True))
     if not arcs:
         raise ToolError("No .archive file found in %s." % os.path.basename(path))
     ids = {a: mesh_ids(a) for a in arcs}
     shares = lambda a, b: bool(ids[a] & ids[b])
-    chosen = pick_variants(choose_archives(arcs, root, log, src, shares), game, log)
+
+    def ask(group, default):
+        same = lambda a, b: os.path.getsize(a) == os.path.getsize(b) and filecmp.cmp(a, b, shallow=False)
+        if all(same(a, group[0]) for a in group[1:]):  # the same file several times
+            return default
+        there = os.path.join(mod_dir(game), os.path.basename(default)) if game else ""
+        if os.path.isfile(there) and len({os.path.basename(a).lower() for a in group}) == 1:
+            default = next((a for a in group if same(a, there)), default)  # one name in several folders
+        rel = {a: os.path.relpath(a, root) for a in group}
+        got = next((a for a in group if rel[a] in pick), default)
+        if seen is not None:
+            seen.append((sorted(rel.values(), key=str.lower), rel[got]))
+        return got
+
+    chosen = pick_variants(choose_archives(arcs, root, log, src, shares, ask), game, log, ask)
     # the chosen files' own paths say more than the download's name, so they are looked at first
     variant_warning(
         [os.path.relpath(a, root) for a in chosen] + [shown_name(path)], log, src
     )
     return chosen
+
+
+def find_versions(inputs, made, game, log, cancel):
+    """Which of these downloads hold several versions of the same clothes: {input: [([versions], the one used without
+    asking), ...]}, paths inside the download, for prepare_input's pick. made: {input: body it is made for}.
+    ponytail: such a download is unpacked twice (only its .archive files here); one with a single .archive is not."""
+    import support
+
+    _JOB.cancel = cancel
+    out, older = {}, older_downloads(inputs)
+    try:
+        rdar.init_oodle(game)  # to read the file names in the archives
+    except Exception:
+        return out  # the refit says what is wrong with the game folder
+    for inp in inputs:
+        if inp in older or (os.path.isfile(inp) and inp.lower().endswith(".archive")):
+            continue
+        try:
+            n = sum(f.lower().endswith(".archive") for f in support.input_files(inp)[1])
+        except Exception:
+            n = 0  # named wrongly or damaged: unpacking it tells
+        if n == 1:
+            continue
+        stop_here()
+        log("Looking for several versions in %s ..." % os.path.basename(inp))
+        work, seen = _work_dir("look"), []
+        try:
+            prepare_input(inp, os.path.join(work, "in"), lambda m: None, made[inp], game, (), seen, "*.archive")
+        except Exception:
+            stop_here()
+            seen = []  # the refit of this outfit says why
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        if seen:
+            out[inp] = seen
+    return out
 
 
 REFIT_NAME = re.compile(
@@ -1707,10 +1778,10 @@ def _plain_stem(path):
     return "".join(w for w in s if w not in words and not VARIANT_BODY.fullmatch(w))
 
 
-def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False):
+def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False, ask=lambda group, default: default):
     """The .archive files to use out of a download's (paths under root, sorted). Several body versions -> the one
     for src, else the vanilla one. Works on names only (the support report uses it on a zip's file list); shares: do
-    two of them hold a same mesh? (when the files can be read)"""
+    two of them hold a same mesh? (when the files can be read); ask: see pick_variants"""
     arcs = sorted(arcs)
     want = hint_rx(src)
     others = [hint_rx(t) for t in bodies()["bodies"] if t != src]
@@ -1734,13 +1805,14 @@ def choose_archives(arcs, root, log, src="vanilla", shares=lambda a, b: False):
             or [a for a in same if not other_body(folder(a))]
             or same
         )
-        chosen.append(van[0])
+        use = ask(van, van[0]) if len(van) > 1 else van[0]
+        chosen.append(use)
         log(
             "This download has %d versions of %s; using %s."
             % (
                 len(same),
-                os.path.basename(van[0]),
-                os.path.dirname(rel(van[0])) or "the main one",
+                os.path.basename(use),
+                os.path.dirname(rel(use)) or "the main one",
             )
         )
     # different names per body (Vanilla\a.archive + EBB\a_ebb.archive, or a_vanilla / a_rb side by side)
@@ -1852,8 +1924,9 @@ def _inside(path, folder):
         return False
 
 
-def _entry(dst, game, kind, outfit):
+def _entry(dst, game, kind, outfit, again=None):
     return {
+        **({"again": again} if again else {}),
         "file": os.path.basename(dst),
         "folder": os.path.dirname(dst),
         "rel": os.path.relpath(dst, game),
@@ -1906,9 +1979,9 @@ def refit_files(archive):
     return ([x] if os.path.isfile(x) else []) + [archive]
 
 
-def install(files, game, log, outfit=""):
+def install(files, game, log, outfit="", again=None):
     r"""Copy refits into archive\pc\mod and add them to the uninstall list. -> True, or False when they were held
-    back (the log says why)."""
+    back (the log says why). again: how the refit was made, kept in the list for refit_again()."""
     lst = installed(log)
     mine = {_key(e) for e in lst}
     now = {
@@ -1957,7 +2030,7 @@ def install(files, game, log, outfit=""):
         )  # output folder = the game's mod folder itself
         if not same:
             _copy(f, dst)
-        lst = [e for e in lst if _key(e) != k] + [_entry(dst, game, "refit", outfit)]
+        lst = [e for e in lst if _key(e) != k] + [_entry(dst, game, "refit", outfit, again)]
         mine.add(k)
         _save_installed(lst)
         log("Installed into the game: %s" % os.path.basename(f))
@@ -1993,6 +2066,67 @@ def archives_in_game(game):
         for dp, _, fs in os.walk(top):
             names.update(f.lower() for f in fs if f.lower().endswith(".archive"))
     return names
+
+
+def in_load_order(names, listed):
+    """Archive names in the order the game loads them: those in modlist.txt (listed: {lower-case name: place}) as they
+    stand there, then the others by name, capitals before small letters. The first one that holds a file wins.
+    ponytail: nobody documents what the game does with archives missing in the list; last is the common reading."""
+    return sorted(names, key=lambda n: (listed.get(n.lower(), len(listed)), n))
+
+
+def mod_list(game):
+    r"""archive\pc\mod\modlist.txt as {lower-case archive name: place}; None when there is none."""
+    try:
+        with open(os.path.join(mod_dir(game), "modlist.txt"), encoding="utf-8-sig", errors="replace") as f:
+            return {n.lower(): i for i, n in enumerate(x.strip() for x in f) if n}
+    except OSError:
+        return None
+
+
+def who_wins(refits, game):
+    """Refits (.archive files, in the game or about to go there) that the game doesn't show, or not all of: another
+    archive in archive\\pc\\mod holds the same files and is loaded first. -> [(refit's name, kind, the other archives,
+    files lost, files in the refit)]; kind: how they win: 'list' (modlist.txt), 'name', 'refit' (an older refit), or
+    'unlisted': nothing wins, but there is a modlist.txt and the refit is not in it.
+    Reads only the lists of contents, and only of archives that load before a refit. REDmods load after all of these."""
+    md, listed = mod_dir(game), mod_list(game)
+    try:
+        names = {f for f in os.listdir(md) if f.lower().endswith(".archive")}
+    except OSError:
+        return []
+    left, size, lost = {}, {}, {}
+    for p in refits:
+        n = os.path.basename(p)
+        try:
+            left[n] = rdar.Rdar(p).hashes()
+        except Exception:
+            continue
+        size[n], lost[n] = len(left[n]), {}
+        names = {x for x in names if x.lower() != n.lower()} | {n}
+    mine, todo = {n: set(h) for n, h in left.items()}, set(left)
+    for n in in_load_order(names, listed or {}):
+        todo.discard(n)
+        if not todo:
+            break
+        try:
+            has = mine[n] if n in mine else rdar.Rdar(os.path.join(md, n)).hashes()
+        except Exception:  # broken: the game shows nothing of it
+            continue
+        for r in todo:
+            both = left[r] & has
+            if both:
+                lost[r][n] = len(both)
+                left[r] = left[r] - both
+    out = []
+    for r, by in lost.items():
+        win = sorted(by, key=lambda n: -by[n])
+        if win:
+            kind = "refit" if REFIT_NAME.match(win[0]) else "list" if win[0].lower() in (listed or {}) else "name"
+            out.append((r, kind, win, sum(by.values()), size[r]))
+        elif listed and r.lower() not in listed:
+            out.append((r, "unlisted", [], 0, size[r]))
+    return out
 
 
 def original_missing(arcs, game):
@@ -2233,6 +2367,7 @@ def run_batch(
     pasties_shift=0,
     butt_room=0.0,
     chest="",
+    pick=None,
 ):
     """Refit every input from body src (the body the outfits are made for) to body tag. -> list of (input, output
     archive or None, message, original missing).
@@ -2248,7 +2383,8 @@ def run_batch(
     pasties_shift: 'Move pasties up / down' in mm (-30 .. +30, 0 = the normal place), see refit.refit_mod.
     butt_room: 'Adjust room at the butt' in mm (-2 .. +6, 0 = the normal fit), see refit.refit_mod.
     chest: 'Chest shape', one of CHEST_SHAPES for all or {input: one}, see refit.refit_mod. With a choice an outfit made
-    for tag isn't left out: its tops are refit to the body's other chest shape."""
+    for tag isn't left out: its tops are refit to the body's other chest shape.
+    pick: {input: [versions to use]} for downloads with several versions of the same clothes, see find_versions."""
     import refit
 
     cancel = cancel or threading.Event()
@@ -2325,17 +2461,22 @@ def run_batch(
         wk, cages = ready[src]
         name = outfit_name(inp)
         shown = shown_name(inp)
-        if name.lower() in used:  # two downloads of the same name from other places than Nexus, in different folders
-            name += "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
+        # two downloads of the same name from other places than Nexus, in different folders
+        other = name + "_" + hashlib.sha1(os.path.abspath(inp).encode()).hexdigest()[:7]
+        if name.lower() in used:
+            name = other
+        if outfit_id(shown)[1]:
+            other = ""  # the mod id in the name keeps it apart from every other outfit
         used.add(name.lower())
         log("")
         log("=== %s ===" % os.path.basename(inp))
         work = _work_dir("job")
         try:
-            arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game)
+            mine, seen = (pick or {}).get(inp) or (), []
+            arcs = prepare_input(inp, os.path.join(work, "in"), log, src, game, mine, seen)
             extra = [a for a, m in addon.items() if m == inp]
             for k, a in enumerate(extra):
-                arcs += prepare_input(a, os.path.join(work, "in%d" % (k + 1)), log, src, game)
+                arcs += prepare_input(a, os.path.join(work, "in%d" % (k + 1)), log, src, game, (pick or {}).get(a) or ())
             if extra:
                 arcs = pick_variants(arcs, game, log)
             left_out = []  # parts that belong to the refit but could not be made (refit_mod's 'incomplete')
@@ -2364,6 +2505,7 @@ def run_batch(
                 warns,
                 butt_room=butt_room,
                 chest=chests.get(inp) or "",
+                other_name=other,
             )
             if left_out:
                 log(
@@ -2389,7 +2531,20 @@ def run_batch(
                     if cancel.is_set():
                         log("Stopped before installing.")
                         break
-                    put_in = install(refit_files(res), game, log, shown)
+                    again = dict(
+                        source=os.path.abspath(inp),
+                        addons=[os.path.abspath(a) for a in extra],
+                        pick=[used_one for _, used_one in seen],
+                        made=src,
+                        body=tag,
+                        chest=chests.get(inp) or "",
+                        replace_own=replace_own,
+                        copy_moves=copy_moves,
+                        chest_room=chest_room,
+                        pasties_shift=pasties_shift,
+                        butt_room=butt_room,
+                    )
+                    put_in = install(refit_files(res), game, log, shown, again)
                     if missing:
                         root = inp if all(_inside(a, inp) for a in arcs) else os.path.join(work, "in")
                         n = install_original(
@@ -2444,4 +2599,126 @@ def run_batch(
             if not os.environ.get("BODYREFIT_KEEP_WORK"):
                 shutil.rmtree(work, ignore_errors=True)
         progress((i + 1) / len(inputs))
+    return results
+
+
+# ---------------- refit again ----------------
+
+
+def installed_refits(game, log=lambda m: None):
+    """The uninstall list's refits (their .archive entries) that are still in this game, oldest first."""
+    return [
+        e
+        for e in installed(log)
+        if e.get("kind") == "refit"
+        and e["file"].lower().endswith(".archive")
+        and os.path.isfile(os.path.join(mod_dir(game), e["file"]))
+    ]
+
+
+def again_problem(e):
+    """Why the installed refit e can't be made again: ("old", "") = the list doesn't say how it was made (a version of
+    the tool before "Refit again"), ("gone", path) = its download is not there any more. None: it can."""
+    r = e.get("again")
+    if not isinstance(r, dict) or not r.get("source") or not {r.get("made"), r.get("body")} <= set(bodies()["bodies"]):
+        return "old", ""
+    return next((("gone", p) for p in _parts_of(r) if not os.path.exists(p)), None)
+
+
+def _parts_of(r):
+    """The downloads one refit was made from: the outfit, and its Garment Support add-ons."""
+    return [r["source"]] + (r.get("addons") or [])
+
+
+def refit_again(
+    entries,
+    tag,
+    game,
+    out_dir,
+    log,
+    progress=lambda f: None,
+    body_files=None,
+    wk_existing=None,
+    cancel=None,
+    make_zip=False,
+):
+    """Make installed refits (entries of installed_refits) once more, for body tag, each from its own download with the
+    options it had, and install them. A refit for the other V (tag is male, the outfit female) keeps its body.
+    The old refit stays in the game until the new one is there; one that can't be made again is named and left alone.
+    -> results like run_batch's."""
+    cancel = cancel or threading.Event()
+    results, todo = [], {}
+    for e in entries:
+        why = again_problem(e)
+        name = e.get("outfit") or e["file"]
+        if why:
+            why = (
+                "its download is not there any more (%s). The old refit stays. Put the download back, or add it to the "
+                "list from where it is now and refit it" % why[1]
+                if why[0] == "gone"
+                else "it was made before the tool could refit again. The old refit stays. Add its download to the list "
+                "and refit it once; from then on it works"
+            )
+            log("%s: %s." % (name, why))
+            results.append((name, None, why, False))
+            continue
+        r = e["again"]
+        to = tag if male_body(tag) == male_body(r["made"]) else r["body"]
+        if r["made"] == to and not (r.get("chest") and bodies()["bodies"][to].get("uncovered")):
+            why = "it is made for %s, so it needs no refit. Take its old refit out with 'Uninstall...'" % body_name(to)
+            log("%s: %s." % (name, why))
+            results.append((name, None, "left out: " + why, False))
+            continue
+        todo.pop((to, r["source"]), None)
+        todo[to, r["source"]] = r  # two refits of one download (for two bodies): once, as the newer one was made
+    groups = {}  # run_batch takes these options once for all its outfits
+    keys = ("replace_own", "copy_moves", "chest_room", "pasties_shift", "butt_room")
+    for (to, _), r in todo.items():
+        groups.setdefault((to,) + tuple(r.get(k) or 0 for k in keys), []).append(r)
+    done = 0
+    for (to, own, moves, chest_room, pasties, butt), rs in groups.items():
+        if cancel.is_set():
+            break
+        each = lambda k: {p: r.get(k) for r in rs for p in _parts_of(r)}
+        try:
+            res = run_batch(
+                list(each("made")),
+                to,
+                game,
+                out_dir,
+                log,
+                lambda f: progress((done + f * len(rs)) / len(todo)),
+                True,
+                body_files,
+                wk_existing,
+                cancel,
+                each("made"),
+                bool(own),
+                bool(moves),
+                make_zip,
+                chest_room,
+                pasties,
+                butt,
+                each("chest"),
+                each("pick"),
+            )
+        except ToolError as e:  # e.g. the body mod is not found: the others may still work
+            if cancel.is_set():
+                raise
+            log("Could not refit again for %s: %s" % (body_name(to), e))
+            res = [(r["source"], None, str(e), False) for r in rs]
+        done += len(rs)
+        results += res
+        # the refits the new ones replace that install() left, e.g. the one for the body used before
+        key = lambda r: os.path.normcase(os.path.join(mod_dir(game), os.path.basename(r[1])))
+        there = {_key(e) for e in installed(log)}
+        new = {key(r): r[0] for r in res if r[1] and key(r) in there}
+        old = [
+            e
+            for e in entries
+            if e.get("again") and e["again"]["source"] in new.values() and _key(e) in there and _key(e) not in new
+        ]
+        if old:
+            log("Taking out the older refit, the new one takes its place:")
+            uninstall(old, log, game=game)
     return results
