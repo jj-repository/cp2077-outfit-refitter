@@ -279,6 +279,24 @@ def run(src, tgt, female=True):
         % (100 * (hv[deep] > 0).mean(), hv[deep].min(), 100 * (hh[deep] < 0).mean()),
     )
 
+    # 3b. cloth on the full body's shin lies a little inside the lower leg the game shows there: it still comes out above
+    #     the target's (left behind as "hidden", it sank into Angel's shin: pt5 pants)
+    P0, N0, F0 = R.surface(src)[:3]
+    legs = R.leg_shapes(src)
+    f0 = F0[((P0[:, 1] > 0.1) & (P0[:, 1] < 0.45))[F0].all(1)]
+    if legs and len(f0):
+        ids, inv0 = np.unique(f0, return_inverse=True)
+        C = P0[ids] + N0[ids] * 0.0002
+        hl = np.min([fit2.height(C, s)[0] for s in legs], axis=0)
+        k = (hl < -0.0006) & (hl > -0.0025)
+        (Qc,), _ = fit2.fit([C], [inv0.reshape(-1, 3)], src, tgt)
+        hc = np.min([fit2.height(Qc, s)[0] for s in fit2.with_legs([tgt], tgt)], axis=0)[k] * mm
+        add(
+            "cloth just inside the game's lower leg comes out",
+            k.sum() > 0 and hc.min() > 0,
+            "%d of %d points inside the target's leg, lowest %.2f mm" % ((hc < 0).sum(), k.sum(), hc.min() if k.any() else 0),
+        )
+
     # 4. mesh-aware: a tube hanging from the hips (a skirt) keeps its shape - no pinch where the legs' displacement
     #    differs from the hips'
     Ph = R.surface(src)[0]

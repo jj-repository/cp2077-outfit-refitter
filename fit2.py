@@ -316,6 +316,7 @@ def bind(X, spec, k=32):
     return out
 
 
+LEG_IN = 0.003  # m: a vertex up to this far inside the source's lower leg, but not inside its full body, still counts as visible
 REACH = 0.06  # m: a garment vertex further from a shown body shape is not cleared of it (clear, shown_height)
 _KEPT = {}  # height's last answers, (spec, number of points) -> [points, h, q, n, rim]; emptied by every fit
 
@@ -1179,12 +1180,13 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # a body that doesn't, everything below 1 mm is raised; any other garment keeps its author's heights
     relied = ((hvis > -0.0005) & (h0 < -0.0002)).mean() > 0.002
     # the lower legs the game shows (refit.leg_shapes) are shapes of their own: the floors count from the nearest of
-    # the full body and the source's legs (a vertex inside the source's legs was hidden: it stays hidden), and the
-    # target's legs are cleared too (with_legs)
+    # the full body and the source's legs (a vertex deep inside the source's legs was hidden: it stays hidden), and the
+    # target's legs are cleared too (with_legs). A garment made on the full body lies up to 2 mm inside the game's leg
+    # (pt5 pants, 134 vertices of a shin fold): hidden, they stayed behind in Angel's skin beside their lifted neighbours
     shown, judge = with_legs(shown or [tgt], tgt), with_legs(judge, tgt) if judge else None
     hl = np.min([shown_height(X, s)[0] for s in R.leg_shapes(src)] + [np.full(len(X), np.inf)], axis=0)
     h0f = np.minimum(h0, hl)
-    want, vis = floors(h0f, np.minimum(hvis, hl), MINVIS if relied else MINOWN)
+    want, vis = floors(h0f, np.where(hl > -LEG_IN, hvis, np.minimum(hvis, hl)), MINVIS if relied else MINOWN)
     # a vertex the game showed although it is inside the body as authored (the body was crushed under the garment)
     # goes straight to its least height over the target skin: never a negative height onto a visible surface
     up = vis & (h0 < want)
