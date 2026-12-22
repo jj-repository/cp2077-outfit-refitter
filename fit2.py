@@ -1246,9 +1246,12 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     first = np.zeros(len(X), np.int64)
     first[inv[::-1]] = np.arange(len(X0))[::-1]
     bs, bt = base(src), base(tgt)
+    # a body with cyber shells (bodies.json 'shells'): the garment is carried onto their outer hull (refit.make_hull,
+    # shown as '...|hull'), not into the cavities and between the plates the nearest skin point there is
+    bc = next((s for s in shown or [] if s.endswith("|hull")), bt)
     b = bind(X, bs)
     h0 = b["h"]
-    target, pt, nt = carry(X, bs, bt, b)
+    target, pt, nt = carry(X, bs, bc, b)
     hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
     # a garment with visible vertices inside the body as authored was made for a body that shrinks under it: on
     # a body that doesn't, everything below 1 mm is raised; any other garment keeps its author's heights
@@ -1266,10 +1269,10 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     target[up] = pt[up] + nt[up] * want[up, None]
     he = np.where(up, want, h0)  # the height the vertex is placed at
     weight = np.clip((FAR - np.abs(he)) / (FAR - NEAR), 0, 1) ** 2 * ~b["amb"]
-    prior = field(X, bs, bt)
+    prior = field(X, bs, bc)
     # the carry is only a constraint where it really keeps the height (in a narrowing valley - cleavage, armpit,
     # crotch - a point carried along one slope's normal ends up near the other slope) ...
-    tb = bind(target, bt)
+    tb = bind(target, bc)
     weight[(np.abs(tb["h"] - he) > 0.25 * np.abs(he) + 0.001) | tb["amb"]] = 0
     # ... and where it doesn't tear or fold the garment: an edge whose carried ends are much further apart than
     # before, or the other way round compared with the smooth field, loses both ends (and their neighbours)
@@ -1304,7 +1307,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         slid = False
         if slide_ok is not False:
             before, Ypre = turned(Y), Y.copy()
-            if not slide(X, Y, E, he, weight, bt):
+            if not slide(X, Y, E, he, weight, bc):
                 slid = "too big" if len(X) > SLIDE_MAX else False
             else:  # the guard decides once per mesh (its first LOD); the other LODs follow that decision
                 slid = slide_ok is True or (

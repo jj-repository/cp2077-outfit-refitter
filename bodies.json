@@ -5,6 +5,7 @@
   "_help_match": "match = how garments are carried from one body to another: 'uv' (default: the same UV spot) or 'nearest' (the nearest point of the other body; for a body whose UVs are laid out differently from the game's, e.g. the Solo Arms).",
   "_help_switches": "Per-body engine switches, absent = off (the supported Hyst / Solo bodies set none, so their refits don't change): 'tear_skin' (Ishtar: near the skin an edge is also measured against the skin points under its ends), 'match': 'fill' (Elegy: UV where a body part matches, filled elsewhere), 'weights_differ' (the bone-weight check is informational: the body's own weighting differs everywhere), 'known_limits' (fitcheck checks the body is known to fail: deep cleavage and under-bust creases, see the todos log), 'decals' (the body's tattoo / scar decal layers stand out of it and poke through clothes: the whole layer is cleared, far parts and the chest too, see _help_decals; Lush's own stand up to 21 mm out, the game's up to 13 mm out of Solo Ultimate and far over Songbird's cavities).",
   "_help_extra": "extra_meshes = more meshes of the body mod that are part of the skin the game shows (Songbird: its upper back is in the seamfix mesh); read into the body shape with the full body.",
+  "_help_shells": "shells = cyber parts of the body shape that stand out of it as open shells with cavities and gaps (Songbird: back plate, leg and arm mechanics), per mesh file stem the submesh numbers (LOD 1, as WolvenKit exports them): clothes are carried onto and clear the outer hull over them (refit.make_hull: the vanilla shape shrink-wrapped onto the body, one more shown shape), not the cavity floors.",
   "body_words": ["ebb", "ebbp", "ebbrb", "ebbprb", "ebbn", "rb", "evb", "lush", "vtk", "ult", "vhd", "elegy", "flat", "small", "solo\\w*"],
   "meshes": [
     "base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full.mesh",
@@ -192,6 +193,7 @@
       "match": "nearest",
       "weights_differ": true,
       "extra_meshes": ["base\\characters\\common\\player_base_bodies\\player_female_average\\t0_000_pwa_base__full_seamfix.mesh"],
+      "shells": {"t0_000_pwa_base__full": [7, 8], "t0_000_pwa_base__full_seamfix": [0, 1, 2, 3, 4], "a0_000_pwa_base_hq__l": [3, 4, 5, 6], "a0_000_pwa_base_hq__r": [3, 4, 5, 6]},
       "known_limits": ["height kept, stacked layers in order", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "negative height never onto a visible surface; hidden parts stay hidden", "gathered cloth in two layers", "every vertex above every shown shape", "squashed shape made with the rest shape", "a soft garment on one bone is not rigid", "moved pasties clear every shown shape", "coarse garment: triangle middles clear the skin", "fit report"]
     },
     "lush": {

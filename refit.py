@@ -954,7 +954,7 @@ def refit_parts(parts, src, tgt, inner=None, also=None):
     positions)], inner = {LOD key: inner layer positions} (a LOD the inner layers lack uses their LOD 1).
     -> ([new positions], pushed out of the skin, lifted over the inner layers)."""
     if ENGINE == 2:
-        shown = [tgt] + ([also] if also else [])
+        shown = [tgt] + ([also] if also else []) + with_shells(tgt)
         r = refit_lods([dict(lod=lod, P=P) for lod, P in parts], src, tgt, inner, shown)
         return r[0], r[1], r[2]
     out, pushed, lifted = [], 0, 0
@@ -2316,6 +2316,85 @@ def leg_shapes(cage):
     return sorted(glob.glob(os.path.join(os.path.dirname(spec_opts(cage.split(";")[0])[0]), "legs", "*.glb")))
 
 
+HULL_R, HULL_SKIN_R, HULL_REACH, HULL_FACING = 0.02, 0.008, 0.06, 0.3  # m, m, m, cos: see make_hull
+
+
+def make_hull(cage, van, shells, groups, out_dir):
+    """The outer hull of a body with cyber shells (bodies.json 'shells': Songbird's back plate, leg and arm mechanics:
+    open shapes with cavities and gaps between their plates), as the vanilla body shape `van` shrink-wrapped onto it:
+    every vanilla vertex moved along its normal to the outermost vertex of body shape `cage` on that line (within
+    HULL_REACH out or in, facing the same way within HULL_FACING; across it within HULL_R for a shell vertex, so the
+    hull spans the cavities and gaps, HULL_SKIN_R for skin; of the same body part: an arm never covers the torso);
+    with none there, onto the nearest point of `cage`. The vanilla mesh keeps the hull smooth, its UVs match every
+    VTK body. shells: {file stem: [submesh numbers]}; groups: {file stem of cage: file stem of van}.
+    Writes out_dir/<van's glb names>."""
+    P, N = surface(cage)[:2]
+    _, part, keys = surface_uv(cage)
+    shell = np.array([k[1] in shells.get(k[0], ()) for k in keys] + [False])[part]
+    grp = np.array([groups.get(k[0], k[0]) for k in keys] + [""], dtype=object)[part]
+    V, NV = surface(van)[:2]
+    _, vpart, vkeys = surface_uv(van)
+    vgrp = np.array([k[0] for k in vkeys] + [""], dtype=object)[vpart]
+    t = -skin_height(V, cage)[0]
+    for g in set(vgrp) - {""}:
+        c = np.nonzero(grp == g)[0]
+        if not len(c):
+            continue
+        tree = cKDTree(P[c])
+        for b in np.array_split(np.nonzero(vgrp == g)[0], max(1, (vgrp == g).sum() // 20000)):
+            nn = np.hstack([tree.query(V[b] + NV[b] * x, k=24)[1] for x in np.arange(-HULL_REACH, HULL_REACH, 0.01)])
+            Q = P[c[nn]] - V[b][:, None]
+            hc = (Q * NV[b][:, None]).sum(-1)
+            lat = np.linalg.norm(Q - hc[..., None] * NV[b][:, None], axis=-1)
+            ok = (
+                (lat < np.where(shell[c[nn]], HULL_R, HULL_SKIN_R))
+                & (np.abs(hc) < HULL_REACH)
+                & ((N[c[nn]] * NV[b][:, None]).sum(-1) > HULL_FACING)
+            )
+            top = np.where(ok, hc, -np.inf).max(1)
+            t[b] = np.where(np.isfinite(top), top, t[b])
+    H = V + NV * t[:, None]
+    os.makedirs(out_dir, exist_ok=True)
+    o = 0
+    for p in van.split(";"):
+        d, j, b, ms = lod1(p)
+        for m in ms:
+            for pr in m["primitives"]:
+                n = j["accessors"][pr["attributes"]["POSITION"]]["count"]
+                write(d, j, b, pr["attributes"]["POSITION"], H[o : o + n])
+                o += n
+        save_glb(os.path.join(out_dir, os.path.basename(spec_opts(p)[0])), d, j)
+
+
+def with_shells(cage):
+    """[the outer hull of the cyber shells of the body whose shape `cage` is (make_hull; its cage folder's 'hull',
+    made once from the vanilla shape)] for a body with 'shells', else []: one more shown shape a garment must clear,
+    and the shape fit2.fit carries the garment onto (spec ending in '|hull')."""
+    import core
+
+    key = body_key(cage)
+    b = bodies()["bodies"].get(key, {})
+    if not b.get("shells"):
+        return []
+    van = ";".join(sorted(glob.glob(os.path.join(core.cage_dir("vanilla"), "*.glb"))))
+    od = os.path.join(os.path.dirname(spec_opts(cage.split(";")[0])[0]), "hull")
+    stamp = json.dumps([b["shells"], HULL_R, HULL_SKIN_R, HULL_REACH, HULL_FACING, cage, van], sort_keys=True)
+    try:
+        ok = open(od + ".txt", encoding="utf-8").read() == stamp
+    except OSError:
+        ok = False
+    if not ok:
+        if not van:
+            return []
+        stem = lambda m: os.path.splitext(os.path.basename(m))[0].lower()
+        full = stem(bodies()["meshes"][0])
+        shutil.rmtree(od, ignore_errors=True)
+        groups = {stem(m): full for m in b.get("extra_meshes", [])}
+        make_hull(";".join(p for p in cage.split(";") if not spec_opts(p)[3]), van, b["shells"], groups, od)
+        open(od + ".txt", "w", encoding="utf-8").write(stamp)
+    return [";".join(os.path.join(od, os.path.basename(spec_opts(p)[0])) for p in van.split(";")) + "|hull"]
+
+
 def skin_mesh(path):
     """True for a mesh with V's skin material (base\\characters\\common\\skin\\ in its local materials): a body part an
     outfit shows instead of the body's own (the fishnet stockings' thighs, swapped in by a visual tag). V's tattoos
@@ -2949,12 +3028,13 @@ def refit_mod(
                 # an innermost chest garment: the game shows the normal chest under a chest item (tested in game on
                 # Angel and EVE), so the garment fits that shape alone, as tight as its author made it
                 shown, red_cap = (
-                    [nip(c_tgt)],
+                    [nip(c_tgt)] + with_shells(c_tgt),
                     PAINT_CAP and bool(bodies()["bodies"][tgt].get("cap_red")),
                 )
             else:
-                shown = [nip(c_tgt)] + ([nip(also)] if also else [])
-            judge = [nip(c_tgt)] + ([nip(also)] if also else [])  # what the guard of follow / attach measures
+                shown = [nip(c_tgt)] + ([nip(also)] if also else []) + with_shells(c_tgt)
+            # what the guard of follow / attach measures
+            judge = [nip(c_tgt)] + ([nip(also)] if also else []) + with_shells(c_tgt)
             if also and role not in said:
                 said.add(role)
                 log(
