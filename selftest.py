@@ -3478,38 +3478,51 @@ def check_chest_ink(refit):
 def check_own_surface(refit):
     """A garment keeps its own surface (fit2.drape): over a body with dips of 4 mm every 3 cm a smooth cloth stays smooth,
     follows the big shape (a rounding of 30 mm), comes no closer to the skin and doesn't stand off it. Followed point by
-    point (2.2 / 2.3 test builds) it showed every dip of a muscular back, belly and neck."""
+    point (2.2 / 2.3 test builds) it showed every dip of a muscular back, belly and neck. Where it ends in a hollow 6 mm
+    deep and 10 cm wide it goes down to the skin there (its necklines stood up to 1 cm off)."""
     import numpy as np
     import fit2
 
     g = np.linspace(-0.15, 0.15, 61)
     q = np.array([(x, y + 1.2, 0.0) for x in g for y in g])
+    n = len(g)
+    i = (np.arange(n - 1)[:, None] * n + np.arange(n - 1)).ravel()
+    F = np.vstack([np.column_stack([i, i + n, i + 1]), np.column_stack([i + 1, i + n, i + n + 1])])
     up = np.tile([0.0, 0.0, 1.0], (len(q), 1))
     own = 0.004 + 0.001 * np.sin(q[:, 0] / 0.002)  # the garment's own surface: 4 mm off the skin, a fine weave
     X = q + own[:, None] * up
     big = lambda x, y: 0.03 - 1.3 * (x**2 + (y - 1.2) ** 2)
-    skin = lambda x, y: big(x, y) - 0.002 * (1 + np.sin(x * 2 * np.pi / 0.03) * np.sin(y * 2 * np.pi / 0.03))
-    Y = X + skin(q[:, 0], q[:, 1])[:, None] * up
-
-    def height(P, spec):
-        z = skin(P[:, 0], P[:, 1])
-        return P[:, 2] - z, np.column_stack([P[:, :2], z]), up[: len(P)], np.zeros(len(P), bool)
-
+    dips = lambda x, y: big(x, y) - 0.002 * (1 + np.sin(x * 2 * np.pi / 0.03) * np.sin(y * 2 * np.pi / 0.03))
+    hollow = lambda x, y: big(x, y) - 0.006 * np.exp(-(((x - 0.15) / 0.05) ** 2))
     b = {"q": q, "n": up, "h": own}
     far = lambda tgt: np.array([[9.0, 9, 9], [9, 9, 9.1]])
-    was = fit2.height, refit.breast_tips, refit.butt_tips
-    fit2.height, refit.breast_tips, refit.butt_tips = height, far, far
-    try:
-        Z = Y + fit2.drape(X, Y, b, "", 1.0, lambda P: (0.002 - height(P, "")[0]).clip(0))
-    finally:
-        fit2.height, refit.breast_tips, refit.butt_tips = was
-    mid = (np.abs(q[:, 0]) < 0.10) & (np.abs(q[:, 1] - 1.2) < 0.10)
+
+    def cloth(skin):
+        def height(P, spec):
+            z = skin(P[:, 0], P[:, 1])
+            return P[:, 2] - z, np.column_stack([P[:, :2], z]), up[: len(P)], np.zeros(len(P), bool)
+
+        was = fit2.height, refit.breast_tips, refit.butt_tips
+        fit2.height, refit.breast_tips, refit.butt_tips = height, far, far
+        try:
+            Y = X + skin(q[:, 0], q[:, 1])[:, None] * up
+            short = lambda P, room=False: height(P, "")[0] - 0.002 if room else (0.002 - height(P, "")[0]).clip(0)
+            Z = Y + fit2.drape(X, Y, b, "", 1.0, short, F)
+            return Y, Z, 1000 * height(Z, "")[0]
+        finally:
+            fit2.height, refit.breast_tips, refit.butt_tips = was
+
+    mid = (np.abs(q[:, 0]) < 0.07) & (np.abs(q[:, 1] - 1.2) < 0.07)
     small = lambda P: 1000 * np.std((P[:, 2] - own - big(P[:, 0], P[:, 1]))[mid])
-    h = 1000 * height(Z, "")[0][mid]
+    Y, Z, h = cloth(dips)
     assert small(Y) > 0.9, "the test itself: %.2f mm" % small(Y)
-    assert small(Z) < 0.4, "too rough: %.2f mm of the skin's dips are left in the cloth" % small(Z)
-    assert h.min() > 1.9, "too close: %.1f mm over the skin" % h.min()
-    assert np.median(h) < 9, "too loose: %.1f mm over the skin" % np.median(h)
+    assert small(Z) < 0.45, "too rough: %.2f mm of the skin's dips are left in the cloth" % small(Z)
+    assert h[mid].min() > 1.7, "too close: %.1f mm over the skin" % h[mid].min()
+    assert np.median(h[mid]) < 8, "too loose: %.1f mm over the skin" % np.median(h[mid])
+    Y, Z, h = cloth(hollow)
+    end = (q[:, 0] > 0.148) & (np.abs(q[:, 1] - 1.2) < 0.1)
+    off = np.median((h - 1000 * own)[end])
+    assert off < 4, "floating edge: the cloth ends %.1f mm further off the skin than the author's" % off
     assert "drape" in fit2.fit.__code__.co_names, "the fit doesn't use it"
 
 

@@ -73,7 +73,11 @@ DRAPE_SIZE = 0.076  # m: size of what it no longer follows
 DRAPE_ROUND = 0.5  # that size on breasts and buttocks, in shares: they are followed more closely
 DRAPE_SLACK = 0.0005  # m: how much closer to the skin a bump may come
 DRAPE_BACK = 0.03  # m: over this it runs back to where the fit put it, around a spot it would lay into another part of the body
+DRAPE_REST = 0.076  # m: ... then it goes down again by the least room within this distance, so it rests on the bumps
+DRAPE_RIM = 0.038, 0.07  # m: ... at its open edges within this distance; that runs out over the second into the cloth
 DRAPE_INK = 0.010  # m: nor under a tattoo layer by a lift of more than this
+DRAPE_SEEN = 0.015  # m: a spot with no cloth on one whole side within this distance is where the garment ends (borders)
+DRAPE_EDGE = 0.012  # m: an open edge the author let stand further off isn't meant to lie on the skin (a coat's hem)
 DRAPE_CELL = DRAPE_SIZE / 6  # m: the skin's cells this is worked out in
 DRAPE_TIPS = 0.05, 0.10  # m: none this close to the line between the breast / butt tips, in full from the second on
 DRAPE_TIGHT = 0.001, 0.0025  # m: a garment this low over the skin (median) follows every dip (a stocking); from the second on none
@@ -714,13 +718,44 @@ def slide(X, Y, E, he, weight, tgt, tied=None):
     return True
 
 
-def drape(X, Y, b, tgt, share, short=None):
+def borders(b, F):
+    """Where a garment ends (neckline, cuffs, waist, cut-outs, folded hems too): the skin spots under it with no cloth in 90
+    degrees of what lies around (DRAPE_SEEN). A seam between two panels is open in the mesh, but there is cloth beside it."""
+    F = F[(np.abs(b["h"][F]) < 0.04).all(1)]
+    size = np.max([np.linalg.norm(b["q"][F[:, i]] - b["q"][F[:, i - 1]], axis=1) for i in range(3)] or [[0]], axis=0) if len(F) else np.zeros(0)
+    F, n = F[size < 0.06], np.ceil(size[size < 0.06] / 0.004).clip(1, 12).astype(int)  # (its triangles as points 4 mm apart; one across a fold of the skin covers none)
+    if not len(F):
+        return np.zeros((0, 3))
+    V = np.column_stack([b["q"], b["n"], b["h"]])
+    S = []
+    for k in np.unique(n):
+        i, j = np.array([(i, j) for i in range(k + 1) for j in range(k + 1 - i)]).T / k
+        T = V[F[n == k]]
+        S.append((T[:, 0, None] * (1 - i - j)[:, None] + T[:, 1, None] * i[:, None] + T[:, 2, None] * j[:, None]).reshape(-1, 7))
+    S = np.vstack(S)
+    S = S[_uniq(np.round(np.column_stack([S[:, :3] / 0.004, S[:, 3:6]])).astype(np.int64), return_index=True)[1]]
+    q, m = S[:, :3], _unit(S[:, 3:6])
+    u = _unit(np.cross(m, np.where(np.abs(m[:, :1]) < 0.7, [[1.0, 0, 0]], [[0, 1.0, 0]])))
+    seen = np.zeros((len(q), 12), bool)
+    for c in range(0, len(q), 20000):
+        N = cKDTree(q[c : c + 20000]).sparse_distance_matrix(cKDTree(q), DRAPE_SEEN, output_type="coo_matrix")
+        a, z = N.row + c, N.col
+        ok = (N.data > 0.005) & ((m[a] * m[z]).sum(1) > 0)
+        a, z = a[ok], z[ok]
+        d = q[z] - q[a]
+        seen[a, (np.arctan2((d * np.cross(m[a], u[a])).sum(1), (d * u[a]).sum(1)) / (2 * np.pi) * 12).astype(int) % 12] = True
+    empty = np.all([np.roll(~seen, -k, axis=1) for k in range(3)], axis=0).any(1)
+    return q[empty & (np.abs(S[:, 6]) < DRAPE_EDGE)]
+
+
+def drape(X, Y, b, tgt, share, short=None, F=None):
     """Give the garment its own surface back (Y in place -> the move per vertex, as vectors). Carried at its own height over
     every skin point it took over 50 - 90 % of the new skin's relief of 0.5 - 1.5 cm (abs, spine, shoulder blades,
     collarbones); its author's own versions take 0 - 15 %. Here it takes over only the big shape: the garment's displacement
     is evened out over the skin (DRAPE_SIZE: value and slope of what lies around, worked out in cells of the skin,
     b = bind(X, source); on breasts and buttocks its rounding too), then lifted, just as evenly, where the skin would come
-    closer than it was by more than DRAPE_SLACK or a vertex would be lower than it may (short(Y) -> m missing per vertex).
+    closer than it was by more than DRAPE_SLACK or a vertex would be lower than it may (short(Y) -> m missing per vertex). Last it goes down again until it rests on the bumps (settle); where the garment ends (F: its triangles),
+    seen from the side, down towards the author's distance.
     All that lies over a spot moves alike, so stacked layers keep their order."""
     from scipy.sparse import csr_matrix, vstack
 
@@ -779,6 +814,7 @@ def drape(X, Y, b, tgt, share, short=None):
         n, big = _unit(evened(W, nt)), run(W, size, np.arange(len(C)), deg)
         need = ((Dc - big) * n).sum(1) - DRAPE_SLACK
         # (the thighs press on each other: no lift helps there)
+        W = W if deg == 1 else around(C, M, 0.6 * size)  # (the lift: what a tight spot beside a breast needs shall not raise its tip too)
         ways.append([part[:, None], W, n, big, need, np.maximum(need, 0) + DRAPE_INK, np.zeros((len(C), 1))])
     fade = np.clip((0.04 - np.abs(b["h"][near])) / 0.02, 0, 1) * np.clip((X[near, 1] - 0.10) / 0.06, 0, 1) * share
     fade *= np.clip((evened(fine, ways[0][2])[:, 1] + 0.8) / 0.4, 0, 1)  # not where it faces the ground: the crotch, narrow between the thighs
@@ -808,6 +844,25 @@ def drape(X, Y, b, tgt, share, short=None):
         np.maximum.at(up, cell, miss)
         for w in ways:
             w[4] = np.where((up > 0) & (up < DRAPE_INK) & (w[0][:, 0] > 0), np.minimum(np.maximum(w[4], w[6][:, 0] + up), w[5]), w[4])
+
+    # settle: the smooth lift goes higher than any single spot needs. Down by the least room around, evened out over the same way: nothing gets closer than it was, no dip opens
+    ends = borders(b, F) if F is not None else ()
+    at_edge = np.clip(1 - (cKDTree(ends).query(q)[0] - 0.005) / DRAPE_RIM[1], 0, 1) if len(ends) else np.zeros(len(near))
+    at_edge = (at_edge**2 * (3 - 2 * at_edge))[:, None]
+    here = around(q, m, 0.7 * DRAPE_CELL)
+    down = [around(C, M, r / 2) for r in (DRAPE_REST, DRAPE_RIM[0])]
+    for _ in range(3):
+        Z = Y + O
+        room = height(Z[near], tgt)[0] - b["h"][near]
+        if short is not None:
+            room = np.minimum(room, short(Z, True)[near])
+        # (inside everything counts; for the edge a spot counts as much as the edge's run reaches it)
+        for W, part in ((down[0], np.ones_like(at_edge)), (down[1], at_edge)):
+            least = np.full(len(C), np.inf)
+            np.minimum.at(least, cell, room.clip(0) / part[:, 0].clip(1e-3))
+            low = evened(here, evened(W, np.minimum.reduceat(least[W.indices], W.indptr[:-1])[:, None].clip(0, 0.05))) * part
+            O[near] -= (fade * own)[:, None] * low * evened(fine, ways[0][2])
+            room = room - low[:, 0]
     return O
 
 
@@ -1684,17 +1739,17 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
     whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
 
-    def short(Z):  # how much each vertex is lower than it may: over the shown shapes, and over the tattoo layer
+    def short(Z, room=False):  # how much each vertex is lower than it may: over the shown shapes, and over the tattoo layer (room: how much higher)
         s = np.max([want - shown_height(Z, sh)[0] for sh in shown or [tgt]], axis=0)
         if ink:
             hi, qi, ni = height(Z, ink)[:3]
             up = wi - hi
-            k = np.nonzero(vis & (up > 0) & (up <= DRAPE_INK) & (np.linalg.norm(Z - qi, axis=1) < 0.06))[0]
+            k = np.nonzero(vis & (room | (up > 0)) & (up <= DRAPE_INK) & (np.linalg.norm(Z - qi, axis=1) < 0.06))[0]
             hq = height(qi[k], bt)[0]
             ok = (ni[k] * height(Z[k], bt)[2]).sum(1) >= INK_FACING
             k = k[ok & (bool(whole) | (hq <= INK_FAR))]
             s[k] = np.maximum(s[k], up[k])
-        return np.where(vis, s, 0).clip(0)
+        return np.where(vis, -s, np.inf) if room else np.where(vis, s, 0).clip(0)
 
     Y = solve(X, E, target, weight, prior)
     lab, rig = np.zeros(len(X), np.int64), []
@@ -1723,7 +1778,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
         close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], DRAPE_TIGHT
         if not jewel and len(close):
-            Y += drape(X, Y, b, bc, DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1), short)
+            Y += drape(X, Y, b, bc, DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1), short, inv[F])
         unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
