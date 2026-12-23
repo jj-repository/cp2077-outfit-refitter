@@ -582,15 +582,18 @@ def solve(X, E, target, weight, prior):
 def unfold(X, Y, F, A, weight, rounds=12):
     """Iron out triangles that turned over (Y in place): where a part is squeezed together (a top bridging the
     cleavage of a body whose breasts sit closer), its small folds would overlap. The vertices of turned triangles and
-    their neighbours move toward the middle of their own neighbours until nothing is turned any more; vertices held
-    by their height over the skin (weight > 0.5) stay. F: triangles in welded indices. -> triangles turned before."""
+    their neighbours take on more and more of their neighbours' move until nothing is turned any more (the move, not the
+    place: toward the middle of its neighbours a corner of a coarse mesh went 105 mm, and every fold got a dent); vertices
+    held by their height over the skin (weight > 0.5) stay. The round with the fewest turned counts. F: triangles in welded indices. -> triangles turned before."""
     n0 = np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])
     deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
-    first = None
-    for _ in range(rounds):
+    first, best = None, np.inf
+    for _ in range(rounds + 1):
         n1 = np.cross(Y[F[:, 1]] - Y[F[:, 0]], Y[F[:, 2]] - Y[F[:, 0]])
         bad = (n0 * n1).sum(1) < 0
         first = int(bad.sum()) if first is None else first
+        if bad.sum() < best:
+            best, Yb = bad.sum(), Y.copy()
         if not bad.any():
             break
         m = np.zeros(len(X), bool)
@@ -599,7 +602,9 @@ def unfold(X, Y, F, A, weight, rounds=12):
         m &= weight < 0.5
         if not m.any():
             break
-        Y[m] = 0.5 * Y[m] + 0.5 * ((A @ Y) / deg)[m]
+        Y[m] = 0.5 * Y[m] + 0.5 * (X + (A @ (Y - X)) / deg)[m]
+    if first:
+        Y[:] = Yb
     return first
 
 

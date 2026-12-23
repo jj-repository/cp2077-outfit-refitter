@@ -963,6 +963,25 @@ def check_nearest_skin(refit):
                 assert np.array_equal(np.squeeze(a), np.squeeze(b)), "_uniq: other rows than np.unique"
 
 
+def check_unfold():
+    """Ironing out a turned triangle gives the cloth its shape back and pulls nothing out of place: a coarse, uneven sheet
+    moved as a whole with one corner pushed over the next ends up as that sheet, moved."""
+    import fit2, numpy as np
+
+    x, y = (v.ravel() for v in np.meshgrid([0, 0.01, 0.02, 0.1, 0.3], [0, 0.01, 0.05, 0.2]))
+    X = np.c_[x, y, 0 * x]
+    i = np.array([k * 5 + j for k in range(3) for j in range(4)])
+    F = np.vstack([np.c_[i, i + 1, i + 5], np.c_[i + 1, i + 6, i + 5]])
+    E = np.unique(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), axis=1), axis=0)
+    want = X + [0.03, 0.02, 0.01]
+    Y = want.copy()
+    Y[6, 0] += 0.015  # over its neighbour
+    assert fit2.unfold(X, Y, F, fit2.laplacian(len(X), E)[1], np.zeros(len(X))) > 0, "nothing was turned"
+    off = np.linalg.norm(Y - want, axis=1).max() * 1e3
+    turned = (np.cross(Y[F[:, 1]] - Y[F[:, 0]], Y[F[:, 2]] - Y[F[:, 0]])[:, 2] * np.cross(X[F[:, 1]] - X[F[:, 0]], X[F[:, 2]] - X[F[:, 0]])[:, 2] < 0).sum()
+    assert off < 10 and not turned, "%.1f mm out of place, %d turned" % (off, turned)
+
+
 def check_bad_downloads(core, refit, gui):
     """A damaged download is reported before the body shapes are read, the others are still refit, in the list's
     order; and the window shows core's most common errors in its language."""
@@ -6551,7 +6570,8 @@ def quick_checks(core, rdar, log, fails):
         fails.append("stop")
     try:
         check_nearest_skin(__import__("refit"))
-        log("the fast search for the nearest skin finds the same points as the slow one OK")
+        check_unfold()
+        log("the fast search for the nearest skin finds the same points as the slow one, folds ironed out OK")
     except AssertionError as e:
         log("FAIL nearest skin: %s" % (e,))
         fails.append("nearest skin")
