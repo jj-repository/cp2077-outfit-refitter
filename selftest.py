@@ -3475,6 +3475,44 @@ def check_chest_ink(refit):
     assert Y[:, 2].min() > 0.0019, "still %.1f mm over the skin, the layer is at 1.0" % (Y[:, 2].min() * 1000)
 
 
+def check_own_surface(refit):
+    """A garment keeps its own surface (fit2.drape): over a body with dips of 4 mm every 3 cm a smooth cloth stays smooth,
+    follows the big shape (a rounding of 30 mm), comes no closer to the skin and doesn't stand off it. Followed point by
+    point (2.2 / 2.3 test builds) it showed every dip of a muscular back, belly and neck."""
+    import numpy as np
+    import fit2
+
+    g = np.linspace(-0.15, 0.15, 61)
+    q = np.array([(x, y + 1.2, 0.0) for x in g for y in g])
+    up = np.tile([0.0, 0.0, 1.0], (len(q), 1))
+    own = 0.004 + 0.001 * np.sin(q[:, 0] / 0.002)  # the garment's own surface: 4 mm off the skin, a fine weave
+    X = q + own[:, None] * up
+    big = lambda x, y: 0.03 - 1.3 * (x**2 + (y - 1.2) ** 2)
+    skin = lambda x, y: big(x, y) - 0.002 * (1 + np.sin(x * 2 * np.pi / 0.03) * np.sin(y * 2 * np.pi / 0.03))
+    Y = X + skin(q[:, 0], q[:, 1])[:, None] * up
+
+    def height(P, spec):
+        z = skin(P[:, 0], P[:, 1])
+        return P[:, 2] - z, np.column_stack([P[:, :2], z]), up[: len(P)], np.zeros(len(P), bool)
+
+    b = {"q": q, "n": up, "h": own}
+    far = lambda tgt: np.array([[9.0, 9, 9], [9, 9, 9.1]])
+    was = fit2.height, refit.breast_tips, refit.butt_tips
+    fit2.height, refit.breast_tips, refit.butt_tips = height, far, far
+    try:
+        Z = Y + fit2.drape(X, Y, b, "", 1.0, lambda P: (0.002 - height(P, "")[0]).clip(0))
+    finally:
+        fit2.height, refit.breast_tips, refit.butt_tips = was
+    mid = (np.abs(q[:, 0]) < 0.10) & (np.abs(q[:, 1] - 1.2) < 0.10)
+    small = lambda P: 1000 * np.std((P[:, 2] - own - big(P[:, 0], P[:, 1]))[mid])
+    h = 1000 * height(Z, "")[0][mid]
+    assert small(Y) > 0.9, "the test itself: %.2f mm" % small(Y)
+    assert small(Z) < 0.4, "too rough: %.2f mm of the skin's dips are left in the cloth" % small(Z)
+    assert h.min() > 1.9, "too close: %.1f mm over the skin" % h.min()
+    assert np.median(h) < 9, "too loose: %.1f mm over the skin" % np.median(h)
+    assert "drape" in fit2.fit.__code__.co_names, "the fit doesn't use it"
+
+
 def check_moves_forced(refit):
     """A body that bends differently from the game's (bodies.json 'weights_differ', Ishtar) gets clothes that move with it
     even with the option off, others do as the option says."""
@@ -6472,6 +6510,7 @@ def quick_checks(core, rdar, log, fails):
         fails.append("rigid per primitive")
     for name, check in (
         ("tattoo layer cleared at the chest", check_chest_ink),
+        ("clothes keep their own surface", check_own_surface),
         ("clothes move with a body that bends differently", check_moves_forced),
         ("chest shape picked for an outfit", check_chest_shape),
     ):
