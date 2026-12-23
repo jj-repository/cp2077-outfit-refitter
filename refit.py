@@ -450,7 +450,7 @@ def layer_push(Q, inner, tgt, gap=0.001, reach=LAYER_REACH):
     return int(lifted.sum())
 
 
-def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH):
+def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH, before=None):
     """layer_push() for the primitives of one LOD of one mesh (Qs: [positions], changed in place; Fs: [triangles]),
     with the lifts spread over the mesh: a vertex that must rise over the inner layer takes its neighbours along
     (LAYER_SPREAD: 90 % per ring, 16 rings; coincident vertices welded), so the outer layer is not dented vertex by vertex and
@@ -458,7 +458,10 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH):
     With STACK_LIFT the push is also made with the garment's stacked parts rising together (stack_lift) and that one
     is kept when it turns fewer triangles + flips fewer stacked layers together (lift_damage) than the plain push:
     Pt28 coat over its skirt and top on EBB + RB 110 -> 18 flips; Pt5 jacket on Angel keeps the plain push (stack
-    lift: 223 -> 1152 turned triangles). -> vertices lifted."""
+    lift: 223 -> 1152 turned triangles).
+    before: (original positions of the garment, of the inner layers, source body). What its author had under the inner
+    layer (a coat's lining and folded edges in the clothes under it) is not lifted over it: the Witcher coat over the T-Bug
+    suit on Angel was torn at the chest (stretch 6.6 -> 71x). -> vertices lifted."""
     import fit2
 
     if inner is None or not len(inner):
@@ -477,6 +480,14 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH):
         np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
     )
 
+    under = np.zeros(len(Xw), bool)  # on the original under the inner layer already
+    if before is not None:
+        h0, f0, _ = skin_height(np.vstack(before[0]), before[2])
+        hb, fb, _ = skin_height(before[1], before[2])
+        k = np.abs(hb) < 0.06
+        d, j = cKDTree(fb[k]).query(f0, k=8, distance_upper_bound=reach)
+        under[inv] = np.where(np.isfinite(d), np.append(hb[k], -np.inf)[j], -np.inf).max(1) > h0
+
     at, num, top = np.full_like(Xw, np.nan), np.zeros(len(Xw)), np.zeros(len(Xw))
 
     def over(fo, ho):  # what lies under each skin point fo: number and top of the inner vertices (kept while it doesn't move)
@@ -494,7 +505,7 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH):
         lifted = np.zeros(len(X), bool)
         for _ in range(LAYER_PASSES):
             ho, fo, n = skin_height(X, tgt)
-            need = np.where(over(fo, ho), top + gap - ho, 0.0)
+            need = np.where(over(fo, ho) & ~under, top + gap - ho, 0.0)
             if stack and (need > 1e-6).any():
                 need = stack_lift(need, fo, ho, reach)
             m = need > 1e-6
@@ -1164,8 +1175,10 @@ def refit_lods(
         rigid += info["rigid"]
         before = [Q.copy() for Q in Qs] if inner else None
         if inner and LAYER_MESH and all(p.get("F") is not None for p in grp):
+            was = (inner.get("before") or {}).get(lod if lod in inner else 1)
             lifted += layer_push_mesh(
-                Qs, [p["F"] for p in grp], inner.get(lod, inner.get(1)), tgt
+                Qs, [p["F"] for p in grp], inner.get(lod, inner.get(1)), tgt,
+                before=None if was is None else ([p["P"] for p in grp], was, src),
             )
         elif inner:
             for Q in Qs:
@@ -2546,14 +2559,16 @@ def under(a, b):
 
 
 def inner_layers(slot, worn):
-    """{LOD: positions} of the refit garments in `worn` [(slot, [(LOD, positions)])] worn under a garment in `slot`,
-    None when there are none."""
-    acc = {}
-    for s2, parts in worn if slot in LAYER_SLOTS else ():
+    """{LOD: positions} of the refit garments in `worn` [(slot, [(LOD, positions)], [original positions])] worn under a
+    garment in `slot`, and "before": {LOD: their original positions}; None when there are none."""
+    acc, was = {}, {}
+    for s2, parts, orig in worn if slot in LAYER_SLOTS else ():
         if under(s2, slot):
-            for lod, Q in parts:
+            for (lod, Q), P in zip(parts, orig):
                 acc.setdefault(lod, []).append(Q)
-    return {k: np.vstack(v) for k, v in acc.items()} or None
+                was.setdefault(lod, []).append(P)
+    stack = lambda d: {k: np.vstack(v) for k, v in d.items()}
+    return dict(stack(acc), before=stack(was)) if acc else None
 
 
 # ---------------- one outfit ----------------
@@ -3575,7 +3590,7 @@ def refit_mod(
                 )
             )
     both_said, said = [], set()
-    worn = []  # (slot, [(LOD, refit positions)]) of the refit garments with a layer slot
+    worn = []  # (slot, [(LOD, refit positions)], [original positions]) of the refit garments with a layer slot
     done, glbs, runs = [], {}, {}
 
     def as_is(s, t, why):
@@ -3773,7 +3788,7 @@ def refit_mod(
             )
             done.append((s, t))
             if s in slots and (apart is None or s in apart):
-                worn.append((slots[s], [(lod, Q) for (lod, _), Q in zip(parts, Qs)]))
+                worn.append((slots[s], [(lod, Q) for (lod, _), Q in zip(parts, Qs)], [P for _, P in parts]))
             continue
         tglb = os.path.join(raw, os.path.splitext(t)[0] + ".glb")
         g2 = os.path.join(
@@ -3841,7 +3856,7 @@ def refit_mod(
         shutil.copy(meshes[s], os.path.join(pack, t))
         done.append((s, t))
         if s in slots and (apart is None or s in apart):
-            worn.append((slots[s], parts))
+            worn.append((slots[s], parts, np.split(pts, np.cumsum([len(Q) for _, Q in parts])[:-1])))
     if ENGINE == 2:
         attach_soft(runs, log, step(log, STEPS[4], len(runs)))
     if glbs:
