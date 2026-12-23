@@ -68,11 +68,14 @@ INK_STACK = 0.003  # m: the underside of a strap this close to its outside (skin
 INK_FOLD = 0.01  # m: a lift goes along the skin's direction averaged this far around the vertex (ink_lift, out)
 CELL = 0.0002  # m: how far hill may be off
 INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
-BRIDGE = 1.0  # share of the way a garment lies across the new body's small dips instead of following them (bridge)
-BRIDGE_SIZE, BRIDGE_TOP, BRIDGE_MAX = 0.028, 0.5, 0.008  # m: size of detail; how far up the bumps around a dip it lies; m: the most it rises
-BRIDGE_CELL = 0.005  # m: the skin's cells the rise is worked out in
-BRIDGE_TIPS = 0.05, 0.10  # m: none this close to the line between the breast / butt tips, in full from the second on
-BRIDGE_TIGHT = 0.001, 0.0025  # m: a garment this low over the skin (median) follows every dip (a stocking); from the second on none
+DRAPE = 1.0  # share of the way a garment gets its own surface back instead of following the new body's small dips and bumps (drape)
+DRAPE_SIZE = 0.040  # m: size of what it no longer follows
+DRAPE_ROUND = 0.5  # that size on breasts and buttocks, in shares: they are followed more closely
+DRAPE_SLACK = 0.0005  # m: how much closer to the skin a bump may come
+DRAPE_INK = 0.010  # m: nor under a tattoo layer by a lift of more than this
+DRAPE_CELL = DRAPE_SIZE / 6  # m: the skin's cells this is worked out in
+DRAPE_TIPS = 0.05, 0.10  # m: none this close to the line between the breast / butt tips, in full from the second on
+DRAPE_TIGHT = 0.001, 0.0025  # m: a garment this low over the skin (median) follows every dip (a stocking); from the second on none
 FACE_MIN = 0.0005  # m: the least height of a triangle's interior over a shown body shape (face_floors)
 
 
@@ -710,60 +713,89 @@ def slide(X, Y, E, he, weight, tgt, tied=None):
     return True
 
 
-def bridge(X, Y, b, tgt, share):
-    """Let the garment lie across the small dips of the new body (abs, spine, shoulder blades, collarbones) instead of
-    following each of them (Y in place). Carried at its own height over every skin point, a garment took over 50 - 90 % of the
-    new skin's relief of 0.5 - 1.5 cm; its author's own versions take 0 - 15 % (Kriostech bodysuit: rb, small, Solo).
-    Its displacement is evened out over the skin (BRIDGE_SIZE) in cells of it (b = bind(X, source)) and laid up to the bumps
-    around a dip (BRIDGE_TOP): cloth rises to that, never sinks to it, by at most BRIDGE_MAX, none from 4 cm over the skin on.
-    All that lies over a spot rises alike, so stacked layers keep their order. -> the rise per vertex, as vectors."""
+def drape(X, Y, b, tgt, share, short=None):
+    """Give the garment its own surface back (Y in place -> the move per vertex, as vectors). Carried at its own height over
+    every skin point it took over 50 - 90 % of the new skin's relief of 0.5 - 1.5 cm (abs, spine, shoulder blades,
+    collarbones); its author's own versions take 0 - 15 %. Here it takes over only the big shape: the garment's displacement
+    is evened out over the skin (DRAPE_SIZE: value and slope of what lies around, worked out in cells of the skin,
+    b = bind(X, source); on breasts and buttocks its rounding too), then lifted, just as evenly, where the skin would come
+    closer than it was by more than DRAPE_SLACK or a vertex would be lower than it may (short(Y) -> m missing per vertex).
+    All that lies over a spot moves alike, so stacked layers keep their order."""
+    from scipy.sparse import csr_matrix, vstack
+
     near = np.nonzero((np.abs(b["h"]) < 0.04) & (X[:, 1] > 0.10))[0]  # (not at the feet: toes, a shoe's own shape)
     O = np.zeros_like(Y)
     if share <= 0 or len(near) < 50:
         return O
     q, m, D = b["q"][near], b["n"][near], (Y - X)[near]
-    nt = height(Y[near], tgt)[2]
     # cells of skin, each one counts alike however many vertices lie over it
-    cell = _uniq(np.round(np.column_stack([q / BRIDGE_CELL, m])).astype(np.int64), return_inverse=True)[1].ravel()
+    cell = _uniq(np.round(np.column_stack([q / DRAPE_CELL, m])).astype(np.int64), return_inverse=True)[1].ravel()
     cnt = np.bincount(cell)[:, None]
     mean = lambda V: np.column_stack([np.bincount(cell, V[:, k]) for k in range(V.shape[1])]) / cnt
-    C, M = mean(q), _unit(mean(m))
+    C, M, Dc = mean(q), _unit(mean(m)), mean(D)
     tree = cKDTree(C)
 
-    def smooth(q, m, V, top=None, size=BRIDGE_SIZE):  # V (per cell) evened out at skin points q facing m; top: (also) the highest one around
-        out, hi = np.zeros((len(q), V.shape[1])), np.zeros(len(q))
+    def around(q, m, size):  # weight of the cells around skin points q facing m (skin across a gap doesn't count: the other thigh, the arm)
+        W = []
         for c in range(0, len(q), 4000):  # (blocks: bounded memory)
-            sl = slice(c, c + 4000)
-            P = cKDTree(q[sl]).sparse_distance_matrix(tree, 2 * size, output_type="coo_matrix")
-            f = (m[sl][P.row] * M[P.col]).sum(1).clip(0)  # (skin across a gap doesn't count: the other thigh, the arm)
-            w = np.exp(-0.5 * (P.data / size) ** 2) * f
-            n = len(q[sl])
-            s = np.bincount(P.row, w, n).clip(1e-12)[:, None]
-            out[sl] = np.column_stack([np.bincount(P.row, w * V[P.col, k], n) for k in range(V.shape[1])]) / s
-            if top is not None:
-                k = f > 0.3
-                np.maximum.at(hi, c + P.row[k], top[P.col[k]])
-        return out, hi
+            P = cKDTree(q[c : c + 4000]).sparse_distance_matrix(tree, 2 * size, output_type="coo_matrix")
+            w = np.exp(-0.5 * (P.data / size) ** 2) * (m[c : c + 4000][P.row] * M[P.col]).sum(1).clip(0)
+            W.append(csr_matrix((w.astype(np.float32), (P.row, P.col)), shape=P.shape))
+        return vstack(W).tocsr()
 
-    n = _unit(smooth(q, m, mean(nt))[0])
-    Dc, nc = mean(D), _unit(smooth(C, M, mean(nt))[0])
-    bump = ((Dc - smooth(C, M, Dc)[0]) * nc).sum(1).clip(-BRIDGE_MAX, BRIDGE_MAX)
-    top = smooth(C, M, smooth(C, M, Dc, bump)[1][:, None])[0][:, 0]
-    rise = np.clip(BRIDGE_TOP * top - bump, 0, BRIDGE_MAX)
-    rise = smooth(q, m, rise[:, None], size=BRIDGE_CELL)[0][:, 0]  # one field for all that lies over a spot
-    # not on the rounding of breasts and buttocks nor in the valley between the two: large shapes, not dips (what lies
-    # around would lift the cloth off them; in the valley the lift from both walls would meet in a ridge)
-    lo, hi = BRIDGE_TIPS
-    far = np.full(len(near), hi)
+    evened = lambda W, V: (W @ V) / np.asarray(W.sum(1)).clip(1e-12)
+    def run(W, size, at, deg):  # Dc at these cells as the straight (deg 1) or evenly curved (2) run of what lies around: a plain average lags behind on a slope
+        out = np.zeros((len(at), 3))
+        for c in range(0, len(at), 2000):
+            a = at[c : c + 2000]
+            S = W[a].tocoo()
+            d = (C[S.col] - C[a][S.row]) / size
+            Z = [np.ones(len(d)), *d.T]
+            Z += [d[:, i] * d[:, j] for i in range(3) for j in range(i, 3)] if deg > 1 else []
+            sums = lambda v: np.bincount(S.row, S.data * v, len(a))
+            G = np.array([[sums(u * v) for v in Z] for u in Z]).transpose(2, 0, 1)
+            G += np.eye(len(Z)) * (G[:, :1, :1] * ([0] + [0.03] * (len(Z) - 1)) + 1e-12)  # (a flat patch says nothing about across it)
+            H = np.array([[sums(u * Dc[S.col, k]) for k in range(3)] for u in Z]).transpose(2, 0, 1)
+            out[c : c + 2000] = np.linalg.solve(G, H)[:, 0]
+        return out
+
+    # how much of a large rounding (breasts, buttocks and the valley between the two) a cell is: its shape is kept
+    lo, hi = DRAPE_TIPS
+    far = np.full(len(C), hi)
     flat = np.array([1, 1, 0.4])  # (the bottom of the valley lies deep behind the line between the tips)
     for a, c in (R.breast_tips(tgt), R.butt_tips(tgt)):
-        P, a, c = Y[near] * flat, a * flat, c * flat
+        P, a, c = (C + Dc) * flat, a * flat, c * flat
         along = np.clip(((P - a) @ (c - a)) / max((c - a) @ (c - a), 1e-12), 0, 1)
         far = np.minimum(far, np.linalg.norm(P - a - along[:, None] * (c - a), axis=1))
-    fade = np.clip((far - lo) / (hi - lo), 0, 1)
-    fade *= np.clip((n[:, 1] + 0.8) / 0.4, 0, 1)  # nor where it faces the ground: the crotch, narrow between the thighs
-    fade *= np.clip((0.04 - np.abs(b["h"][near])) / 0.02, 0, 1) * np.clip((X[near, 1] - 0.10) / 0.06, 0, 1)
-    O[near] = n * (share * fade * rise)[:, None]
+    fr = np.clip((far - lo) / (hi - lo), 0, 1)
+    nt = mean(height(Y[near], tgt)[2])
+    fine = around(q, m, DRAPE_CELL)
+    ways = []  # (share per cell, weights, direction, big shape, the lift it needs, the most, the lift)
+    for size, deg, part in ((DRAPE_SIZE, 1, fr), (DRAPE_ROUND * DRAPE_SIZE, 2, 1 - fr)):
+        if not part.any():
+            continue
+        W = around(C, M, size)
+        n, big = _unit(evened(W, nt)), run(W, size, np.arange(len(C)), deg)
+        need = ((Dc - big) * n).sum(1) - DRAPE_SLACK
+        # (the thighs press on each other: no lift helps there)
+        ways.append([part[:, None], W, n, big, need, np.maximum(need, 0) + DRAPE_INK, np.zeros((len(C), 1))])
+    fade = np.clip((0.04 - np.abs(b["h"][near])) / 0.02, 0, 1) * np.clip((X[near, 1] - 0.10) / 0.06, 0, 1) * share
+    fade *= np.clip((evened(fine, ways[0][2])[:, 1] + 0.8) / 0.4, 0, 1)  # not where it faces the ground: the crotch, narrow between the thighs
+    for _ in range(8):
+        for part, W, n, big, need, most, rise in ways:
+            for _ in range(40):
+                miss = (need[:, None] - rise).clip(0)
+                if miss.max() < 2e-4:
+                    break
+                rise += 1.5 * evened(W, miss)
+        O[near] = fade[:, None] * (evened(fine, sum(w[0] * (w[3] + w[6] * w[2]) for w in ways)) - D)
+        miss = np.zeros(len(near)) if short is None else np.where(fade > 0.9, short(Y + O)[near], 0)
+        if miss.max() < 2e-4:
+            break
+        up = np.zeros(len(C))
+        np.maximum.at(up, cell, miss)
+        for w in ways:
+            w[4] = np.where((up > 0) & (up < DRAPE_INK) & (w[0][:, 0] > 0), np.minimum(np.maximum(w[4], w[6][:, 0] + up), w[5]), w[4])
     return O
 
 
@@ -1633,6 +1665,25 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         off[i[off[j]]] = True
         off[j[off[i]]] = True
         weight[off] = 0
+    # the tattoo / scar layers are decals: the ink draws through a garment closer to them than to the base game's own
+    # (as floors: a little more for a higher vertex, so stacked layers keep their order)
+    g = h0 - TATTOO
+    # (below INK_MIN a gentler slope, not one flat floor: a garment's own stacked parts keep their order)
+    wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
+    whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
+
+    def short(Z):  # how much each vertex is lower than it may: over the shown shapes, and over the tattoo layer
+        s = np.max([want - shown_height(Z, sh)[0] for sh in shown or [tgt]], axis=0)
+        if ink:
+            hi, qi, ni = height(Z, ink)[:3]
+            up = wi - hi
+            k = np.nonzero(vis & (up > 0) & (up <= DRAPE_INK) & (np.linalg.norm(Z - qi, axis=1) < 0.06))[0]
+            hq = height(qi[k], bt)[0]
+            ok = (ni[k] * height(Z[k], bt)[2]).sum(1) >= INK_FACING
+            k = k[ok & (bool(whole) | (hq <= INK_FAR))]
+            s[k] = np.maximum(s[k], up[k])
+        return np.where(vis, s, 0).clip(0)
+
     Y = solve(X, E, target, weight, prior)
     lab, rig = np.zeros(len(X), np.int64), []
     A = None
@@ -1658,9 +1709,9 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             if slid is not True:
                 Y[:] = Ypre
         # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
-        close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], BRIDGE_TIGHT
+        close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], DRAPE_TIGHT
         if not jewel and len(close):
-            Y += no_turn(Y, bridge(X, Y, b, bc, BRIDGE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1)), Fw, A)
+            Y += drape(X, Y, b, bc, DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1), short)
         unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
@@ -1689,12 +1740,6 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             if (h0[k] < -0.001).any() and np.linalg.norm(np.ptp(X[k], axis=0)) <= GROUP_SIZE:
                 vis[k] &= h0[k] > 0
                 want[k] = np.minimum(want[k], np.maximum(h0[k] - 0.001, 0))
-    # the tattoo / scar layers are decals: the ink draws through a garment closer to them than to the base game's own
-    # (as floors: a little more for a higher vertex, so stacked layers keep their order)
-    g = h0 - TATTOO
-    # (below INK_MIN a gentler slope, not one flat floor: a garment's own stacked parts keep their order)
-    wi = np.where(g >= INK_GAP, INK_GAP + 0.2 * np.clip(g - INK_GAP, 0, 0.005), np.maximum(g, INK_MIN + 0.2 * g))
-    whole = ink and R.body_opt(bt, "decals")  # the body's layers stand out of it: clothes cover all of them
     # pasties stay where they are: their rim is sunk into the skin and doesn't rise with the rest (Kwek's on Solo 2.0: 7.5x
     # stretch for 1.4 % of their surface under the layer)
     lift = ink and (whole or not chest_pieces(Y, bt))
