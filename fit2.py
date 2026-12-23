@@ -1779,9 +1779,17 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 Y[:] = Ypre
         # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
         close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], DRAPE_TIGHT
-        if not jewel and len(close):
-            Y += drape(X, Y, b, bc, DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1), short, inv[F])
-        unfold(X, Y, inv[F], A, weight)
+        share = DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1) if not jewel and len(close) else 0
+        if share:
+            Y += drape(X, Y, b, bc, share, short, inv[F])
+            # what is hidden in the body stays hidden: it rises with the cloth beside it, but not out of the skin by itself
+            k = np.nonzero(~vis & (h0 < 0))[0]
+            if len(k):
+                alone = np.clip((cKDTree(X[vis]).query(X[k])[0] - 0.005) / 0.015, 0, 1) if vis.any() else np.ones(len(k))
+                for _ in range(3):
+                    h, _, m = height(Y[k], bc)[:3]
+                    Y[k] -= ((h - 0.5 * h0[k]).clip(0) * alone)[:, None] * m
+        unfold(X, Y, inv[F], A, weight * (1 - share))  # (what lies across the dips isn't held by its height any more)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
         )

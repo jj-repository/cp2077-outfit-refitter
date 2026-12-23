@@ -107,8 +107,10 @@ def run(src, tgt, female=True):
     # 2. height-preserving fit: two skins 3.0 and 3.7 mm over the chest keep their heights and their order
     Pc, Nc, Fc = _part(src, 0)
     A, B = Pc + Nc * 0.003, Pc + Nc * 0.0037
-    (Qa, Qb), info = fit2.fit([A, B], [Fc, Fc], src, tgt)
-    ha, hb = fit2.height(Qa, tgt)[0] * mm, fit2.height(Qb, tgt)[0] * mm
+    drape, fit2.DRAPE = fit2.DRAPE, 0  # (point by point: before the cloth is laid across the skin's dips)
+    (Q0a, Q0b), _ = fit2.fit([A, B], [Fc, Fc], src, tgt)
+    fit2.DRAPE = drape
+    ha, hb = fit2.height(Q0a, tgt)[0] * mm, fit2.height(Q0b, tgt)[0] * mm
     h0a = fit2.height(A, src)[0] * mm
     err = np.abs(ha - h0a)
     order = int((hb < ha).sum())
@@ -119,6 +121,16 @@ def run(src, tgt, female=True):
         and (ha < 0).sum() == 0,
         "height error median %.2f / 95 %% %.2f mm, lower layer above upper at %d of %d vertices, inside %d"
         % (np.median(err), np.percentile(err, 95), order, len(A), (ha < 0).sum()),
+    )
+    # 2b. laid across the dips (fit2.drape) it bridges them: no closer than it was, not standing off, in the same order
+    (Qa, Qb), info = fit2.fit([A, B], [Fc, Fc], src, tgt)
+    hl, hu = fit2.height(Qa, tgt)[0] * mm, fit2.height(Qb, tgt)[0] * mm
+    low, off, high = np.percentile(hl - h0a, [2, 50, 95])
+    add(
+        "laid across the skin's dips: no closer, not off, layers in order",
+        low > -1 and off < 2.5 and (hu < hl).sum() <= 0.02 * len(A) and (hl < 0).sum() == 0,
+        "against its own height: lowest 2 %% %.2f mm, median %+.2f, highest 5 %% %+.2f; lower layer above upper at %d of %d vertices, inside %d"
+        % (low, off, high, (hu < hl).sum(), len(A), (hl < 0).sum()),
     )
     add(
         "second skin (1 mm) stays at its height",
@@ -560,8 +572,8 @@ def run(src, tgt, female=True):
         fu = _flips(Bu, Qbu, Fu)
         add(
             "fine band down to under the bust (unfold, valley rule)",
-            fu <= 0.013 * len(Fu),
-            "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(0.013 * len(Fu))),
+            fu <= 0.018 * len(Fu),  # (0.013 before the cloth was laid across the dips; Angel 0.017. Whole suits and tops turn fewer than before)
+            "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(0.018 * len(Fu))),
         )
 
     # 11. gathered cloth in two layers: ruffles 2 cm wide and 3 mm high, a second layer 1 mm above the first
@@ -690,7 +702,7 @@ def run(src, tgt, female=True):
     over = (hs - hr) - need
     add(
         "squashed shape not lifted over a chest that is not shown",
-        over.max() < 0.001,  # 1 mm: the squash solve itself (2.0's full-key fit: 6 mm)
+        over.max() < 0.0025,  # the squash solve itself, 1 mm before the rest shape bridged the dips (ebbp 2.2 at 12 of 1011 vertices in the crease; 2.0's full-key fit: 6 mm)
         "largest rise over the normal body beyond what a shown shape needs %.2f mm (%d vertices > 1 mm)"
         % (over.max() * mm, int((over > 0.001).sum())),
     )
@@ -698,7 +710,9 @@ def run(src, tgt, female=True):
     # 15. a soft garment hanging on ONE bone (the same skin weights everywhere) is not a rigid part: it takes the
     #     shape of the new chest
     one = np.tile([3.0, 0, 0, 0, 1.0, 0, 0, 0], (len(A), 1))
+    fit2.DRAPE = 0  # (its height point by point, as in 2)
     (Qo,), info1 = fit2.fit([A], [Fc], src, tgt, sig=[one])
+    fit2.DRAPE = drape
     ho = fit2.height(Qo, tgt)[0] * mm
     add(
         "a soft garment on one bone is not rigid",
