@@ -419,6 +419,7 @@ def nipple_room(tgt):
 # the border then counts where it did not before (Pt5 on Angel: 4 points at 5.996 mm, the jacket left 0.6 mm under them)
 LAYER_REACH = 0.0062
 LAYER_EDGE = 2  # mesh rings
+TUCK_STACK = 0.003  # m: what lies over the same skin spot goes in together (layer_tuck)
 LAYER_PASSES = 12  # a lifted vertex can land over another skin spot: again until nothing moves (Pt5 jacket on Angel: 9)
 
 
@@ -538,6 +539,55 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH, before=Non
     for Q, part in zip(Qs, np.split(X, cut)):
         Q[:] = part
     return nl
+
+
+def layer_tuck(Qs, Fs, P0s, outer, outer0, src, tgt, gap=0.0016, floor=0.001, reach=LAYER_REACH):
+    """Trousers under a top that hangs over them (neither is a layer of the other, LAYER_SLOTS: many tops are tucked in) stay
+    under it: where the author had a vertex (P0s) under the other garment (outer0) and it now (Qs, changed in place) stands
+    less under it (outer) than there or `gap`, it goes back in, never lower than `floor` over the skin. The lift over the tattoo
+    layer raised the waistband of the Pt28 trousers through the hem of the top on 9 of 12 bodies. -> vertices moved."""
+    import fit2
+
+    cut = np.cumsum([len(Q) for Q in Qs])[:-1]
+    P, Q, F = np.vstack(P0s), np.vstack(Qs), np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
+    X0, inv, E = fit2.weld(P, F)
+    if not len(E):
+        return 0
+    X = np.zeros_like(X0)
+    X[inv] = Q
+    A = fit2.laplacian(len(X), E)[1]
+    deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)
+
+    def room(X, O, spec):  # how far each vertex lies under the lowest vertex of O over its skin point (inf: nothing there)
+        h, f, n = skin_height(X, spec)
+        ho, fo, _ = skin_height(O, spec)
+        k = np.abs(ho) < 0.06
+        low = np.full(len(X), np.inf)
+        if k.any():
+            t, hk = cKDTree(fo[k]), ho[k]
+            for s in range(0, len(X), 4000):  # (blocks: bounded memory)
+                D = cKDTree(f[s : s + 4000]).sparse_distance_matrix(t, reach, output_type="coo_matrix")
+                np.minimum.at(low, s + D.row, hk[D.col])
+        return low - h, h, n, f
+
+    was = room(X0, outer0, src)[0]
+    own = np.isfinite(was) & (was > 0)
+    moved = np.zeros(len(X), bool)
+    for _ in range(LAYER_PASSES if own.any() else 0):
+        now, h, n, f = room(X, outer, tgt)
+        most = np.maximum(h - floor, 0)
+        need = np.minimum(np.where(own, np.minimum(was, gap) - now, 0).clip(0), most)
+        if need.max() < 1e-5:
+            break
+        need = d = np.minimum(stack_lift(need, f, h, TUCK_STACK), most)
+        for _ in range(LAYER_SPREAD[0]):
+            d = np.maximum(need, LAYER_SPREAD[1] * (A @ d) / deg)
+        X -= n * np.minimum(d, most)[:, None]
+        moved |= need > 0
+    if moved.any():
+        for Q, part in zip(Qs, np.split(X[inv], cut)):
+            Q[:] = part
+    return int(moved[inv].sum())
 
 
 def lift_damage(X0, X1, F, tgt):
@@ -1189,6 +1239,11 @@ def refit_lods(
         elif inner:
             for Q in Qs:
                 lifted += layer_push(Q, inner.get(lod, inner.get(1)), tgt)
+        over = (inner or {}).get("over")
+        if over and over[0] and all(p.get("F") is not None for p in grp):
+            Q1, P1 = (o.get(lod, o.get(1)) for o in over)
+            if Q1 is not None:
+                layer_tuck(Qs, [p["F"] for p in grp], [p["P"] for p in grp], Q1, P1, src, tgt)
         for k, (i, Q, m, r, h, g) in enumerate(
             zip(ix, Qs, info["lifted"], info["rot"], info["h0"], sq)
         ):
@@ -2566,15 +2621,17 @@ def under(a, b):
 
 def inner_layers(slot, worn):
     """{LOD: positions} of the refit garments in `worn` [(slot, [(LOD, positions)], [original positions])] worn under a
-    garment in `slot`, and "before": {LOD: their original positions}; None when there are none."""
-    acc, was = {}, {}
+    garment in `slot`, "before": {LOD: their original positions}, and "over": the same two for the tops that may hang over
+    the trousers in `slot` (layer_tuck); None when there are none."""
+    acc, was, over, over0 = {}, {}, {}, {}
     for s2, parts, orig in worn if slot in LAYER_SLOTS else ():
-        if under(s2, slot):
+        low = under(s2, slot)
+        if low or (LAYER_SLOTS[slot][0], LAYER_SLOTS[s2][0]) == ("legs", "torso"):
             for (lod, Q), P in zip(parts, orig):
-                acc.setdefault(lod, []).append(Q)
-                was.setdefault(lod, []).append(P)
+                (acc if low else over).setdefault(lod, []).append(Q)
+                (was if low else over0).setdefault(lod, []).append(P)
     stack = lambda d: {k: np.vstack(v) for k, v in d.items()}
-    return dict(stack(acc), before=stack(was)) if acc else None
+    return dict(stack(acc), before=stack(was), over=(stack(over), stack(over0))) if acc or over else None
 
 
 # ---------------- one outfit ----------------
