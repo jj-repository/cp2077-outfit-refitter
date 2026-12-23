@@ -2387,7 +2387,7 @@ def check_space(core):
         for free, ok in (5e9, True), (3e9, False):
             core.shutil.disk_usage = lambda p: types.SimpleNamespace(free=free)
             try:
-                core.check_space([core.__file__], "D:\\x", said.append)
+                core.check_space([sys.executable], "D:\\x", said.append)
                 assert ok and "1 meshes" in said[-1] and "4.0 GB" in said[-1], said
             except core.ToolError as e:
                 assert not ok and "D:" in str(e) and "4.0 GB" in str(e) and "3.0 GB" in str(e), e
