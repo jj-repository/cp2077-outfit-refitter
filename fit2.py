@@ -68,6 +68,11 @@ INK_STACK = 0.003  # m: the underside of a strap this close to its outside (skin
 INK_FOLD = 0.01  # m: a lift goes along the skin's direction averaged this far around the vertex (ink_lift, out)
 CELL = 0.0002  # m: how far hill may be off
 INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
+BRIDGE = 1.0  # share of the way a garment lies across the new body's small dips instead of following them (bridge)
+BRIDGE_SIZE, BRIDGE_TOP, BRIDGE_MAX = 0.028, 0.5, 0.008  # m: size of detail; how far up the bumps around a dip it lies; m: the most it rises
+BRIDGE_CELL = 0.005  # m: the skin's cells the rise is worked out in
+BRIDGE_TIPS = 0.05, 0.10  # m: none this close to the line between the breast / butt tips, in full from the second on
+BRIDGE_TIGHT = 0.001, 0.0025  # m: a garment this low over the skin (median) follows every dip (a stocking); from the second on none
 FACE_MIN = 0.0005  # m: the least height of a triangle's interior over a shown body shape (face_floors)
 
 
@@ -703,6 +708,63 @@ def slide(X, Y, E, he, weight, tgt, tied=None):
             Y[:] = Y0
             return slide(X, Y, E, he, weight, tgt, T[part > 0.5 * SLIDE_PART])
     return True
+
+
+def bridge(X, Y, b, tgt, share):
+    """Let the garment lie across the small dips of the new body (abs, spine, shoulder blades, collarbones) instead of
+    following each of them (Y in place). Carried at its own height over every skin point, a garment took over 50 - 90 % of the
+    new skin's relief of 0.5 - 1.5 cm; its author's own versions take 0 - 15 % (Kriostech bodysuit: rb, small, Solo).
+    Its displacement is evened out over the skin (BRIDGE_SIZE) in cells of it (b = bind(X, source)) and laid up to the bumps
+    around a dip (BRIDGE_TOP): cloth rises to that, never sinks to it, by at most BRIDGE_MAX, none from 4 cm over the skin on.
+    All that lies over a spot rises alike, so stacked layers keep their order. -> the rise per vertex, as vectors."""
+    near = np.nonzero((np.abs(b["h"]) < 0.04) & (X[:, 1] > 0.10))[0]  # (not at the feet: toes, a shoe's own shape)
+    O = np.zeros_like(Y)
+    if share <= 0 or len(near) < 50:
+        return O
+    q, m, D = b["q"][near], b["n"][near], (Y - X)[near]
+    nt = height(Y[near], tgt)[2]
+    # cells of skin, each one counts alike however many vertices lie over it
+    cell = _uniq(np.round(np.column_stack([q / BRIDGE_CELL, m])).astype(np.int64), return_inverse=True)[1].ravel()
+    cnt = np.bincount(cell)[:, None]
+    mean = lambda V: np.column_stack([np.bincount(cell, V[:, k]) for k in range(V.shape[1])]) / cnt
+    C, M = mean(q), _unit(mean(m))
+    tree = cKDTree(C)
+
+    def smooth(q, m, V, top=None, size=BRIDGE_SIZE):  # V (per cell) evened out at skin points q facing m; top: (also) the highest one around
+        out, hi = np.zeros((len(q), V.shape[1])), np.zeros(len(q))
+        for c in range(0, len(q), 4000):  # (blocks: bounded memory)
+            sl = slice(c, c + 4000)
+            P = cKDTree(q[sl]).sparse_distance_matrix(tree, 2 * size, output_type="coo_matrix")
+            f = (m[sl][P.row] * M[P.col]).sum(1).clip(0)  # (skin across a gap doesn't count: the other thigh, the arm)
+            w = np.exp(-0.5 * (P.data / size) ** 2) * f
+            n = len(q[sl])
+            s = np.bincount(P.row, w, n).clip(1e-12)[:, None]
+            out[sl] = np.column_stack([np.bincount(P.row, w * V[P.col, k], n) for k in range(V.shape[1])]) / s
+            if top is not None:
+                k = f > 0.3
+                np.maximum.at(hi, c + P.row[k], top[P.col[k]])
+        return out, hi
+
+    n = _unit(smooth(q, m, mean(nt))[0])
+    Dc, nc = mean(D), _unit(smooth(C, M, mean(nt))[0])
+    bump = ((Dc - smooth(C, M, Dc)[0]) * nc).sum(1).clip(-BRIDGE_MAX, BRIDGE_MAX)
+    top = smooth(C, M, smooth(C, M, Dc, bump)[1][:, None])[0][:, 0]
+    rise = np.clip(BRIDGE_TOP * top - bump, 0, BRIDGE_MAX)
+    rise = smooth(q, m, rise[:, None], size=BRIDGE_CELL)[0][:, 0]  # one field for all that lies over a spot
+    # not on the rounding of breasts and buttocks nor in the valley between the two: large shapes, not dips (what lies
+    # around would lift the cloth off them; in the valley the lift from both walls would meet in a ridge)
+    lo, hi = BRIDGE_TIPS
+    far = np.full(len(near), hi)
+    flat = np.array([1, 1, 0.4])  # (the bottom of the valley lies deep behind the line between the tips)
+    for a, c in (R.breast_tips(tgt), R.butt_tips(tgt)):
+        P, a, c = Y[near] * flat, a * flat, c * flat
+        along = np.clip(((P - a) @ (c - a)) / max((c - a) @ (c - a), 1e-12), 0, 1)
+        far = np.minimum(far, np.linalg.norm(P - a - along[:, None] * (c - a), axis=1))
+    fade = np.clip((far - lo) / (hi - lo), 0, 1)
+    fade *= np.clip((n[:, 1] + 0.8) / 0.4, 0, 1)  # nor where it faces the ground: the crotch, narrow between the thighs
+    fade *= np.clip((0.04 - np.abs(b["h"][near])) / 0.02, 0, 1) * np.clip((X[near, 1] - 0.10) / 0.06, 0, 1)
+    O[near] = n * (share * fade * rise)[:, None]
+    return O
 
 
 def kabsch(A, B, w=None):
@@ -1595,6 +1657,10 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 )
             if slid is not True:
                 Y[:] = Ypre
+        # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
+        close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], BRIDGE_TIGHT
+        if not jewel and len(close):
+            Y += no_turn(Y, bridge(X, Y, b, bc, BRIDGE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1)), Fw, A)
         unfold(X, Y, inv[F], A, weight)
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
