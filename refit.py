@@ -418,6 +418,7 @@ def nipple_room(tgt):
 # the push looks 0.2 mm further than crossings() (6 mm): saving rounds the positions, and an inner layer point right at
 # the border then counts where it did not before (Pt5 on Angel: 4 points at 5.996 mm, the jacket left 0.6 mm under them)
 LAYER_REACH = 0.0062
+LAYER_EDGE = 2  # mesh rings
 LAYER_PASSES = 12  # a lifted vertex can land over another skin spot: again until nothing moves (Pt5 jacket on Angel: 9)
 
 
@@ -480,24 +481,29 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH, before=Non
         np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None] if A is not None else None
     )
 
+    def tops(foot, tree, h):  # number and top of the inner vertices over each skin point
+        n, t = np.zeros(len(foot)), np.full(len(foot), -np.inf)
+        for s in range(0, len(foot), 4000):  # (blocks: bounded memory)
+            D = cKDTree(foot[s : s + 4000]).sparse_distance_matrix(tree, reach, output_type="coo_matrix")
+            np.add.at(n, s + D.row, 1)
+            np.maximum.at(t, s + D.row, h[D.col])
+        return n, t
+
     under = np.zeros(len(Xw), bool)  # on the original under the inner layer already
     if before is not None:
         h0, f0, _ = skin_height(np.vstack(before[0]), before[2])
         hb, fb, _ = skin_height(before[1], before[2])
         k = np.abs(hb) < 0.06
-        d, j = cKDTree(fb[k]).query(f0, k=8, distance_upper_bound=reach)
-        under[inv] = np.where(np.isfinite(d), np.append(hb[k], -np.inf)[j], -np.inf).max(1) > h0
+        under[inv] = tops(f0, cKDTree(fb[k]), hb[k])[1] > h0
+        for _ in range(LAYER_EDGE if A is not None else 0):  # ... and the edge it comes out at: lifted next to what stays, it tears
+            under |= A @ under > 0
 
     at, num, top = np.full_like(Xw, np.nan), np.zeros(len(Xw)), np.zeros(len(Xw))
 
     def over(fo, ho):  # what lies under each skin point fo: number and top of the inner vertices (kept while it doesn't move)
         new = np.nonzero((at != fo).any(1) & (np.abs(ho) < 0.06))[0]
-        at[new], num[new], top[new] = fo[new], 0, -np.inf
-        for s in range(0, len(new), 4000):  # (blocks: bounded memory)
-            m = new[s : s + 4000]
-            D = cKDTree(fo[m]).sparse_distance_matrix(ftree, reach, output_type="coo_matrix")
-            num[m] = np.bincount(D.row, minlength=len(m))
-            np.maximum.at(top, m[D.row], hi[D.col])
+        at[new] = fo[new]
+        num[new], top[new] = tops(fo[new], ftree, hi)
         return (num >= 3) & (np.abs(ho) < 0.06)
 
     def push(stack):
