@@ -74,7 +74,7 @@ DRAPE_ROUND = 0.5  # that size on breasts and buttocks, in shares: they are foll
 DRAPE_SLACK = 0.0005  # m: how much closer to the skin a bump may come
 DRAPE_BACK = 0.03  # m: over this it runs back to where the fit put it, around a spot it would lay into another part of the body
 DRAPE_REST = 0.076  # m: ... then it goes down again by the least room within this distance, so it rests on the bumps
-DRAPE_RIM = 0.038, 0.07  # m: ... at its open edges within this distance; that runs out over the second into the cloth
+DRAPE_RIM = 0.038, 0.07, 0.008  # m: ... where it ends within this distance; that runs out over the second into the cloth and is no more than the third (Ishtar: a fold across the top of her butt)
 DRAPE_INK = 0.010  # m: nor under a tattoo layer by a lift of more than this
 DRAPE_SEEN = 0.015  # m: a spot with no cloth on one whole side within this distance is where the garment ends (borders)
 DRAPE_EDGE = 0.012  # m: an open edge the author let stand further off isn't meant to lie on the skin (a coat's hem)
@@ -851,18 +851,20 @@ def drape(X, Y, b, tgt, share, short=None, F=None):
     at_edge = (at_edge**2 * (3 - 2 * at_edge))[:, None]
     here = around(q, m, 0.7 * DRAPE_CELL)
     down = [around(C, M, r / 2) for r in (DRAPE_REST, DRAPE_RIM[0])]
+    left = np.full(len(near), DRAPE_RIM[2])
     for _ in range(3):
         Z = Y + O
         room = height(Z[near], tgt)[0] - b["h"][near]
         if short is not None:
             room = np.minimum(room, short(Z, True)[near])
         # (inside everything counts; for the edge a spot counts as much as the edge's run reaches it)
-        for W, part in ((down[0], np.ones_like(at_edge)), (down[1], at_edge)):
+        for W, part, most in ((down[0], np.ones_like(at_edge), np.inf), (down[1], at_edge, left)):
             least = np.full(len(C), np.inf)
-            np.minimum.at(least, cell, room.clip(0) / part[:, 0].clip(1e-3))
+            np.minimum.at(least, cell, np.minimum(room.clip(0) / part[:, 0].clip(1e-3), most))
             low = evened(here, evened(W, np.minimum.reduceat(least[W.indices], W.indptr[:-1])[:, None].clip(0, 0.05))) * part
             O[near] -= (fade * own)[:, None] * low * evened(fine, ways[0][2])
             room = room - low[:, 0]
+        left = (left - (low / part.clip(1e-3))[:, 0]).clip(0)
     return O
 
 
