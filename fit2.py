@@ -69,9 +69,10 @@ INK_FOLD = 0.01  # m: a lift goes along the skin's direction averaged this far a
 CELL = 0.0002  # m: how far hill may be off
 INK_MOVE = 0.004  # m: nor is a vertex the layer would lift further (a layer part that is not over the vertex's skin); no vertex rises more in all
 DRAPE = 1.0  # share of the way a garment gets its own surface back instead of following the new body's small dips and bumps (drape)
-DRAPE_SIZE = 0.040  # m: size of what it no longer follows
+DRAPE_SIZE = 0.076  # m: size of what it no longer follows
 DRAPE_ROUND = 0.5  # that size on breasts and buttocks, in shares: they are followed more closely
 DRAPE_SLACK = 0.0005  # m: how much closer to the skin a bump may come
+DRAPE_BACK = 0.03  # m: over this it runs back to where the fit put it, around a spot it would lay into another part of the body
 DRAPE_INK = 0.010  # m: nor under a tattoo layer by a lift of more than this
 DRAPE_CELL = DRAPE_SIZE / 6  # m: the skin's cells this is worked out in
 DRAPE_TIPS = 0.05, 0.10  # m: none this close to the line between the breast / butt tips, in full from the second on
@@ -781,6 +782,13 @@ def drape(X, Y, b, tgt, share, short=None):
         ways.append([part[:, None], W, n, big, need, np.maximum(need, 0) + DRAPE_INK, np.zeros((len(C), 1))])
     fade = np.clip((0.04 - np.abs(b["h"][near])) / 0.02, 0, 1) * np.clip((X[near, 1] - 0.10) / 0.06, 0, 1) * share
     fade *= np.clip((evened(fine, ways[0][2])[:, 1] + 0.8) / 0.4, 0, 1)  # not where it faces the ground: the crotch, narrow between the thighs
+
+    # into skin that faces it (the arm beside the chest, the other thigh, under the breasts): the clearing would push it out of there every which way, so around such a place it stays where the fit put it
+    def into(Z):
+        h, _, n = height(Z[near], tgt)[:3]
+        return ((h < -0.001) & ((n * m).sum(1) < 0)) | (False if short is None else short(Z)[near] >= DRAPE_INK)  # (too deep in a shape on show for a lift: Songbird's armpit)
+
+    was, gone, own = into(Y), np.full(len(near), np.inf), np.ones(len(near))
     for _ in range(8):
         for part, W, n, big, need, most, rise in ways:
             for _ in range(40):
@@ -788,9 +796,13 @@ def drape(X, Y, b, tgt, share, short=None):
                 if miss.max() < 2e-4:
                     break
                 rise += 1.5 * evened(W, miss)
-        O[near] = fade[:, None] * (evened(fine, sum(w[0] * (w[3] + w[6] * w[2]) for w in ways)) - D)
-        miss = np.zeros(len(near)) if short is None else np.where(fade > 0.9, short(Y + O)[near], 0)
-        if miss.max() < 2e-4:
+        O[near] = (fade * own)[:, None] * (evened(fine, sum(w[0] * (w[3] + w[6] * w[2]) for w in ways)) - D)
+        new = into(Y + O) & ~was
+        if new.any():
+            gone = np.minimum(gone, cKDTree(q[new]).query(q)[0])
+            own = np.clip((gone - DRAPE_BACK / 3) / DRAPE_BACK, 0, 1)
+        miss = np.zeros(len(near)) if short is None else np.where((fade > 0.9) & (own > 0.9), short(Y + O)[near], 0)
+        if miss.max() < 2e-4 and not new.any():
             break
         up = np.zeros(len(C))
         np.maximum.at(up, cell, miss)
