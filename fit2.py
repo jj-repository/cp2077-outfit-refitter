@@ -446,6 +446,8 @@ def bind(X, spec, k=32):
 
 
 LEG_IN = 0.003  # m: a vertex up to this far inside the source's lower leg, but not inside its full body, still counts as visible
+SPAN_LOW, SPAN_TRIES = 0.008, 6  # m, rounds: round a closed crease (refit.spanned) hanging cloth lies this high over the skin at most, if its author had it as high
+SPAN_MORE = 0.001  # m: ... and this much more (cloth 3 mm off the skin; none for a second skin): lifted later, layer by layer, their order gets lost
 REACH = 0.06  # m: a garment vertex further from a shown body shape is not cleared of it (clear, shown_height)
 LEG_LOW, SHIN = 0.10, 0.28  # m above the ground: below it a legs mesh does not count: the foot's shape goes with the shoe (flat
 # and high-heel mesh lie up to 26 mm apart below 0.14 m, 5 mm at 0.2 m, none above 0.28 m); SHIN: for cloth on the foot
@@ -572,10 +574,11 @@ def laplacian(n, E, w=None):
     return sp.diags(np.asarray(A.sum(1)).ravel()) - A, A
 
 
-def solve(X, E, target, weight, prior):
+def solve(X, E, target, weight, prior, lead=1.0):
     """Positions that follow `target` where `weight` is high and elsewhere keep the garment's shape: minimises
     sum over edges |d_i - d_j|^2 + weight_i |d_i - (target_i - X_i)|^2 + PRIOR |d_i - (prior_i - X_i)|^2 over the
-    displacement d (one sparse solve, three right-hand sides)."""
+    displacement d (one sparse solve, three right-hand sides). lead: share of PRIOR per vertex."""
+    PRIOR_ = PRIOR * lead
     n = len(X)
     if not len(E):
         a = (HARD * weight)[:, None]
@@ -586,8 +589,8 @@ def solve(X, E, target, weight, prior):
     L, _ = laplacian(n, E, np.clip(np.median(le) / np.maximum(le, 1e-9), 0.2, 20.0))
     R.stop_here()
     c = HARD * weight
-    A = (L + sp.diags(c + PRIOR)).tocsc()
-    rhs = c[:, None] * (target - X) + PRIOR * (prior - X)
+    A = (L + sp.diags(c + PRIOR_)).tocsc()
+    rhs = c[:, None] * (target - X) + np.reshape(PRIOR_, (-1, 1)) * (prior - X)
     lu = spl.splu(A)
     return X + np.column_stack([lu.solve(rhs[:, k]) for k in range(3)])
 
@@ -1481,7 +1484,7 @@ def chest_room(Y, tgt, extra, shown=None, lab=None, rigid=(), A=None, E=None, we
     plus a twentieth of what it had above that (so stacked layers keep their order down there too), and a vertex
     that was lower than that stays where it is. A rigid part moves as a whole (the mean change of its vertices)."""
     bt = base(tgt)
-    h, q, n, rim = height(Y, bt)
+    h, q, n, rim = height(Y, R.spanned(bt))
     d = extra * chest_zone(q, tgt, tips=tips) * ~rim
     if extra < 0:
         for sh in shown or [tgt]:
@@ -1681,13 +1684,15 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     first[inv[::-1]] = np.arange(len(X0))[::-1]
     bs, bt = base(src), base(tgt)
     # a body with cyber shells (bodies.json 'shells'): the garment is carried onto their outer hull (refit.make_hull,
-    # shown as '...|hull'), not into the cavities and between the plates the nearest skin point there is
-    bc = next((s for s in shown or [] if s.endswith("|hull")), bt)
+    # shown as '...|hull'), not into the cavities and between the plates the nearest skin point there is; on one whose
+    # breasts press against each other onto a sheet across the crease (refit.spanned)
     b = bind(X, bs)
     h0 = b["h"]
     # a mesh this small is a piercing: it goes where the body's own spot (the navel) went. ponytail: a navel piece in one
     # mesh with others stays at the clothes' place, up to 7 mm above EVE's navel; per piece if somebody reports one
     jewel = np.linalg.norm(np.ptp(X, axis=0)) <= GROUP_SIZE
+    pasties = [m for m in chest_pieces(X, bs) if not len(E) or (m[E[:, 0]] == m[E[:, 1]]).all()]  # (a band goes across)
+    bc = next((s for s in shown or [] if s.endswith("|hull")), bt if jewel or pasties else R.spanned(bt))
     target, pt, nt = carry(X, bs, bc, b, spot=jewel)
     hvis = h0 if src_shown is None else np.concatenate(src_shown)[first]
     # a garment with visible vertices inside the body as authored was made for a body that shrinks under it: on
@@ -1699,6 +1704,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # (pt5 pants, 134 vertices of a shin fold): hidden, they stayed behind in Angel's skin beside their lifted neighbours
     foot = on_foot(X, h0)
     shown, judge = with_legs(shown or [tgt], tgt, foot), with_legs(judge, tgt, foot) if judge else None
+    shown = shown + [bc] if bc.endswith("|span") else shown
     hs = [shown_height(X, s) for s in leg_shapes(src, foot)]
     hl = np.min([h[0] for h in hs] + [np.full(len(X), np.inf)], axis=0)
     # ... and the other way round: a vertex a little inside the full body but not inside the leg the game shows there is
@@ -1758,7 +1764,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         return np.where(vis, -s, np.inf) if room else np.where(vis, s, 0).clip(0)
 
     Y = solve(X, E, target, weight, prior)
-    lab, rig, worst = np.zeros(len(X), np.int64), [], 0.0
+    lab, rig, worst, zone = np.zeros(len(X), np.int64), [], 0.0, 0
     A = None
     if len(E):
         A = laplacian(len(X), E)[1]
@@ -1781,6 +1787,41 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 )
             if slid is not True:
                 Y[:] = Ypre
+        if bc.endswith("|span"):  # cloth hangs between the breasts here: a hand's width of skin lies on a finger's width of sheet there
+            zone = R.span_zone(bt, pt)
+            weight = np.where(zone > 0, 0, weight)
+            least = np.minimum(he, SPAN_LOW) + SPAN_MORE * np.clip((he - 0.001) / 0.002, 0, 1)
+            Et = np.vstack([E, ties(X, E)])  # (what lies over each other hangs together, and is lifted together later)
+            A = laplacian(len(X), Et)[1]
+            lab = connected_components(A, directed=False)[1]
+            sunk = (np.bincount(lab, vis) < 0.5 * np.bincount(lab))[lab] & ~vis & (zone > 0)
+            goal, hold = Y.copy(), ((zone == 0) | sunk).astype(float)
+            goal[sunk] = carry(X, bs, bt, b)[0][sunk]  # a piece hidden inside the body stays in the body
+            for r in range(SPAN_TRIES + 1) if zone.any() else ():
+                Y[:] = solve(X, Et, goal, hold, prior, 1 - 0.99 * zone)
+                Y[zone == 0] = goal[zone == 0]
+                h = height(Y, bc)[0]
+                low = (zone > 0) & vis & (h < least - 1e-4)
+                if not low.any():
+                    break
+                # it lies on the breast there: held by its own height, reached along the cloth's own normal (the nearest
+                # skin of cloth that cuts through a breast is above it for one vertex and below it for the next)
+                up = np.einsum("nij,nj->ni", rotations(X, Y, E), b["n"])
+                for _ in range(4):
+                    up = 0.5 * up + 0.5 * (A @ up) / np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
+                up, q = up[low] / np.linalg.norm(up[low], axis=1, keepdims=True), Y[low]
+                for _ in range(12):
+                    q += up * np.maximum(least[low] - height(q, bc)[0], 0)[:, None]
+                # (one whose way leads through the body is carried by its neighbours)
+                there = (height(q, bc)[0] > least[low] - 1e-3) & (np.linalg.norm(q - Y[low], axis=1) < REACH)
+                low = np.nonzero(low)[0][there]
+                goal[low], hold[low] = q[there], 1
+            if zone.any():  # its height over the skin turns with it
+                deg = np.maximum(np.asarray(A.sum(1)).ravel(), 1)[:, None]
+                way = np.einsum("nij,nj->ni", rotations(X, Y, E), b["n"] * h0[:, None]) - b["n"] * h0[:, None]
+                for _ in range(4):
+                    way = 0.5 * way + 0.5 * (A @ way) / deg
+                Y += way * (zone * np.clip(1.5 - np.abs(h0) / 0.01, 0, 1) * (hold == 0))[:, None]
         # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
         close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], DRAPE_TIGHT
         share = DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1) if not jewel and len(close) else 0
@@ -1911,7 +1952,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     chest, butt = extra if isinstance(extra, tuple) else (extra, 0.0)
     for room, tips in ((chest, None), (butt, R.butt_tips(bt) if butt else None)):
         if room:
-            chest_room(Y, bt, room, shown or [tgt], lab, rig, A, E, weight, inv[F] if len(E) else None, tips)
+            chest_room(Y, bt, room, shown or [tgt], lab, rig, A, E, np.maximum(weight, zone), inv[F] if len(E) else None, tips)
     pieces = chest_pieces(Y, bt) if shift else []
     if pieces:
         shift_pieces(Y, bt, shift, pieces)

@@ -235,7 +235,7 @@ _SHAPE = {}
 
 def forget_bodies():
     """Empty every cache that holds body shapes (a body was read again from a changed body file)."""
-    for c in (_SHAPE, _FIELD, _SURF, _SUV, _BSKIN, _TREES, _TIPS, _CORR, _TRIS):
+    for c in (_SHAPE, _FIELD, _SURF, _SUV, _SPAN, _BSKIN, _TREES, _TIPS, _CORR, _TRIS):
         c.clear()
 
 
@@ -670,6 +670,8 @@ _SURF = {}
 
 def surface(paths):
     """(positions, unit normals, triangles, kd-tree of triangle centres) of a body's LOD 1 surface, cached."""
+    if paths not in _SURF and paths.endswith("|span"):
+        _SURF[paths], _SUV[paths] = _span(paths[:-5]), surface_uv(paths[:-5])
     if paths not in _SURF:
         Ps, Ns, Fs, UVs, part, keys, o = [], [], [], [], [], [], 0
         for key, d, j, b, pr, P, extra in body_prims(paths):
@@ -691,6 +693,92 @@ def surface(paths):
 
 
 _SUV = {}
+SPAN_GAP, SPAN_AREA = 0.008, 0.001  # m, m2: a body with this much skin of the chest this close to skin facing it (closed) gets a sheet across it
+SPAN_EASE = 0.08  # m: so far round the sheet (in full up to a third of it) cloth hangs from the breasts, the skin doesn't lead it
+SPAN_BALL, SPAN_GRID = 0.015, 0.003  # m: the sheet is what a ball of this radius touches; the grid its places are worked out on
+_SPAN = {}
+
+
+def _front(tgt):
+    """The chest of a body (not the arms, the back): vertex numbers of its surface."""
+    P, tips = surface(tgt)[0], breast_tips(tgt)
+    k = np.linalg.norm(P[:, None] - tips[None], axis=2).min(1) < 0.15
+    return np.nonzero(k & (np.abs(P[:, 0]) < np.abs(tips[:, 0]).max() + 0.05) & (P[:, 2] < 0.02))[0]
+
+
+def spanned(tgt):
+    """The shape a garment is carried onto: the body itself, or, where its breasts press against each other (Ishtar: 43 cm2
+    of closed skin; EBBP 5, Angel 1), tgt + '|span': cloth can't follow the skin into a crease it has no room in (3 mm
+    over the one breast is inside the other)."""
+    if tgt not in _SPAN:
+        P, N, F, _ = surface(tgt)
+        k = _front(tgt)
+        i, j = k[cKDTree(P[k]).query_pairs(SPAN_GAP, output_type="ndarray")].reshape(-1, 2).T
+        d = P[j] - P[i]
+        # facing each other (or the one inside the other), not side by side
+        along = np.minimum(np.abs((d * N[i]).sum(1)), np.abs((d * N[j]).sum(1)))
+        ok = ((N[i] * N[j]).sum(1) < -0.3) & (along > 0.5 * np.linalg.norm(d, axis=1))
+        shut = np.zeros(len(P), bool)
+        shut[i[ok]] = shut[j[ok]] = True
+        f = F[shut[F].all(1)]
+        area = 0.5 * np.linalg.norm(np.cross(P[f[:, 1]] - P[f[:, 0]], P[f[:, 2]] - P[f[:, 0]]), axis=1).sum()
+        _SPAN[tgt] = tgt + "|span" if area > SPAN_AREA and not body_opt(tgt, "shells") else tgt  # (shells: their hull does it)
+    return _SPAN[tgt]
+
+
+def span_zone(tgt, Q):
+    """How much points Q on the sheet of body tgt + '|span' (or round it) lie where the cloth spans the crease (0 .. 1)."""
+    tree = cKDTree(surface(tgt + "|span")[0])
+    return _SPAN[tgt, "zone"][tree.query(Q)[1]]
+
+
+def _span(tgt):
+    """surface(tgt) with a sheet across the creases of the chest: skin a ball of SPAN_BALL can't touch from outside lies
+    where the ball does. The same vertices and triangles, spread evenly over the sheet."""
+    from scipy.sparse import coo_matrix, diags
+    from scipy.sparse.csgraph import connected_components, dijkstra
+    from scipy.sparse.linalg import spsolve
+
+    P, N, F, _ = surface(tgt)
+    front = _front(tgt)
+    lo, hi = P[front].min(0) - 2 * SPAN_BALL, P[front].max(0) + 2 * SPAN_BALL
+    G = np.stack(np.meshgrid(*[np.arange(a, b, SPAN_GRID) for a, b in zip(lo, hi)], indexing="ij"), -1).reshape(-1, 3)
+    G = G[np.abs(cKDTree(P).query(G, distance_upper_bound=2 * SPAN_BALL)[0] - SPAN_BALL) < 3 * SPAN_GRID]
+    h, q, n = skin_height(G, tgt)
+    k = np.abs(h - SPAN_BALL) < SPAN_GRID
+    balls = q[k] + n[k] * SPAN_BALL
+    balls = balls[skin_height(balls, tgt)[0] > SPAN_BALL - 1e-4]  # where the ball's middle can be
+    ij = cKDTree(balls).query_pairs(2 * SPAN_GRID, output_type="ndarray")
+    lab = connected_components(coo_matrix((np.ones(len(ij)), ij.T), shape=(len(balls),) * 2), directed=False)[1]
+    balls = cKDTree(balls[lab == np.bincount(lab).argmax()])  # (not in a pocket behind the crease)
+    _, one, inv = np.unique(np.round(P / 1e-5).astype(np.int64), axis=0, return_index=True, return_inverse=True)
+    inv, n = inv.ravel(), len(one)
+    free = np.zeros(n, bool)
+    free[inv[front[balls.query(P[front])[0] > SPAN_BALL + 0.001]]] = True
+    W = inv[F]
+    i, j = np.vstack([W[:, [0, 1]], W[:, [1, 2]], W[:, [2, 0]]]).T
+    A = (coo_matrix((np.ones(2 * len(i)), (np.r_[i, j], np.r_[j, i])), shape=(n, n)).tocsr() > 0).astype(float)
+    lab = connected_components(A.multiply(free).multiply(free[:, None]), directed=False)[1]
+    free &= np.bincount(lab)[lab] > 30  # (not a dent beside a nipple)
+    i, j = A.nonzero()
+    way = coo_matrix((np.linalg.norm(P[one][i] - P[one][j], axis=1), (i, j)), shape=(n, n)).tocsr()
+    way = dijkstra(way, indices=np.nonzero(free)[0], limit=SPAN_EASE, min_only=True) if free.any() else np.full(n, np.inf)
+    _SPAN[tgt, "zone"] = np.clip(1.5 - 1.5 * way / SPAN_EASE, 0, 1)[inv]
+    M = (diags(np.asarray(A.sum(1)).ravel()) - A).tocsr()[free]
+    # each one in the middle of its neighbours, then onto the ball next to it
+    Q = P[one].copy()
+    Q[free] = spsolve(M[:, free].tocsc(), -(M[:, ~free] @ Q[~free]))
+    d, k = balls.query(Q[free])
+    c = balls.data[k]
+    Q[free] = c + (Q[free] - c) * (SPAN_BALL / np.maximum(d, 1e-9))[:, None]
+    m = np.cross(Q[W[:, 1]] - Q[W[:, 0]], Q[W[:, 2]] - Q[W[:, 0]])
+    Nw = np.zeros((n, 3))
+    for c in range(3):
+        np.add.at(Nw, W[:, c], m)
+    Nw /= np.maximum(np.linalg.norm(Nw, axis=1, keepdims=True), 1e-12)
+    near = free | (A @ free > 0)
+    Q, N = np.where(free[inv, None], Q[inv], P), np.where(near[inv, None], Nw[inv], N)
+    return Q, N, F, cKDTree(Q[F].mean(1))
 
 
 def surface_uv(paths):
