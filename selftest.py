@@ -344,7 +344,7 @@ def check_held(core):
     files = ["r\\Vanilla\\Dress.archive", "r\\Jacket (Fem and Male)\\Jacket.archive"]
     assert core.choose_archives(files, "r", lambda m: None) == sorted(files)
     for folders, want, why in (
-        (("Big Vanilla", "Small Vanilla", "Vanilla"), "Vanilla", "the first that fits (also there: Big Vanilla, Small Vanilla)"),
+        (("Big Vanilla", "Small Vanilla", "Vanilla"), "Vanilla", "the only one for vanilla"),  # the other two are bodies of their own
         (("EBB", "Vanilla"), "Vanilla", "the only one for vanilla"),
         (("MaleV", "Woman"), "Woman", "the first that fits (also there: MaleV)"),
     ):
