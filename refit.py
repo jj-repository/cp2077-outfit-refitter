@@ -418,7 +418,9 @@ def nipple_room(tgt):
 # the push looks 0.2 mm further than crossings() (6 mm): saving rounds the positions, and an inner layer point right at
 # the border then counts where it did not before (Pt5 on Angel: 4 points at 5.996 mm, the jacket left 0.6 mm under them)
 LAYER_REACH = 0.0062
-LAYER_EDGE = 2  # mesh rings
+LAYER_EDGE = 1  # mesh rings
+LAYER_NEAR = 3  # inner vertices: what the author had under the nearest ones lies under the inner layer (the highest within
+# LAYER_REACH took in the Pt28 coat beside the steep hip pocket of its trousers: they came through it, 49 cm2 on Angel)
 TUCK_STACK = 0.003  # m: what lies over the same skin spot goes in together (layer_tuck)
 LAYER_PASSES = 12  # a lifted vertex can land over another skin spot: again until nothing moves (Pt5 jacket on Angel: 9)
 
@@ -495,7 +497,7 @@ def layer_push_mesh(Qs, Fs, inner, tgt, gap=0.001, reach=LAYER_REACH, before=Non
         h0, f0, _ = skin_height(np.vstack(before[0]), before[2])
         hb, fb, _ = skin_height(before[1], before[2])
         k = np.abs(hb) < 0.06
-        under[inv] = tops(f0, cKDTree(fb[k]), hb[k])[1] > h0
+        under[inv] = hb[k][cKDTree(fb[k]).query(f0, LAYER_NEAR)[1].reshape(len(f0), -1)].max(1) > h0
         for _ in range(LAYER_EDGE if A is not None else 0):  # ... and the edge it comes out at: lifted next to what stays, it tears
             under |= A @ under > 0
 
