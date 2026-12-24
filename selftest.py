@@ -11,8 +11,9 @@ with refits you trust (e.g. ones made by hand).
     (an author's own versions for two bodies are meant to differ). Files made by a --case may be named by their path
     in --out.
 --roundtrip TAG=OUTFIT[=MAX_MEAN_MM]: vanilla -> TAG -> vanilla, compared with the vanilla original.
---layers TAG=OUTFIT=STEM,STEM,...: garment layers (mesh stems inner -> outer): outer-layer vertices below an inner
-    layer in 1.5 (recomputed) and in the output (must be 0).
+--layers TAG=OUTFIT=STEM,STEM,...: garment layers (mesh stems inner -> outer): how much of an inner layer stands out
+    over an outer one: at most the author's own share + 1 % of the covered cloth, no patch over 1 cm2 by more than 1 mm.
+    Outer-layer vertices below an inner layer, in 1.5 (recomputed) and in the output, are printed too.
 --chest TAG=OUTFIT: garment vertices inside the body as the game shows it in clothes (must be 0).
     TAG:SHAPE=OUTFIT as if the outfit carried chest shape tag SHAPE; TAG:notop=OUTFIT a normal refit checked
     against the uncovered chest (every Angel / EVE refit clears both chest shapes).
@@ -5157,11 +5158,110 @@ def stacked(pos, end):
     return np.vstack(pos[k[0]])
 
 
+LAYER_MORE = 0.01  # the inner layer may stand out over this much more of the covered cloth than on the author's original
+LAYER_PATCH = 1e-4  # m2: ... and nowhere on a patch bigger than this by more than 1 mm
+
+
+def stands_out(orig, new, src, tgt):
+    """How much of an inner garment layer shows through the outer one. orig / new = [(inner positions, triangles), (outer
+    ...)] of the author's original on body src and of the refit on tgt. Looked at straight outwards from points spread over
+    the inner cloth: where the author has the outer cloth above it, there must be some above it now; none above but some
+    just below = it stands out. (Heights over the skin compare the two at one skin spot; between the breasts they
+    mislead: Maniekk Pt5's jacket on Angel, 7.9 cm2 that way, 0.1 really.)
+    -> dict: covered (m2), author / now (share of the covered cloth that stands out), patch (m2, the biggest one that does
+    by more than 1 mm), most (mm, 99 % of what stands out does by less), at (its middle)"""
+    import numpy as np
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+
+    import refit
+
+    def spread(P, F, step=None):  # points on the cloth, their area; step: triangles cut in 4 until no edge is longer
+        T = P[F]
+        for _ in range(6 if step else 0):
+            big = np.linalg.norm(T - np.roll(T, 1, 1), axis=2).max(1) > step
+            if not big.any():
+                break
+            a, b, c = T[big].transpose(1, 0, 2)
+            ab, bc, ca = (a + b) / 2, (b + c) / 2, (c + a) / 2
+            T = np.concatenate([T[~big]] + [np.stack(x, 1) for x in ((a, ab, ca), (ab, b, bc), (ca, bc, c), (ab, bc, ca))])
+        W = np.array([[1 / 3] * 3, [0.6, 0.2, 0.2], [0.2, 0.6, 0.2], [0.2, 0.2, 0.6]])
+        area = np.linalg.norm(np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]), axis=1) / 8
+        return np.einsum("sk,fkd->fsd", W, T).reshape(-1, 3), np.repeat(area, 4)
+
+    def look(inner, outer, cage):  # -> inner points, area, outer cloth above, how far it lies below (nan: none)
+        I, w = spread(*inner)
+        O = spread(*outer, step=0.004)[0]
+        n, tree = refit.skin_height(I.copy(), cage)[2], cKDTree(O)
+        up, down = np.zeros(len(I), bool), np.full(len(I), np.nan)
+        for s, far, done in ((1, 0.06, lambda: up), (-1, 0.015, lambda: up | ~np.isnan(down))):
+            for x in np.arange(0, far, 0.0015):
+                i = np.nonzero(~done())[0]
+                d, j = tree.query(I[i] + n[i] * s * x, distance_upper_bound=0.0025)
+                i, j = i[np.isfinite(d)], j[np.isfinite(d)]
+                h = ((O[j] - I[i]) * n[i]).sum(1)
+                if s > 0:
+                    up[i[h > 0]] = True
+                else:
+                    down[i[h <= 0]] = -h[h <= 0]
+        return I, w, up, down
+
+    _, w0, up0, down0 = look(*orig, src)
+    I, w, up, down = look(*new, tgt)
+    was = ~up0 & ~np.isnan(down0)
+    out = up0 & ~up & ~np.isnan(down)
+    far = np.nonzero(out & (down > 0.001))[0]
+    patch, at = 0.0, None
+    if len(far):
+        p = cKDTree(I[far]).query_pairs(0.006, output_type="ndarray")
+        lab = connected_components(coo_matrix((np.ones(len(p)), (p[:, 0], p[:, 1])), shape=(len(far),) * 2))[1]
+        size = np.bincount(lab, w[far])
+        patch, at = size.max(), I[far[lab == size.argmax()]].mean(0)
+    return {
+        "covered": w[up0].sum(),
+        "author": w0[was].sum() / max(w0[up0 | was].sum(), 1e-12),
+        "now": w[out].sum() / max(w[up0].sum(), 1e-12),
+        "patch": patch,
+        "most": np.percentile(down[out], 99) * 1000 if out.any() else 0.0,
+        "at": at,
+    }
+
+
+def layers_fine(s):
+    return s["now"] <= s["author"] + LAYER_MORE and s["patch"] <= LAYER_PATCH
+
+
+def pushed_through(inner, outer, cage, size=5e-4, by=0.003):
+    """inner with a patch of about `size` m2 of its front moved `by` m through the outer layer (the check on the check:
+    stands_out must see it). Beside the middle line: pushed out between the breasts it stays hidden behind the jacket.
+    None: no such place."""
+    import numpy as np
+    from scipy.spatial import cKDTree
+
+    import refit
+
+    P, F = inner[0].copy(), inner[1]
+    h, foot, n = refit.skin_height(P.copy(), cage)
+    ho, fo, _ = refit.skin_height(outer[0].copy(), cage)
+    d, j = cKDTree(fo).query(foot, k=6)
+    lies = (d[:, -1] < 0.006) & (ho[j].min(1) > h) & (P[:, 2] < 0) & (P[:, 0] > 0.04)  # (all outer points around lie over it)
+    mid = np.nonzero(lies)[0]
+    if not len(mid):
+        return None
+    mid = mid[np.argmin(np.linalg.norm(P[mid] - np.median(P[mid], 0), axis=1))]
+    k = (np.linalg.norm(P - P[mid], axis=1) < (size / np.pi) ** 0.5) & (n @ n[mid] > 0.5)
+    P[k] += n[k] * (ho[j[k]].max(1) - h[k]).clip(0)[:, None] + n[k] * by
+    return P, F
+
+
 def layer_test(core, wk, game, spec, run_case, seen, barch, log, fails):
     """--layers TAG=OUTFIT=STEM,STEM,...: refit a vanilla outfit with garment layers (stems inner -> outer, e.g.
-    casual_pt5_top,casual_pt5_top1,casual_pt5_jacket) and count outer-layer vertices below an inner layer: in the
-    1.5 refit (move() alone, recomputed from the original) and in the output (expected 0). Also how far each
-    garment moved compared with 1.5 (innermost: unchanged)."""
+    casual_pt5_top,casual_pt5_top1,casual_pt5_jacket) and measure how much of an inner layer stands out over an outer
+    one that covers it on the original (stands_out; limits LAYER_MORE, LAYER_PATCH; a patch pushed through on purpose must
+    be seen). Printed too: outer-layer vertices below an inner layer, in the 1.5 refit (move() alone, recomputed from the
+    original) and in the output (no verdict: what the author put under the inner layer stays there, his own versions have
+    hundreds), and how far each garment moved compared with 1.5 (innermost: unchanged)."""
     import numpy as np
     import refit
 
@@ -5196,21 +5296,52 @@ def layer_test(core, wk, game, spec, run_case, seen, barch, log, fails):
                 "  %-28s vs 1.5: moved max %.2f mm, mean %.3f mm, %d verts > 0.1 mm; median height over the skin "
                 "%.1f -> %.1f mm" % (s, d.max(), d.mean(), (d > 0.1).sum(), h(b), h(n))
             )
+        def cloth(part, end):  # (positions, triangles) of a mesh's LOD 1, from the files positions() exported
+            k = [g for g in glob.glob(os.path.join(work, part, "glb", "**", "*.glb"), recursive=True)
+                 if os.path.basename(os.path.dirname(g)).endswith(end)]
+            assert len(k) == 1, (end, k)
+            d, j, b = refit.load(k[0])
+            Ps, Fs, n = [], [], 0
+            for m in j["meshes"]:
+                for p in m["primitives"] if refit.lod_of(m.get("name")) == 1 else ():
+                    Ps.append(refit.read(d, j, b, p["attributes"]["POSITION"])[:, :3].astype(float))
+                    Fs.append(refit.read_index(d, j, b, p["indices"]).reshape(-1, 3) + n)
+                    n += len(Ps[-1])
+            return np.vstack(Ps), np.vstack(Fs)
+
+        was = [cloth("p_src", s + "_w_base_body.mesh") for s in stems]
+        now = [cloth("p_out", s + "_w_%s.mesh" % xl) for s in stems]
         bad = 0
         for i in range(len(stems)):
             for o in range(i + 1, len(stems)):
                 c0, b0 = refit.crossings(old[i], old[o], cages[tag])
                 c1, b1 = refit.crossings(new[i], new[o], cages[tag])
-                bad += b1
+                s = stands_out((was[i], was[o]), (now[i], now[o]), cages["vanilla"], cages[tag])
+                push = pushed_through(now[i], now[o], cages[tag]) if s["covered"] else None
+                blind = push and layers_fine(stands_out((was[i], was[o]), (push, now[o]), cages["vanilla"], cages[tag]))
+                fine = push and layers_fine(s) and not blind
+                bad += not fine
                 log(
                     "  %s over %s: below the inner layer in 1.5 %d of %d (%.1f%%), in 1.6 %d of %d"
                     % (stems[o], stems[i], b0, c0, 100.0 * b0 / max(c0, 1), b1, c1)
                 )
+                if not push:
+                    log("    RED  nothing to measure: %s covers %s nowhere %s" % (
+                        stems[o], stems[i], "in front, beside the middle" if s["covered"] else "on the original"))
+                    continue
+                log(
+                    "    %s %s stands out over it on %.2f %% of the %.0f cm2 it covers (author %.2f, limit %.2f), 99 %% of that by "
+                    "less than %.1f mm; biggest patch over 1 mm %.2f cm2 (limit %.1f)%s%s"
+                    % ("OK  " if fine else "RED ", stems[i], 100 * s["now"], s["covered"] * 1e4, 100 * s["author"],
+                       100 * (s["author"] + LAYER_MORE), s["most"], s["patch"] * 1e4, LAYER_PATCH * 1e4,
+                       "" if s["at"] is None else " at x %+.0f cm, %.0f cm up" % (s["at"][0] * 100, s["at"][1] * 100),
+                       "; THE CHECK IS BLIND: 5 cm2 pushed 3 mm through is not seen" if blind else "")
+                )
         if not ok or bad:
-            log("FAIL: garment layers still cross (or were not found)")
+            log("FAIL: garment layers come through each other (or were not found)")
             fails.append("layers " + os.path.basename(inp))
         else:
-            log("  garment layers OK: no outer layer below an inner one")
+            log("  garment layers OK: no inner layer comes through an outer one")
     finally:
         shutil.rmtree(work, ignore_errors=True)
 
