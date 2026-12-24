@@ -135,9 +135,19 @@ def run(src, tgt, female=True):
         np.percentile(err[led], 95) < 0.5
         and order <= 0.02 * len(A)
         and (ha < 0).sum() == 0,
-        "height error median %.2f / 95 %% %.2f mm, lower layer above upper at %d of %d vertices, inside %d"
-        % (np.median(err[led]), np.percentile(err[led], 95), order, len(A), (ha < 0).sum()),
+        "height error median %.2f / 95 %% %.2f mm (%d vertices the skin leads; all: %.2f / %.2f), lower layer above upper at %d of %d vertices, inside %d"
+        % (np.median(err[led]), np.percentile(err[led], 95), led.sum(), np.median(err), np.percentile(err, 95), order, len(A), (ha < 0).sum()),
     )
+    if not led.all():
+        # the others hang across the crease: over the sheet there (refit.spanned) not closer than made, and not further off
+        # than hanging cloth may lie (fit2.SPAN_LOW)
+        off = (fit2.height(Q0a, R.spanned(tgt))[0] * mm - h0a)[~led]
+        add(
+            "cloth across a closed crease lies on the sheet",
+            off.min() > -1 and np.percentile(off, 95) < fit2.SPAN_LOW * mm,
+            "%d hanging vertices, height over the sheet against their own: lowest %.2f, median %+.2f, 95 %% %+.2f, highest %+.2f mm (limits -1, 95 %% %+.0f)"
+            % (len(off), off.min(), np.median(off), np.percentile(off, 95), off.max(), fit2.SPAN_LOW * mm),
+        )
     # 2b. laid across the dips (fit2.drape) it bridges them: no closer than it was, not standing off, in the same order
     (Qa, Qb), info = fit2.fit([A, B], [Fc, Fc], src, tgt)
     hl, hu = fit2.height(Qa, tgt)[0] * mm, fit2.height(Qb, tgt)[0] * mm
@@ -160,8 +170,8 @@ def run(src, tgt, female=True):
     add(
         "second skin (1 mm) stays at its height",
         np.percentile(hs, 1) > 0.5 and abs(np.median(hs[led]) - 1.0) < 0.2,
-        "height over the target: 1 %% %.2f, median %.2f, 99 %% %.2f mm"
-        % (np.percentile(hs, 1), *np.percentile(hs[led], [50, 99])),
+        "height over the target: 1 %% %.2f, median %.2f, 99 %% %.2f mm (%d vertices the skin leads; all: median %.2f, 99 %% %.2f)"
+        % (np.percentile(hs, 1), *np.percentile(hs[led], [50, 99]), led.sum(), *np.percentile(hs, [50, 99])),
     )
 
     # 2a. tattoos (2.1: fishnet stocking band streaky on Angel / EVE): V's tattoo / scar layers sit up to 5 mm over the
@@ -239,8 +249,10 @@ def run(src, tgt, female=True):
             ex = val / mm if tips is None else (0.0, val / mm)
             (Xa, Xb), _ = fit2.fit([A, B], [Fc, Fc], src, tgt, extra=ex)
             hx = fit2.height(Xa, tgt)[0]
-            # (cloth that hangs across a closed crease moves by it; its height over the skin below changes by less)
-            rise = np.where(_led(A, src, tgt), hx - fit2.height(Qa, tgt)[0], np.sign(val) * np.linalg.norm(Xa - Qa, axis=1))[full] * mm
+            # (cloth that hangs across a closed crease moves by it along the sheet's normal; its height over the skin below
+            # changes by less)
+            out = ((Xa - Qa) * fit2.height(Qa, R.spanned(tgt))[2]).sum(1)
+            rise = np.where(_led(A, src, tgt), hx - fit2.height(Qa, tgt)[0], out)[full] * mm
             outside = np.linalg.norm(Xa - Qa, axis=1)[out0].max() * mm if out0.any() else 0.0
             order2 = int((fit2.height(Xb, tgt)[0] < hx).sum())
             f1 = _flips(A, Xa, Fc)
@@ -736,8 +748,8 @@ def run(src, tgt, female=True):
     add(
         "a soft garment on one bone is not rigid",
         info1["rigid"] == 0 and (ho < 0).sum() == 0 and np.percentile(np.abs(ho - h0a)[led], 95) < 0.5,
-        "%d rigid part(s), inside %d of %d, height error 95 %% %.2f mm"
-        % (info1["rigid"], (ho < 0).sum(), len(A), np.percentile(np.abs(ho - h0a)[led], 95)),
+        "%d rigid part(s), inside %d of %d, height error 95 %% %.2f mm (%d vertices the skin leads; all: %.2f)"
+        % (info1["rigid"], (ho < 0).sum(), len(A), np.percentile(np.abs(ho - h0a)[led], 95), led.sum(), np.percentile(np.abs(ho - h0a), 95)),
     )
 
     if female:
