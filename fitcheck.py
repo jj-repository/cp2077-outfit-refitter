@@ -858,26 +858,45 @@ def run(src, tgt, female=True):
             "%d vertices lifted up to %.1f mm, edge lengths off by up to %.0f %%" % (len(Pp), np.linalg.norm(Q1 - Q0, axis=1).max() * mm, 100 * off.max()),
         )
         # ... and two layers half a millimetre apart rise together: the order of a seam's two sides (2 mm mesh, the upper one
-        # shifted by half a mesh) stays, wherever the layer ends or its height changes under them
+        # shifted by half a mesh) stays, wherever the layer ends or its height changes under them. On patches all over the
+        # target's own skin (not around the fitted suit's vertices: those move with every change of the fit, and each version
+        # was judged on other patches), as two parts of a garment, with their triangles, as a refit lifts them. The limit holds
+        # for every single patch: over all of them together one torn seam is lost. Out of order = a vertex of the lower
+        # one on the outer side of the four upper ones around it, not by their heights over the skin: in the groove of the
+        # spine those belong to its two sides (Angel: 110 places of a patch by height, 1 by the layers themselves). Places
+        # less than half that far apart before the lift don't count: in the crotch the patch folds over itself and is out of
+        # order from the start (EBB: 7304 of the 7600 places found by height on 274 patches were so before the lift)
         gx, gy = [g.ravel() for g in np.meshgrid(np.arange(-20, 21) * 0.002, np.arange(-20, 21) * 0.002, indexing="ij")]
-        lo = hi2 = 0
-        for c in np.nonzero((Qi[:, 1] > 0.9) & (Qi[:, 1] < 1.4))[0][::150]:
-            q, n = (v[0] for v in fit2.height(Qi[[c]], fit2.base(tgt))[1:3])
-            t1 = fit2._unit(np.cross(n, [0.0, 1.0, 0.0]))
-            Ys = []
-            for h, off in ((0.0020, 0.0), (0.0025, 0.001)):
-                _, qs, ns, _ = fit2.height(q + (gx + off)[:, None] * t1 + (gy + off)[:, None] * np.cross(n, t1) + 0.002 * n, fit2.base(tgt))
-                Ys.append(qs + ns * h)
-            Y = np.vstack(Ys)
-            d2, near = fit2.cKDTree(Ys[1]).query(Ys[0], k=4)
-            fit2.ink_lift(Y, None, ink, fit2.base(tgt), np.repeat([0.0010, 0.0011], len(gx)), np.ones(len(Y), bool))
-            h = fit2.height(Y, fit2.base(tgt))[0]
-            lo, hi2 = lo + (d2 < 0.002).sum(), hi2 + ((h[: len(gx), None] > h[len(gx) :][near]) & (d2 < 0.002)).sum()
-        add(
-            "two layers keep their order over the tattoo layer",
-            hi2 <= 0.004 * lo,
-            "0.5 mm apart: the lower one passes the upper one at %d of %d places" % (hi2, lo),
-        )
+        g = np.arange(len(gx)).reshape(41, 41)
+        quad = np.stack([g[:-1, :-1], g[1:, :-1], g[1:, 1:], g[:-1, 1:]], -1).reshape(-1, 4)
+        half = np.vstack([quad[:, [0, 1, 2]], quad[:, [0, 2, 3]]])
+        Fl, part = np.vstack([half, half + len(gx)]), np.repeat([0, 1], len(gx))
+        mid, cell = g[1:, 1:].ravel(), quad + len(gx)
+        Al = fit2.laplacian(2 * len(gx), np.unique(np.sort(np.vstack([Fl[:, [0, 1]], Fl[:, [1, 2]], Fl[:, [2, 0]]]), axis=1), axis=0))[1]
+        bt = fit2.base(tgt)
+        Pt = R.surface(bt)[0]
+        Pt = Pt[(Pt[:, 1] > 0.9) & (Pt[:, 1] < 1.4)]
+        for first in range(3):
+            swaps, seen = [], []
+            for c in Pt[first * len(Pt) // 105 :: len(Pt) // 35]:
+                q, n = (v[0] for v in fit2.height(c[None], bt)[1:3])
+                t1 = fit2._unit(np.cross(n, [0.0, 1.0, 0.0]))
+                Ys = []
+                for h, off in ((0.0020, 0.0), (0.0025, 0.001)):
+                    _, qs, ns, _ = fit2.height(q + (gx + off)[:, None] * t1 + (gy + off)[:, None] * np.cross(n, t1) + 0.002 * n, bt)
+                    Ys.append(qs + ns * h)
+                Y = np.vstack(Ys)
+                over = lambda C: ((Y[mid] - C.mean(1)) * fit2._unit(np.cross(C[:, 2] - C[:, 0], C[:, 3] - C[:, 1]))).sum(1)
+                m = over(Y[cell]) < -0.00025
+                fit2.ink_lift(Y, Al, ink, bt, np.repeat([0.0010, 0.0011], len(gx)), np.ones(len(Y), bool), lab=part, Fw=Fl)
+                seen.append(m.mean())
+                swaps.append(((over(Y[cell]) > 0) & m).sum() / max(1, m.sum()))
+            add(
+                "two layers keep their order over the tattoo layer (patches %d)" % (first + 1),
+                max(swaps) <= 0.004 and np.mean(seen) > 0.5,
+                "0.5 mm apart, %d patches: the lower one passes the upper one at %.2f %% of the places of the worst patch, too many on %d patches; "
+                "%.0f %% of all places count" % (len(swaps), 100 * max(swaps), sum(x > 0.004 for x in swaps), 100 * np.mean(seen)),
+            )
         # ... and however often one fit lifts (clear, unfold, follow, attach), no vertex rises more than INK_MOVE in all
         Y, rise = Qi.copy(), np.zeros_like(Qi)
         for _ in range(2):

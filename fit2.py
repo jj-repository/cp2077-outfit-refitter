@@ -1254,26 +1254,14 @@ def face_floors(Y, Fw, shown, want, cand, authored, kept):
     return np.where(up > 5e-5, hm + up, 0.0)
 
 
-def no_turn(Y, O, Fw, A, Nx=None):
-    """Damp the move O of Y where it would turn a triangle of Fw over (O in place): around such a triangle (its vertices
-    and their neighbours) the move is halved, 3 times, then dropped there (the crease rule of chest_room). Nx: the
-    triangles' original normals: a triangle the fit already rotated far (a fold) must not turn against those either."""
-    if Fw is None or A is None or not len(Fw):
-        return O
-    n0 = np.cross(Y[Fw[:, 1]] - Y[Fw[:, 0]], Y[Fw[:, 2]] - Y[Fw[:, 0]])
-    for r in range(10):
-        Z = Y + O
-        n1 = np.cross(Z[Fw[:, 1]] - Z[Fw[:, 0]], Z[Fw[:, 2]] - Z[Fw[:, 0]])
-        new = (n0 * n1).sum(1) < 0
-        if Nx is not None:
-            new |= ((Nx * n1).sum(1) < 0) & ((Nx * n0).sum(1) >= 0)
-        if not new.any():
-            break
-        m = np.zeros(len(Y))
-        m[Fw[new].ravel()] = 1
-        m = np.maximum(m, (A @ m > 0).astype(float))
-        O *= (1 - (0.5 if r < 3 else 1.0) * m)[:, None]
-    return O
+def turned(Y, O, Fw, Nx=None):
+    """Which triangles of Fw the move O of Y turns over. Nx: the triangles' original normals: a triangle the fit already
+    rotated far (a fold) must not turn against those either."""
+    n0, n1 = (np.cross(Z[Fw[:, 1]] - Z[Fw[:, 0]], Z[Fw[:, 2]] - Z[Fw[:, 0]]) for Z in (Y, Y + O))
+    new = (n0 * n1).sum(1) < 0
+    if Nx is not None:
+        new |= ((Nx * n1).sum(1) < 0) & ((Nx * n0).sum(1) >= 0)
+    return new
 
 
 def hill(v, foot, h, slope):
@@ -1313,8 +1301,9 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
     this layer's. The chest is cleared like the rest: the character creator's default breast size shows the layer's
     base shape, no morph (female_cco 'breast': defaultIndex 1 'Default', morph None), and that sits on the default
     chest (vanilla 1 - 2 mm, Solo's own 0.5 - 3 mm: Solo's Pt5 top had 35 % of its surface left under it).
-    Fw (welded triangles): where a lift would turn a triangle over, it is damped there (no_turn, INK_BRAKE around it):
+    Fw (welded triangles): where a lift would turn a triangle over, it is damped there (held, INK_BRAKE around it):
     the crotch of a bodysuit hugging the skin (EBB, Angel) turned, and the unfold dragged it to 5.5x stretch.
+    A: not used (the brake looks at the skin around a spot, not at the mesh); kept for the callers.
     rise: how far earlier lifts of the same fit moved each vertex (updated): INK_MOVE caps the sum. Capped per call only, a
     vertex at a layer's rim rose 4 mm in each (Maniekk Pt5 top1 on EBB: 8 mm at the collar, stretch 3.5 -> 5.5x)."""
 
@@ -1407,7 +1396,7 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
             d[m] = np.stack([np.bincount(D.row, w * S[D.col, k], len(m)) for k in range(3)], 1) / np.bincount(D.row, w * n[D.col], len(m)).clip(1e-9)[:, None]
         return d
 
-    def held(O, fo, hs):  # O damped where it would turn a triangle, less and less around it
+    def held(O, fo, hs, done):  # O damped where it would turn a triangle, less and less around it (done: the lifts so far)
         # in all at most INK_MOVE per vertex: a stack lifted pass after pass by an inner part that stays under the
         # layer (Maniekk Pt5 pants' waistband on EBB: a seam stack 7 mm up, stretch 3.3x)
         D = Y + O - Y0 + rise
@@ -1420,14 +1409,24 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         # of its own since with_legs, which took the lift away: Angel, 372 of 2826 vertices left in the tattoo layer)
         low_h = lambda Z: np.min([shown_height(Z, sh)[0] for sh in shown or [bt]], axis=0)
         O0, mag = O.copy(), np.linalg.norm(O, axis=1)
-        O[mv[low_h(Y[mv] + O[mv]) < low_h(Y[mv]) - 0.0001]] = 0
-        cut = mag - np.linalg.norm(no_turn(Y, O, Fw, A, Nx), axis=1)
-        if (cut > 1e-6).any():
-            top = mag.max()
-            low_to = top - hill(np.where(cut > 1e-6, top - mag + cut, 0.0), fo, hs, INK_BRAKE)
-            O = O0 * (np.minimum(mag, low_to) / np.maximum(mag, 1e-9))[:, None]
-        else:
-            O = O0
+        stay = np.zeros(len(Y), bool)
+        stay[mv[low_h(Y[mv] + O[mv]) < low_h(Y[mv]) - 0.0001]] = True
+        # nor does it turn a triangle over: its corners rise half as far, after 3 times no further, and what lies around them
+        # less and less. The brake counts from these corners alone and holds the whole lift, like the hill. Cut vertex
+        # by vertex first, it held 1700 vertices for 80 such triangles (each cliff turned the next ones: TYO-07 top on EVE),
+        # and on each pass's own part it let the vertices beside a held one climb again in every pass, until the lower
+        # of two layers passed the upper one
+        most = done + np.where(stay, 0.0, mag)  # how far each vertex may rise in all
+        top = (done + mag).max()
+        for r in range(10):
+            if stay.any():
+                low_to = top - hill(np.where(stay, top - most, 0.0), fo, hs, INK_BRAKE)
+                O = O0 * (np.clip(low_to - done, 0, mag) / np.maximum(mag, 1e-9))[:, None]
+            k = [] if Fw is None else np.unique(Fw[turned(Y, O, Fw, Nx)])
+            if not len(k):
+                break
+            stay[k] = True
+            most[k] = done[k] + np.linalg.norm(O[k], axis=1) * (0.5 if r < 3 else 0.0)
         return whole_pieces(O)
 
     def whole_pieces(O):  # hard parts and small loose pieces (a buckle, a heart) keep their shape: moved as one, by the
@@ -1452,7 +1451,7 @@ def ink_lift(Y, A, ink, bt, want, free, whole=False, lab=None, rigid=(), Fw=None
         need = hill(hill(done + need, fo, hs, INK_SLOPE), Y, hs, INK_SLOPE) - done
         if not (need > 5e-5).any():
             break
-        Y += held(whole_pieces(out(need, ns) * need[:, None]), fo, hs)
+        Y += held(whole_pieces(out(need, ns) * need[:, None]), fo, hs, done)
     rise += Y - Y0
 
 
