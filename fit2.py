@@ -955,24 +955,29 @@ def attach(X, Y, E, Pa, Da):
     return int(m.sum())
 
 
-def guard(X, Y0, Y1, F, h0, shown, base_spec):
+def stretch(X, Y, F, held=None):
+    """The worst edge length ratio of Y against X (edges over 0.1 mm; not those between two `held` vertices)."""
+    Ed = _uniq(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1))
+    Ed = Ed if held is None else Ed[~held[Ed].all(1)]
+    l0, l1 = (np.linalg.norm(Q[Ed[:, 0]] - Q[Ed[:, 1]], axis=1) for Q in (X, Y))
+    return float((l1[l0 > 1e-4] / l0[l0 > 1e-4]).max(initial=0))
+
+
+def guard(X, Y0, Y1, F, h0, shown, base_spec, worst=0.0, held=None):
     """Is the fit Y1 at least as good as Y0 on every measure (shown: every body shape the game can show there)?
     As the int1 review measures (angmetrics) with its tolerances: inside % (vertices over 0.1 mm inside a shape)
     +0.01 points, lowest height -0.05 mm, worst edge stretch (edges over 0.1 mm) +0.01x, turned triangles;
-    and fit2.report's layer flips. No vertex near the skin (under KEEP) more than 0.5 mm closer to it."""
+    and fit2.report's layer flips. No vertex near the skin (under KEEP) more than 0.5 mm closer to it.
+    worst: an edge stretch that is accepted anyway (what the fit had before drape calmed it). held: vertices that go where a hard part
+    is; what lies between two of them stretches as that part does, no more."""
     hs0 = np.min([shown_height(Y0, s)[0] for s in shown], axis=0)
     hs1 = np.min([shown_height(Y1, s)[0] for s in shown], axis=0)
     if (hs1 < -1e-4).mean() * 100 > (hs0 < -1e-4).mean() * 100 + 0.01 or hs1.min() < hs0.min() - 5e-5:
         return False
     if F is not None and len(F):
-        Ed = _uniq(np.sort(np.vstack([F[:, [0, 1]], F[:, [1, 2]], F[:, [2, 0]]]), 1))
-        l0 = np.linalg.norm(X[Ed[:, 0]] - X[Ed[:, 1]], axis=1)
-        Ed, l0 = Ed[l0 > 1e-4], l0[l0 > 1e-4]
-        q0 = np.linalg.norm(Y0[Ed[:, 0]] - Y0[Ed[:, 1]], axis=1) / l0
-        q1 = np.linalg.norm(Y1[Ed[:, 0]] - Y1[Ed[:, 1]], axis=1) / l0
         # the worst stretch: may rise by 0.01x (a buckle stretching a little to stay on both straps), or freely up to
         # STRETCH_OK (a strap held on its hard part on Solo 2.0: 1.10x -> 1.22x)
-        if q1.max() > max(q0.max() + 0.01, STRETCH_OK):
+        if stretch(X, Y1, F, held) > max(stretch(X, Y0, F, held) + 0.01, STRETCH_OK, worst):
             return False
     r0 = report([X], [Y0], [F] if F is not None else None, [h0], shown)
     r1 = report([X], [Y1], [F] if F is not None else None, [h0], shown)
@@ -982,7 +987,7 @@ def guard(X, Y0, Y1, F, h0, shown, base_spec):
     return not ((h1b < h0b - 0.0005) & (h1b < KEEP)).any()  # nothing pulled down onto the skin (pasties)
 
 
-def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None, free=None):
+def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None, free=None, worst=0.0):
     """A small piece of the mesh (under RIGID_SIZE across: a buckle, a slider, a clip) that touches a big piece follows
     it: its touching vertices keep their original offset to the big piece, the correction fading over the small piece.
     A small piece that only touches small pieces (a slider on the buckle) then follows those. Fit apart, the strap
@@ -1093,7 +1098,7 @@ def follow(X, Y, E, F=None, r=CONTACT, h0=None, hfun=None, free=None):
             ok = f1[mine[fl]].sum() <= f0[mine[fl]].sum()
         ge = mine[lab[ie[:, 0]]] | mine[lab[ie[:, 1]]]
         if ok and ge.any():
-            ok = s1[ge].max() <= s0.max() + 0.01  # the garment's worst stretch does not rise (guard's tolerance)
+            ok = s1[ge].max() <= max(s0.max() + 0.01, worst)  # the garment's worst stretch does not rise (guard's tolerance)
         if ok and oa is not None:
             go = mine[lab[oa]] | mine[lab[ob]]
             ok = o1[go].sum() <= o0[go].sum()
@@ -1753,7 +1758,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         return np.where(vis, -s, np.inf) if room else np.where(vis, s, 0).clip(0)
 
     Y = solve(X, E, target, weight, prior)
-    lab, rig = np.zeros(len(X), np.int64), []
+    lab, rig, worst = np.zeros(len(X), np.int64), [], 0.0
     A = None
     if len(E):
         A = laplacian(len(X), E)[1]
@@ -1779,7 +1784,12 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
         close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], DRAPE_TIGHT
         share = DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1) if not jewel and len(close) else 0
+        lab, rig = rigid_parts(
+            len(X), E, None if sig is None else np.vstack(sig)[first]
+        )
+        lab, rig = tiny_parts(X, lab, rig)
         if share:
+            Ys, worst = Y.copy(), stretch(X, Y, inv[F]) + 0.01
             Y += drape(X, Y, b, bc, share, short, inv[F])
             # what is hidden in the body stays hidden: it rises with the cloth beside it, but not out of the skin by itself
             k = np.nonzero(~vis & (h0 < 0))[0]
@@ -1788,11 +1798,16 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 for _ in range(3):
                     h, _, m = height(Y[k], bc)[:3]
                     Y[k] -= ((h - 0.5 * h0[k]).clip(0) * alone)[:, None] * m
+            loose = whole_parts(X, lab, rig, RIGID_SIZE)
+            for k in loose:  # a hard part or a small loose piece (a buckle, a heart) goes along as one: it isn't bent
+                Rm, t = kabsch(Ys[k], Y[k]) if len(k) > 2 else (np.eye(3), (Y[k] - Ys[k]).mean(0))
+                Y[k] = Ys[k] @ Rm.T + t
+            for _ in range(2):  # ... and up as one where it is too low now: lifted point by point later it was bent there
+                miss, n = short(Y), height(Y, bc)[2]
+                for k in loose:
+                    if miss[k].max() > 2e-4:
+                        Y[k] += miss[k].max() * _unit(n[k].mean(0)[None])
         unfold(X, Y, inv[F], A, weight * (1 - share))  # (what lies across the dips isn't held by its height any more)
-        lab, rig = rigid_parts(
-            len(X), E, None if sig is None else np.vstack(sig)[first]
-        )
-        lab, rig = tiny_parts(X, lab, rig)
         # a part with the same skin weights everywhere moves as one stiff piece in game. It is refit rigidly when
         # it is small (a button, a buckle) or when its soft fit is rigid anyway (a knife, a bag: nothing pulls it
         # out of shape). A bra hanging on one bone is neither: it must take the shape of the new chest.
@@ -1876,13 +1891,13 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     # (guard)
     Yg, hitg, riseg = Y.copy(), hit.copy(), rise.copy()
     followed = (
-        follow(X, Y, E, inv[F], h0=h0, hfun=lambda Z: np.min([shown_height(Z, sh)[0] for sh in shown or [tgt]], axis=0), free=weight == 0)
+        follow(X, Y, E, inv[F], h0=h0, hfun=lambda Z: np.min([shown_height(Z, sh)[0] for sh in shown or [tgt]], axis=0), free=weight == 0, worst=worst)
         if len(E)
         else 0
     )
     if followed:
         hit |= clr_moved(Yg, riseg)
-        if not guard(X, Yg, Y, inv[F] if len(E) else None, h0, judge or shown or [tgt], bt):
+        if not guard(X, Yg, Y, inv[F] if len(E) else None, h0, judge or shown or [tgt], bt, worst):
             Y[:], hit, rise[:], followed = Yg, hitg, riseg, 0
     held = 0
     if anchor is not None and len(E):  # judged on its own, after follow
@@ -1890,7 +1905,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         held = attach(X, Y, E, *anchor)
         if held:
             hit |= clr_moved(Yg, riseg)
-            if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt):
+            on = cKDTree(anchor[0]).query(X)[0] < ATTACH
+            if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt, worst, on):
                 Y[:], hit, rise[:], held = Yg, hitg, riseg, 0
     chest, butt = extra if isinstance(extra, tuple) else (extra, 0.0)
     for room, tips in ((chest, None), (butt, R.butt_tips(bt) if butt else None)):
