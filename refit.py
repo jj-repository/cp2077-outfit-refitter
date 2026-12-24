@@ -420,7 +420,7 @@ def nipple_room(tgt):
 LAYER_REACH = 0.0062
 LAYER_EDGE = 1  # mesh rings
 LAYER_NEAR = 3  # inner vertices: what the author had under the nearest ones lies under the inner layer (the highest within
-# LAYER_REACH took in the Pt28 coat beside the steep hip pocket of its trousers: they came through it, 49 cm2 on Angel)
+# LAYER_REACH took in the Pt28 coat beside the steep hip pocket of its trousers: they came through it, 6 cm2 on Angel)
 TUCK_STACK = 0.003  # m: what lies over the same skin spot goes in together (layer_tuck)
 LAYER_PASSES = 12  # a lifted vertex can land over another skin spot: again until nothing moves (Pt5 jacket on Angel: 9)
 
@@ -1429,6 +1429,10 @@ def refit_glb(
     anchor: (points, moves) of a hard part of the same outfit the mesh touches (fit2.attach).
     -> (vertices, pushed out of the skin, lifted over inner layers, [(LOD, new positions)], vertices that got the
     body's weights, primitives whose garment support was refit)."""
+    if ENGINE == 2:
+        import fit2
+
+        fit2.REPAIR_FOR[0] = os.path.basename(out)
     d, j, b = load(gar)
     prims = [(lod_of(m.get("name")), pr) for m in j["meshes"] for pr in m["primitives"]]
     gsk = {  # primitive id -> index of its GarmentSupport morph target

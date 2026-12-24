@@ -10,6 +10,51 @@ import fit2
 import refit as R
 
 
+def _one_tear(B, Fc, src, tgt):
+    """The skin B crosses 20 small dips (one vertex lifted by 2.2 of its shortest edges), once whole, once torn at one more
+    spot: more than 8 cm from the tear both are the same (the repair ends at 4 cm, the unfolding after it takes a few
+    vertices beside it along). -> (ok, text)"""
+    from scipy.spatial import cKDTree
+
+    Et = np.unique(np.sort(np.vstack([Fc[:, [0, 1]], Fc[:, [1, 2]], Fc[:, [2, 0]]]), axis=1), axis=0)
+    lt, short, deg = fit2.lengths(B, Et), np.full(len(B), np.inf), np.bincount(Et.ravel(), minlength=len(B))
+    np.minimum.at(short, Et.ravel(), np.repeat(lt, 2))
+    inner = np.nonzero((deg >= 5) & (short > 0.002) & (short < 0.012))[0]
+    spot = inner[np.argmin(np.linalg.norm(B[inner] - np.median(B[inner], axis=0), axis=1))]
+    dips = []
+    for i in inner[np.linalg.norm(B[inner] - B[spot], axis=1) > 0.08]:
+        if len(dips) < 20 and (not dips or np.linalg.norm(B[dips] - B[i], axis=1).min() > 0.03):
+            dips.append(i)
+    was = fit2.drape
+
+    def crossing(torn):
+        def f(X, Y, *a, **k):
+            D, (_, _, n) = was(X, Y, *a, **k), fit2.height(Y, tgt)[:3]
+            at = cKDTree(X).query(B[dips])[1]
+            D[at] = 2.2 * short[dips, None] * n[at]
+            if torn:
+                i = cKDTree(X).query(B[spot])[1]
+                D[i] += np.cross(n[i], [0, 1, 0]) * (4 * short[spot] + 0.008)
+            return D
+
+        return f
+
+    try:
+        fit2.drape = crossing(False)
+        (Qa,), _ = fit2.fit([B], [Fc], src, tgt)
+        fit2.drape = crossing(True)
+        (Qb,), _ = fit2.fit([B], [Fc], src, tgt)
+    finally:
+        fit2.drape = was
+    move = np.linalg.norm(Qb - Qa, axis=1) * 1000.0
+    far = np.linalg.norm(B - B[spot], axis=1) > 0.08
+    left = (fit2.lengths(Qb, Et) / np.maximum(lt, 1e-9))[(Et == spot).any(1)].max()
+    return len(dips) >= 10 and not (far & (move > 1)).any() and left < 3, (
+        "%d dips, moved over 1 mm by the tear: %d of %d vertices more than 8 cm from it (most %.2f mm); longest edge at the tear %.1fx"
+        % (len(dips), (far & (move > 1)).sum(), far.sum(), move[far].max(), left)
+    )
+
+
 def _part(spec, sub):
     """(positions, normals, triangles) of submesh `sub` of the full-body mesh of body spec."""
     P, N, F, _ = R.surface(spec)
@@ -158,6 +203,9 @@ def run(src, tgt, female=True):
         "against its own height: lowest 2 %% %.2f mm, median %+.2f, highest 5 %% %+.2f; lower layer above upper at %d of %d vertices, inside %d"
         % (low, off, high, (hu < hl).sum(), len(A), (hl < 0).sum()),
     )
+    # 2b2. one tear changes no more than the cloth around it (2.3: Pt5 jacket on Angel, one tear at the breastbone and the
+    #      top under it came through as far as the shoulders)
+    add("one tear is mended and changes no more than the cloth around it", *_one_tear(B, Fc, src, tgt))
     add(
         "second skin (1 mm) stays at its height",
         True,

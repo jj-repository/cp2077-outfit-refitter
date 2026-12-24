@@ -80,6 +80,8 @@ DRAPE_SEEN = 0.015  # m: a spot with no cloth on one whole side within this dist
 FACE_MOST = 0.02  # m over the skin: no higher is a triangle's corner lifted for the triangle's middle (face_floors)
 EVEN_FROM = 3.0, 0.005  # ... only in a piece with an edge longer than this many times its own length and by this many m than before the drape (measured: bodysuits up to 4.0 mm, the faulty pieces 6.4 .. 13.8 mm)
 BETWEEN = 0.04  # m: a vertex this deep "in" the body isn't hidden under the skin, it lies between two skins (a thong's string between the legs: 71 mm; hidden parts of a bodysuit: 11 .. 23 mm)
+EVEN_AREA = 0.04  # m: no further than this from such an edge is anything changed
+REPAIR_FOR = [""]  # the mesh being refit (note_repair)
 EVEN = 2.0, 1.3, 0.0003  # an edge longer than this many times its own length, and than this many times before the drape, + m, is pulled apart (even_out)
 DRAPE_EDGE = 0.012  # m: an open edge the author let stand further off isn't meant to lie on the skin (a coat's hem)
 DRAPE_CELL = DRAPE_SIZE / 6  # m: the skin's cells this is worked out in
@@ -880,25 +882,28 @@ def lengths(X, E):
 
 
 def pulled_apart(X, Y0, Y, E):
-    """Did laying the garment across the dips (Y0 -> Y) pull neighbours apart, because the skin points under them are far
+    """The edges that laying the garment across the dips (Y0 -> Y) pulled apart, because the skin points under them are far
     from each other (the ring between the cups of a chain bikini: one end over the left breast, one over the right, 1 mm
-    > 14 mm)? A bodysuit's small ones, up to 4 mm in the folds under the breasts, don't count: it stays as it is."""
+    > 14 mm). A bodysuit's small ones, up to 4 mm in the folds under the breasts, don't count: it stays as it is."""
     l1 = lengths(Y, E)
-    return bool(((l1 > EVEN_FROM[0] * lengths(X, E)) & (l1 > lengths(Y0, E) + EVEN_FROM[1])).any())
+    return np.nonzero((l1 > EVEN_FROM[0] * lengths(X, E)) & (l1 > lengths(Y0, E) + EVEN_FROM[1]))[0]
 
 
-def even_out(X, Y0, Y, E, rounds=12):
-    """The move Y0 -> Y (in place) of a garment that it pulls apart is spread evenly over the mesh around the torn edges,
-    over more and more of it until nothing is torn."""
+def even_out(X, Y0, Y, E, torn, rounds=12):
+    """Around the edges `torn` (pulled_apart) the move Y0 -> Y (in place) is spread evenly over the mesh, over more and more
+    of it until nothing is torn, but never further than EVEN_AREA from them: without that end one tear took the room
+    under the whole front of a jacket away (4 mm), and the top under it, still raised, came through. -> which vertices"""
     most = np.maximum(EVEN[0] * lengths(X, E), EVEN[1] * lengths(Y0, E)) + EVEN[2]
     Et = np.vstack([E, ties(X, E)])  # (what lies over each other goes along)
     A = laplacian(len(X), Et)[1]
+    area = cKDTree(X[np.unique(E[torn])]).query(X, distance_upper_bound=EVEN_AREA)[0] < EVEN_AREA
+    inside = area[E].all(1)
 
-    def grown(m, torn):
+    def grown(m, edges):
         m = m.copy()  # (what was evened out before grows along)
-        m[E[torn].ravel()] = 1
+        m[E[edges & inside].ravel()] = 1
         for _ in range(4):
-            m = np.maximum(m, A @ m > 0)
+            m = np.maximum(m, A @ m > 0) * area
         return m
 
     m, Y1 = np.zeros(len(X)), Y.copy()
@@ -907,11 +912,21 @@ def even_out(X, Y0, Y, E, rounds=12):
     if k.any():
         Y0 = np.where(k[:, None] > 0, solve(X, E, Y0, 1 - k, Y0), Y0)
     for _ in range(rounds):
-        torn = lengths(Y, E) > most
-        if not torn.any():
+        bad = (lengths(Y, E) > most) & inside
+        if not bad.any():
             break
-        m = grown(m, torn)
+        m = grown(m, bad)
         Y[:] = np.where(m[:, None] > 0, solve(Y0, Et, Y1, 1 - m, Y1), Y1)
+    return m > 0
+
+
+def note_repair(what, move):
+    """One line per repair into the file REPAIR_LOG names (for us, unset for players): which one, on which mesh, how many
+    vertices, the largest move in mm. A later change of a repair then needs only the pieces it touched made again."""
+    f, d = os.environ.get("REPAIR_LOG"), np.asarray(move) * 1000
+    if f and len(d) and d.max() > 0.01:
+        with open(f, "a", encoding="utf-8") as o:
+            o.write("%s\t%s\t%d\t%.1f\n" % (what, REPAIR_FOR[0], (d > 0.01).sum(), d.max()))
 
 
 def kabsch(A, B, w=None):
@@ -1303,6 +1318,7 @@ def face_floors(Y, Fw, shown, want, cand, authored, kept):
         need = (d[:, :, None] * share[None]).max(1)  # (triangles, 3)
         np.maximum.at(up, T[c].ravel(), need.ravel())
     # (a corner this high up already doesn't help: at the neck of the agent jacket one went 57 mm up over its collar)
+    note_repair("corner too high", np.where(up > 5e-5, (hm + up - np.maximum(hm, FACE_MOST)).clip(0, 1), 0.0))
     return np.where((up > 5e-5) & (hm < FACE_MOST), np.minimum(hm + up, FACE_MOST), 0.0)
 
 
@@ -1883,12 +1899,21 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 alone = np.clip((cKDTree(X[vis]).query(X[k])[0] - 0.005) / 0.015, 0, 1) if vis.any() else np.ones(len(k))
                 deep = 0.5 * h0[k]
                 if (h0[k] < -BETWEEN).any():  # only what laying it across the dips raised is taken back (the string was pushed 80 mm away)
-                    deep, torn = np.maximum(deep, height(Ys[k], bc)[0]), True
+                    deep = np.maximum(deep, height(Ys[k], bc)[0])
+                Yk = Y[k].copy()
                 for _ in range(3):
                     h, _, m = height(Y[k], bc)[:3]
                     Y[k] -= ((h - deep).clip(0) * alone)[:, None] * m
-            if torn:
-                even_out(X, Ys, Y, E)
+                if (h0[k] < -BETWEEN).any():
+                    note_repair("between two skins", np.linalg.norm(Y[k] - Yk, axis=1))
+                    l, at = lengths(Y, E), np.zeros(len(X), bool)  # (what pushing them tore)
+                    at[k[np.linalg.norm(Y[k] - Yk, axis=1) > 1e-5]] = True
+                    k = (l > EVEN[0] * lengths(X, E) + EVEN[2]) & (l > EVEN[1] * lengths(Ys, E) + EVEN[2]) & at[E].any(1)
+                    torn = np.union1d(torn, np.nonzero(k)[0])
+            if len(torn):
+                Yk = Y.copy()
+                even_out(X, Ys, Y, E, torn)
+                note_repair("pulled apart", np.linalg.norm(Y - Yk, axis=1))
             loose = whole_parts(X, lab, rig, RIGID_SIZE)
             for k in loose:  # a hard part or a small loose piece (a buckle, a heart) goes along as one: it isn't bent
                 Rm, t = kabsch(Ys[k], Y[k]) if len(k) > 2 else (np.eye(3), (Y[k] - Ys[k]).mean(0))
