@@ -695,6 +695,7 @@ def surface(paths):
 _SUV = {}
 SPAN_GAP, SPAN_AREA = 0.008, 0.001  # m, m2: a body with this much skin of the chest this close to skin facing it (closed) gets a sheet across it
 SPAN_EASE = 0.08  # m: so far round the sheet (in full up to a third of it) cloth hangs from the breasts, the skin doesn't lead it
+SPAN_DOWN = 0.02  # m: ... but not further down than this below the crease's lower end
 SPAN_BALL, SPAN_GRID = 0.015, 0.003  # m: the sheet is what a ball of this radius touches; the grid its places are worked out on
 _SPAN = {}
 
@@ -763,7 +764,10 @@ def _span(tgt):
     i, j = A.nonzero()
     way = coo_matrix((np.linalg.norm(P[one][i] - P[one][j], axis=1), (i, j)), shape=(n, n)).tocsr()
     way = dijkstra(way, indices=np.nonzero(free)[0], limit=SPAN_EASE, min_only=True) if free.any() else np.full(n, np.inf)
-    _SPAN[tgt, "zone"] = np.clip(1.5 - 1.5 * way / SPAN_EASE, 0, 1)[inv]
+    zone = np.clip(1.5 - 1.5 * way / SPAN_EASE, 0, 1)
+    if free.any():  # under the breasts the ribs lead again (a hem there hung down from the breasts, 5 cm off)
+        zone *= np.clip(1 + (P[one][:, 1] - P[one][free, 1].min()) / SPAN_DOWN, 0, 1)
+    _SPAN[tgt, "zone"] = zone[inv]
     M = (diags(np.asarray(A.sum(1)).ravel()) - A).tocsr()[free]
     # each one in the middle of its neighbours, then onto the ball next to it
     Q = P[one].copy()
