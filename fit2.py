@@ -80,6 +80,8 @@ DRAPE_SEEN = 0.015  # m: a spot with no cloth on one whole side within this dist
 FACE_MOST = 0.02  # m over the skin: no higher is a triangle's corner lifted for the triangle's middle (face_floors)
 EVEN_FROM = 3.0, 0.005  # ... only in a piece with an edge longer than this many times its own length and by this many m than before the drape (measured: bodysuits up to 4.0 mm, the faulty pieces 6.4 .. 13.8 mm)
 BETWEEN = 0.04  # m: a vertex this deep "in" the body isn't hidden under the skin, it lies between two skins (a thong's string between the legs: 71 mm; hidden parts of a bodysuit: 11 .. 23 mm)
+EVEN_LEFT = 3.0, 0.003  # ... and only when the finished cloth still has an edge this many times and this many m longer than its own (still_torn): what one sees as a tear, no gap in the numbers (measured mm over: .. 3.5, 3.2 | 3.0, 2.7 ..)
+EVEN_TURNED = 5e-4  # m2: ... or this much of it is turned over there (measured without the repair: 53 cm2, a bodysuit 11 and 7 in the cleavage | 4, 2, 1 ..)
 EVEN_AREA = 0.04  # m: no further than this from such an edge is anything changed
 REPAIR_FOR = [""]  # the mesh being refit (note_repair)
 EVEN = 2.0, 1.3, 0.0003  # an edge longer than this many times its own length, and than this many times before the drape, + m, is pulled apart (even_out)
@@ -887,6 +889,19 @@ def pulled_apart(X, Y0, Y, E):
     > 14 mm). A bodysuit's small ones, up to 4 mm in the folds under the breasts, don't count: it stays as it is."""
     l1 = lengths(Y, E)
     return np.nonzero((l1 > EVEN_FROM[0] * lengths(X, E)) & (l1 > lengths(Y0, E) + EVEN_FROM[1]))[0]
+
+
+def still_torn(X, Y, E, torn, W):
+    """Is the finished cloth Y torn, or more than EVEN_TURNED of it turned over, around the edges `torn` (W: its triangles)? Mostly the later steps pull them together by themselves; the
+    repair then only took the room between the breasts away again (Pt28 top on ebbp: 7 mm deeper for a tear that was gone)."""
+    near = cKDTree(X[np.unique(E[torn])]).query(X, distance_upper_bound=EVEN_AREA)[0] < EVEN_AREA
+    W = W[near[W].all(1)]
+    n0, n1 = (np.cross(Z[W[:, 1]] - Z[W[:, 0]], Z[W[:, 2]] - Z[W[:, 0]]) for Z in (X, Y))
+    if 0.5 * np.linalg.norm(n1, axis=1)[(n0 * n1).sum(1) < 0].sum() > EVEN_TURNED:
+        return True
+    near = near[E].all(1)
+    l0, l1 = lengths(X, E), lengths(Y, E)
+    return bool((near & (l1 > EVEN_LEFT[0] * l0) & (l1 > l0 + EVEN_LEFT[1])).any())
 
 
 def even_out(X, Y0, Y, E, torn, rounds=12):
@@ -1716,7 +1731,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
     return Ys
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None, ink=None):
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None, ink=None, mend=False):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
@@ -1730,6 +1745,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     judge: the body shapes the guard of follow / attach measures against (default: shown).
     ink: V's tattoo / scar decal layers shown on the target (refit.decal_layer) or None: every vertex keeps its original
     gap over the base game's layer (TATTOO over the source skin; INK_MIN .. INK_GAP) over them too.
+    mend: even_out where the drape pulled the cloth apart (set by the fit itself, when it ends up torn without).
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
@@ -1740,6 +1756,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     if Fs and all(f is not None for f in Fs):
         F = np.vstack([f + o for f, o in zip(Fs, np.concatenate([[0], cut]))])
     X, inv, E = weld(X0, F)
+    torn = np.zeros(0, np.int64)  # edges the drape pulled apart
     first = np.zeros(len(X), np.int64)
     first[inv[::-1]] = np.arange(len(X0))[::-1]
     bs, bt = base(src), base(tgt)
@@ -1910,7 +1927,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                     at[k[np.linalg.norm(Y[k] - Yk, axis=1) > 1e-5]] = True
                     k = (l > EVEN[0] * lengths(X, E) + EVEN[2]) & (l > EVEN[1] * lengths(Ys, E) + EVEN[2]) & at[E].any(1)
                     torn = np.union1d(torn, np.nonzero(k)[0])
-            if len(torn):
+            if mend and len(torn):
                 Yk = Y.copy()
                 even_out(X, Ys, Y, E, torn)
                 note_repair("pulled apart", np.linalg.norm(Y - Yk, axis=1))
@@ -2024,6 +2041,8 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
             on = cKDTree(anchor[0]).query(X)[0] < ATTACH
             if not guard(X, Yg, Y, inv[F], h0, judge or shown or [tgt], bt, worst, on):
                 Y[:], hit, rise[:], held = Yg, hitg, riseg, 0
+    if len(torn) and not mend and still_torn(X, Y, E, torn, inv[F]):
+        return fit(Ps, Fs, src, tgt, shown, src_shown, sig, extra, shift, deltas, slide_ok, anchor, judge, ink, True)
     chest, butt = extra if isinstance(extra, tuple) else (extra, 0.0)
     for room, tips in ((chest, None), (butt, R.butt_tips(bt) if butt else None)):
         if room:

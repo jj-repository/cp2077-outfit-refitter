@@ -13,7 +13,8 @@ import refit as R
 def _one_tear(B, Fc, src, tgt):
     """The skin B crosses 20 small dips (one vertex lifted by 2.2 of its shortest edges), once whole, once torn at one more
     spot: more than 8 cm from the tear both are the same (the repair ends at 4 cm, the unfolding after it takes a few
-    vertices beside it along). -> (ok, text)"""
+    vertices beside it along). And the repair is asked for only when the finished cloth would be torn: the later steps pull
+    most tears together (Pt28 top on ebbp lost its smooth front for one that was gone at the end). -> (ok, text)"""
     from scipy.spatial import cKDTree
 
     Et = np.unique(np.sort(np.vstack([Fc[:, [0, 1]], Fc[:, [1, 2]], Fc[:, [2, 0]]]), axis=1), axis=0)
@@ -25,7 +26,7 @@ def _one_tear(B, Fc, src, tgt):
     for i in inner[np.linalg.norm(B[inner] - B[spot], axis=1) > 0.08]:
         if len(dips) < 20 and (not dips or np.linalg.norm(B[dips] - B[i], axis=1).min() > 0.03):
             dips.append(i)
-    was = fit2.drape
+    was, mend, asked = fit2.drape, fit2.even_out, []
 
     def crossing(torn):
         def f(X, Y, *a, **k):
@@ -41,17 +42,22 @@ def _one_tear(B, Fc, src, tgt):
 
     try:
         fit2.drape = crossing(False)
-        (Qa,), _ = fit2.fit([B], [Fc], src, tgt)
+        (Qa,), _ = fit2.fit([B], [Fc], src, tgt, mend=True)
         fit2.drape = crossing(True)
-        (Qb,), _ = fit2.fit([B], [Fc], src, tgt)
+        (Qb,), _ = fit2.fit([B], [Fc], src, tgt, mend=True)
+        fit2.even_out = lambda *a: asked.append(1)
+        (Qc,), _ = fit2.fit([B], [Fc], src, tgt)
     finally:
-        fit2.drape = was
+        fit2.drape, fit2.even_out = was, mend
     move = np.linalg.norm(Qb - Qa, axis=1) * 1000.0
     far = np.linalg.norm(B - B[spot], axis=1) > 0.08
     left = (fit2.lengths(Qb, Et) / np.maximum(lt, 1e-9))[(Et == spot).any(1)].max()
-    return len(dips) >= 10 and not (far & (move > 1)).any() and left < 3, (
-        "%d dips, moved over 1 mm by the tear: %d of %d vertices more than 8 cm from it (most %.2f mm); longest edge at the tear %.1fx"
-        % (len(dips), (far & (move > 1)).sum(), far.sum(), move[far].max(), left)
+    lc = fit2.lengths(Qc, Et)[(Et == spot).any(1)], lt[(Et == spot).any(1)]
+    torn = bool(((lc[0] > 3 * lc[1]) & (lc[0] > lc[1] + 0.003)).any())
+    return len(dips) >= 10 and not (far & (move > 1)).any() and left < 3 and bool(asked) == torn, (
+        "%d dips, moved over 1 mm by the tear: %d of %d vertices more than 8 cm from it (most %.2f mm); longest edge at the tear %.1fx; "
+        "without the repair the finished cloth is %s (%.1fx), the repair is %s"
+        % (len(dips), (far & (move > 1)).sum(), far.sum(), move[far].max(), left, "torn" if torn else "whole", (lc[0] / lc[1]).max(), "asked for" if asked else "not asked for")
     )
 
 
