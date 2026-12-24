@@ -30,6 +30,16 @@ def _stretch(P, Q, F):
     return float((l1[l0 > 1e-3] / l0[l0 > 1e-3]).max())
 
 
+def _point_by_point(*a, **k):
+    """fit2.fit without laying the cloth across the skin's dips (fit2.drape); switched on again whatever happens."""
+    was = fit2.DRAPE
+    try:
+        fit2.DRAPE = 0
+        return fit2.fit(*a, **k)
+    finally:
+        fit2.DRAPE = was
+
+
 def _flips(P, Q, F):
     n0 = np.cross(P[F[:, 1]] - P[F[:, 0]], P[F[:, 2]] - P[F[:, 0]])
     n1 = np.cross(Q[F[:, 1]] - Q[F[:, 0]], Q[F[:, 2]] - Q[F[:, 0]])
@@ -107,9 +117,7 @@ def run(src, tgt, female=True):
     # 2. height-preserving fit: two skins 3.0 and 3.7 mm over the chest keep their heights and their order
     Pc, Nc, Fc = _part(src, 0)
     A, B = Pc + Nc * 0.003, Pc + Nc * 0.0037
-    drape, fit2.DRAPE = fit2.DRAPE, 0  # (point by point: before the cloth is laid across the skin's dips)
-    (Q0a, Q0b), _ = fit2.fit([A, B], [Fc, Fc], src, tgt)
-    fit2.DRAPE = drape
+    (Q0a, Q0b), _ = _point_by_point([A, B], [Fc, Fc], src, tgt)
     ha, hb = fit2.height(Q0a, tgt)[0] * mm, fit2.height(Q0b, tgt)[0] * mm
     h0a = fit2.height(A, src)[0] * mm
     err = np.abs(ha - h0a)
@@ -568,13 +576,12 @@ def run(src, tgt, female=True):
         # 10c. a fine band that also reaches under the bust (the crease): the unfold pass and the valley rule keep the
         #      turned triangles low
         Bu, Fu = band(0.003, 0.035, 0.0, 97, 0.07)
-        (Qbu,), _ = fit2.fit([Bu], [Fu], src, tgt)
-        fu = _flips(Bu, Qbu, Fu)
-        add(
-            "fine band down to under the bust (unfold, valley rule)",
-            fu <= 0.018 * len(Fu),  # (0.013 before the cloth was laid across the dips; Angel 0.017. Whole suits and tops turn fewer than before)
-            "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(0.018 * len(Fu))),
-        )
+        for name, fit, most in (
+            ("fine band down to under the bust (unfold, valley rule)", _point_by_point, 0.013),
+            ("fine band down to under the bust, with the cloth laid across", fit2.fit, 0.018),  # (Angel 0.017)
+        ):
+            fu = _flips(Bu, fit([Bu], [Fu], src, tgt)[0][0], Fu)
+            add(name, fu <= most * len(Fu), "triangles turned %d of %d (limit %d)" % (fu, len(Fu), int(most * len(Fu))))
 
     # 11. gathered cloth in two layers: ruffles 2 cm wide and 3 mm high, a second layer 1 mm above the first
     ruf = 0.003 + 0.0015 * (1 + np.sin(Pc[:, 0] * 314) * np.sin(Pc[:, 1] * 314))
@@ -694,25 +701,28 @@ def run(src, tgt, female=True):
     # 14d. ... and is not lifted over a chest that is not shown: over the normal body it rises above the rest shape
     #      only as far as one of the shown shapes needs (2.0 fit it to Angel's full key = the bare chest, up to 1 cm
     #      higher at the lower-outer breast: the top came through a jacket in game).
-    hr, hs = fit2.height(Qr, tgt)[0], fit2.height(Qs, tgt)[0]
-    need = np.max([np.maximum(0.003 - fit2.height(Qr, sh)[0], 0) for sh in sq_shapes], axis=0)
-    # the engine spreads a lift over the neighbours (SQ_SPREAD): a vertex may rise as far as one within 15 mm needs
-    nb = cKDTree(Qr).query_ball_point(Qr, 0.015)
-    need = np.array([need[i].max() for i in nb])
-    over = (hs - hr) - need
-    add(
-        "squashed shape not lifted over a chest that is not shown",
-        over.max() < 0.0025,  # the squash solve itself, 1 mm before the rest shape bridged the dips (ebbp 2.2 at 12 of 1011 vertices in the crease; 2.0's full-key fit: 6 mm)
-        "largest rise over the normal body beyond what a shown shape needs %.2f mm (%d vertices > 1 mm)"
-        % (over.max() * mm, int((over > 0.001).sum())),
-    )
+    (Q0r,), inf0 = _point_by_point([A], [Fc], src, tgt, deltas=[dA])
+    for name, Qr_, Qs_, most in (
+        ("squashed shape not lifted over a chest that is not shown", Q0r, inf0["squashed"][0], 0.001),  # 1 mm: the squash solve itself (2.0's full-key fit: 6 mm)
+        ("squashed shape not lifted ..., with the cloth laid across", Qr, Qs, 0.0025),  # (ebbp 2.2 at 12 of 1011 vertices, in the crease)
+    ):
+        hr, hs = fit2.height(Qr_, tgt)[0], fit2.height(Qs_, tgt)[0]
+        need = np.max([np.maximum(0.003 - fit2.height(Qr_, sh)[0], 0) for sh in sq_shapes], axis=0)
+        # the engine spreads a lift over the neighbours (SQ_SPREAD): a vertex may rise as far as one within 15 mm needs
+        nb = cKDTree(Qr_).query_ball_point(Qr_, 0.015)
+        need = np.array([need[i].max() for i in nb])
+        over = (hs - hr) - need
+        add(
+            name,
+            over.max() < most,
+            "largest rise over the normal body beyond what a shown shape needs %.2f mm (limit %.1f; %d vertices > 1 mm)"
+            % (over.max() * mm, most * mm, int((over > 0.001).sum())),
+        )
 
     # 15. a soft garment hanging on ONE bone (the same skin weights everywhere) is not a rigid part: it takes the
     #     shape of the new chest
     one = np.tile([3.0, 0, 0, 0, 1.0, 0, 0, 0], (len(A), 1))
-    fit2.DRAPE = 0  # (its height point by point, as in 2)
-    (Qo,), info1 = fit2.fit([A], [Fc], src, tgt, sig=[one])
-    fit2.DRAPE = drape
+    (Qo,), info1 = _point_by_point([A], [Fc], src, tgt, sig=[one])  # (its height, as in 2)
     ho = fit2.height(Qo, tgt)[0] * mm
     add(
         "a soft garment on one bone is not rigid",
