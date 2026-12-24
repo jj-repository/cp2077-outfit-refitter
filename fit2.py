@@ -77,6 +77,10 @@ DRAPE_REST = 0.076  # m: ... then it goes down again by the least room within th
 DRAPE_RIM = 0.038, 0.07, 0.008  # m: ... where it ends within this distance; that runs out over the second into the cloth and is no more than the third (Ishtar: a fold across the top of her butt)
 DRAPE_INK = 0.010  # m: nor under a tattoo layer by a lift of more than this
 DRAPE_SEEN = 0.015  # m: a spot with no cloth on one whole side within this distance is where the garment ends (borders)
+FACE_MOST = 0.02  # m over the skin: no higher is a triangle's corner lifted for the triangle's middle (face_floors)
+EVEN_FROM = 3.0, 0.005  # ... only in a piece with an edge longer than this many times its own length and by this many m than before the drape (measured: bodysuits up to 4.0 mm, the faulty pieces 6.4 .. 13.8 mm)
+BETWEEN = 0.04  # m: a vertex this deep "in" the body isn't hidden under the skin, it lies between two skins (a thong's string between the legs: 71 mm; hidden parts of a bodysuit: 11 .. 23 mm)
+EVEN = 2.0, 1.3, 0.0003  # an edge longer than this many times its own length, and than this many times before the drape, + m, is pulled apart (even_out)
 DRAPE_EDGE = 0.012  # m: an open edge the author let stand further off isn't meant to lie on the skin (a coat's hem)
 DRAPE_CELL = DRAPE_SIZE / 6  # m: the skin's cells this is worked out in
 DRAPE_TIPS = 0.05, 0.10  # m: none this close to the line between the breast / butt tips, in full from the second on
@@ -871,6 +875,45 @@ def drape(X, Y, b, tgt, share, short=None, F=None):
     return O
 
 
+def lengths(X, E):
+    return np.linalg.norm(X[E[:, 0]] - X[E[:, 1]], axis=1)
+
+
+def pulled_apart(X, Y0, Y, E):
+    """Did laying the garment across the dips (Y0 -> Y) pull neighbours apart, because the skin points under them are far
+    from each other (the ring between the cups of a chain bikini: one end over the left breast, one over the right, 1 mm
+    > 14 mm)? A bodysuit's small ones, up to 4 mm in the folds under the breasts, don't count: it stays as it is."""
+    l1 = lengths(Y, E)
+    return bool(((l1 > EVEN_FROM[0] * lengths(X, E)) & (l1 > lengths(Y0, E) + EVEN_FROM[1])).any())
+
+
+def even_out(X, Y0, Y, E, rounds=12):
+    """The move Y0 -> Y (in place) of a garment that it pulls apart is spread evenly over the mesh around the torn edges,
+    over more and more of it until nothing is torn."""
+    most = np.maximum(EVEN[0] * lengths(X, E), EVEN[1] * lengths(Y0, E)) + EVEN[2]
+    Et = np.vstack([E, ties(X, E)])  # (what lies over each other goes along)
+    A = laplacian(len(X), Et)[1]
+
+    def grown(m, torn):
+        m = m.copy()  # (what was evened out before grows along)
+        m[E[torn].ravel()] = 1
+        for _ in range(4):
+            m = np.maximum(m, A @ m > 0)
+        return m
+
+    m, Y1 = np.zeros(len(X)), Y.copy()
+    # what the slide before had torn is no shape to keep (EVE's bodysuit under the breasts: 0.4 mm > 4 mm)
+    k = grown(m, lengths(Y0, E) > EVEN[0] * lengths(X, E) + EVEN[2])
+    if k.any():
+        Y0 = np.where(k[:, None] > 0, solve(X, E, Y0, 1 - k, Y0), Y0)
+    for _ in range(rounds):
+        torn = lengths(Y, E) > most
+        if not torn.any():
+            break
+        m = grown(m, torn)
+        Y[:] = np.where(m[:, None] > 0, solve(Y0, Et, Y1, 1 - m, Y1), Y1)
+
+
 def kabsch(A, B, w=None):
     """Best rigid transform (rotation R, translation t) taking points A onto B: B ~ A @ R.T + t."""
     w = np.ones(len(A)) if w is None else w
@@ -1259,7 +1302,8 @@ def face_floors(Y, Fw, shown, want, cand, authored, kept):
         d = np.where(hs0[c] > 0, np.minimum(fl[c], hs0[c]) - hk[c], 0.0)
         need = (d[:, :, None] * share[None]).max(1)  # (triangles, 3)
         np.maximum.at(up, T[c].ravel(), need.ravel())
-    return np.where(up > 5e-5, hm + up, 0.0)
+    # (a corner this high up already doesn't help: at the neck of the agent jacket one went 57 mm up over its collar)
+    return np.where((up > 5e-5) & (hm < FACE_MOST), np.minimum(hm + up, FACE_MOST), 0.0)
 
 
 def turned(Y, O, Fw, Nx=None):
@@ -1832,13 +1876,19 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
         if share:
             Ys, worst = Y.copy(), stretch(X, Y, inv[F]) + 0.01
             Y += drape(X, Y, b, bc, share, short, inv[F])
+            torn = pulled_apart(X, Ys, Y, E)
             # what is hidden in the body stays hidden: it rises with the cloth beside it, but not out of the skin by itself
             k = np.nonzero(~vis & (h0 < 0))[0]
             if len(k):
                 alone = np.clip((cKDTree(X[vis]).query(X[k])[0] - 0.005) / 0.015, 0, 1) if vis.any() else np.ones(len(k))
+                deep = 0.5 * h0[k]
+                if (h0[k] < -BETWEEN).any():  # only what laying it across the dips raised is taken back (the string was pushed 80 mm away)
+                    deep, torn = np.maximum(deep, height(Ys[k], bc)[0]), True
                 for _ in range(3):
                     h, _, m = height(Y[k], bc)[:3]
-                    Y[k] -= ((h - 0.5 * h0[k]).clip(0) * alone)[:, None] * m
+                    Y[k] -= ((h - deep).clip(0) * alone)[:, None] * m
+            if torn:
+                even_out(X, Ys, Y, E)
             loose = whole_parts(X, lab, rig, RIGID_SIZE)
             for k in loose:  # a hard part or a small loose piece (a buckle, a heart) goes along as one: it isn't bent
                 Rm, t = kabsch(Ys[k], Y[k]) if len(k) > 2 else (np.eye(3), (Y[k] - Ys[k]).mean(0))
