@@ -25,7 +25,7 @@ if (
     except OSError:
         DATA = _OLD_DATA
 
-VERSION = "2.1"  # also in version_info.txt (the exe's properties)
+VERSION = "2.3"  # also in version_info.txt (the exe's properties)
 
 
 CHEST_SHAPES = ("", "natural", "normal")  # 'Chest shape' of an outfit: automatic, natural chest, normal chest

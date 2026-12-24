@@ -497,6 +497,11 @@ Fit details (2.0; `fit2.py`, `refit.ENGINE = 2`, the 1.9 engine stays as
   steps. Every vertex over the chest zone (within 9 cm of a breast tip, fading out to 14 cm) moves that much further
   from (or closer to) the skin, all layers and the squashed shape alike; outside the zone nothing moves. Tighter stops
   at 0.2 mm over every shown chest shape. Unticked or 0.0 is exactly the normal fit.
+- **Calm fit** (2.3, `fit2.drape`): carried at its own height over every skin point, a garment took over 50 - 90 % of the new
+  skin's relief of 0.5 - 1.5 cm (abs, spine, shoulder blades, collarbones). Now its displacement is evened out over 76 mm of
+  skin (`DRAPE_SIZE`; about half of that on breasts and buttocks, which it follows more closely), lifted as evenly where
+  the skin would come closer than it was, then lowered again until it rests on the bumps. Everything over one spot moves
+  alike, so stacked layers keep their order. The price: a little more room over dips.
 - **Chest shape** (`refit_mod(chest=)`, `retag`): the target shape is picked with the same `shape_cage` as for tagged
   outfits: `natural` = the body's `uncovered` shape (EVE: `hyst_boobs_nipple`) for meshes over the chest (`on_chest`),
   `normal` = no add-on. The source shape stays what the outfit's tag says. The game picks the chest by the
