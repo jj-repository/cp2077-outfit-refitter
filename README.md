@@ -3,7 +3,8 @@
 Make clothing mods fit the body mod you use, yourself, in a few clicks.
 
 It supports the normal (vanilla) body and these body mods for female V: **Hyst Angel**, **EVE**, **EBB** and **EBBP** (each EBB
-also with **RB**), and **Siren** (also with Cinch). In every direction: vanilla → body mod, body mod → vanilla, and one body
+also with **RB**), **Siren** (also with Cinch), **RB**, **VTK Vanilla HD Small Breasts** and **Big Breasts**, **Flat Chest**, **SLIM THIN**,
+**Solo Body 2.0**, **Solo Ultimate**, **LUSH**, **ELEGY** and **VTK Ishtar**. In every direction: vanilla → body mod, body mod → vanilla, and one body
 mod → another.
 
 ## Quick start
@@ -284,6 +285,15 @@ To add or improve a language, copy `lang/en.json` to `lang/<code>.json` (for exa
   [EBB](https://www.nexusmods.com/cyberpunk2077/mods/4654) (also with RB),
   [EBBP](https://www.nexusmods.com/cyberpunk2077/mods/9083) (also with RB),
   [Siren](https://www.nexusmods.com/cyberpunk2077/mods/26927),
+  [RB](https://www.nexusmods.com/cyberpunk2077/mods/4420),
+  [VTK Small / Big Breasts](https://www.nexusmods.com/cyberpunk2077/mods/7482) by xBaebsae,
+  [Flat Chest](https://www.nexusmods.com/cyberpunk2077/mods/6883) by Na and Wash,
+  [SLIM THIN](https://www.nexusmods.com/cyberpunk2077/mods/33451) by mizzydizzy,
+  [Solo Body 2.0](https://www.nexusmods.com/cyberpunk2077/mods/15869) by Zosoab70 and AllKnowingLion,
+  [Solo Ultimate](https://www.nexusmods.com/cyberpunk2077/mods/6944) by Zosoab70,
+  [LUSH](https://www.nexusmods.com/cyberpunk2077/mods/4901) by AllKnowingLion,
+  [ELEGY](https://www.nexusmods.com/cyberpunk2077/mods/19821) by IWBLTATT,
+  [VTK Ishtar](https://www.nexusmods.com/cyberpunk2077/mods/24846) by DISCO,
   [VTK Vanilla HD](https://www.nexusmods.com/cyberpunk2077/mods/7054),
   [refit resources](https://www.nexusmods.com/cyberpunk2077/mods/17544).
 - **The WolvenKit team** for [WolvenKit](https://github.com/WolvenKit/WolvenKit) (GPL-3.0), which does all
@@ -674,11 +684,11 @@ python outfit_refitter.py --game-clothes t0_005 "trench coat" --body eve [--cove
 
 `--body`: the body to refit to; `--from`: the body the outfit is made for (any key of `bodies.json`; default
 `vanilla`); `--body-file TAG=FILE`: a body's `.archive` or download when it is not installed in the game;
-`slimthin` (SLIM THIN, Nexus 33451: one entry for its VTK and its KS-UV download) is not offered in the window yet;
-`rb` (Hyst RB "More Realistic Butt", Nexus 4420) is not offered in the window yet;
-`small` (VTK Vanilla HD Small Breasts, Nexus 7482; set the character creator's breast size to small, and install the Small Bodytag, Nexus 19286) is not offered in the window yet;
-`big` (VTK Vanilla HD Big Breasts, Nexus 7482; the same with big and the Big Bodytag) is not offered in the window yet;
-`flat` (Flat Chest, Nexus 6883: one entry for its vanilla and its KS-UV download) is not offered in the window yet;
+`slimthin` (SLIM THIN, Nexus 33451: one entry for its VTK and its KS-UV download);
+`rb` (Hyst RB "More Realistic Butt", Nexus 4420);
+`small` (VTK Vanilla HD Small Breasts, Nexus 7482; set the character creator's breast size to small, and install the Small Bodytag, Nexus 19286);
+`big` (VTK Vanilla HD Big Breasts, Nexus 7482; the same with big and the Big Bodytag);
+`flat` (Flat Chest, Nexus 6883: one entry for its vanilla and its KS-UV download);
 `freyja` (The Body Of Freyja, Nexus 10783; it has no body tag, so its refits replace the outfit's normal files) is not offered in the window yet;
 `--game-clothes NAME ...`: clothes of the game itself, by a part of their name in `--list` or of an item's name in the
 game (`--new`: only those of patch 2.5); `--replace-own`: also refit and replace the outfit's own version for that body; `--copy-moves`: clothes move with the body. Bodies with the switch `weights_differ` (Ishtar, ELEGY, Songbird, Lush, Freyja) always get it.

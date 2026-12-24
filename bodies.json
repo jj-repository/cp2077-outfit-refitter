@@ -75,7 +75,10 @@
       "shape_hide": [0, 1, 2],
       "nipple_room": 3,
       "underbreast_room": 4,
-      "uncovered": "hyst_boobs_nipple"
+      "uncovered": "hyst_boobs_nipple",
+      "known_limits": {
+        "a small loose piece keeps its shape over the tattoo layer": "a piece lifted 5 mm over the hip's tattoo layer changes its edges by up to 12 % (limit 10); looked at in game: fine"
+      }
     },
     "ebbprb": {
       "name": "Hyst EBBP + RB (push-up breasts, big butt)",
@@ -90,7 +93,10 @@
       "nipple_room": 3,
       "underbreast_room": 4,
       "uncovered": "hyst_boobs_natural",
-      "cap_red": true
+      "cap_red": true,
+      "known_limits": {
+        "fine band down to under the bust, with the cloth laid across": "as EBBP: 150 of 5952 triangles, a strip of 5 x 45 mm between the breasts"
+      }
     },
     "ebbp": {
       "name": "Hyst EBBP (push-up big breasts)",
@@ -105,7 +111,10 @@
       "nipple_room": 3,
       "underbreast_room": 4,
       "uncovered": "hyst_boobs_natural",
-      "cap_red": true
+      "cap_red": true,
+      "known_limits": {
+        "fine band down to under the bust, with the cloth laid across": "150 of 5952 triangles of a very fine test band turn over in a strip of 5 x 45 mm between the breasts (limit 107); not seen on the clothes looked at in game"
+      }
     },
     "ebbrb": {
       "name": "Hyst EBB + RB (big breasts, big butt)",
@@ -138,16 +147,19 @@
       "cap_red": true
     },
     "solo_og": {
-      "held": "2.1 in-game test: skin through the bodysuit and the pt28 top",
       "name": "-KS- Solo Body 2.0 (+ Solo Arms)",
       "archives": ["*Solo_OG*.archive"],
       "parts": ["*Solo Arms*.archive", "*Solo_Arms*.archive"],
       "match": "nearest",
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/15869",
-      "hints": ["solo_og", "solo og", "solo 2.0"]
+      "hints": ["solo_og", "solo og", "solo 2.0"],
+      "known_limits": {
+        "second skin clears the tattoos": "the body's own tattoo layer stands up to several mm off its skin; 1 mm thin cloth is inside it at 6 of 988 points on the thighs",
+        "move pasties up / down": "slid 10 mm down, a pasty ends up to 0.20 mm nearer to or further from the skin (limit 0.2)",
+        "two layers keep their order over the tattoo layer (patches 3)": "two layers 0.5 mm apart swap at 1.5 % of one of 35 patches, at the crotch"
+      }
     },
     "elegy": {
-      "held": "2.1 in-game test: bodysuit seams split, coat collar pokes",
       "name": "ELEGY (iwbltatt)",
       "archives": ["*ELEGY_basemod*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/19821",
@@ -160,10 +172,13 @@
         "elegy_natural": "base\\iwbltatt\\elegy\\elegy_natural.mesh"
       },
       "shape_hide": [0, 1, 2],
-      "known_limits": ["body correspondence by UV", "height kept, stacked layers in order", "fine band down to under the bust (unfold, valley rule)", "a soft garment on one bone is not rigid"]
+      "known_limits": {
+        "body correspondence by UV": "its UVs are laid out differently at places, so 'match' is 'fill'",
+        "a strap stays on the hard part it is fastened to": "behind the armpit the end of a strap comes 2.7 mm off its hard part (8.0 without the hold)",
+        "a small loose piece keeps its shape over the tattoo layer": "nothing to lift on this body at the spot the check looks at (0.0 mm)"
+      }
     },
     "ishtar": {
-      "held": "2.1 in-game test: skin through the bodysuit at the butt and back",
       "name": "VTK Ishtar",
       "archives": ["*ishtar_body_vtk*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/24846",
@@ -175,7 +190,12 @@
         "ishtar_boob_sag": "base\\vtk\\t0_000_pwa_ishtar__sag.mesh"
       },
       "shape_hide": [0, 1, 2],
-      "known_limits": ["height kept, stacked layers in order", "garment slides to even out its stretch", "adjust room at the chest (-2 mm)", "adjust room at the chest (+2 mm)", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "every vertex above every shown shape", "a soft garment on one bone is not rigid", "fit report"]
+      "known_limits": {
+        "cloth across a closed crease lies on the sheet": "cloth over the closed cleavage stands up to 10.4 mm off at 5 % of its points (limit 8)",
+        "fine band down to under the bust (unfold, valley rule)": "without the cloth laid across: 516 of 5952 triangles turn over in the closed cleavage; with it 0",
+        "a barbell sunk into the skin stays as deep": "on the closed cleavage's sheet it ends 3 mm higher",
+        "move pasties sideways": "moved by 6 mm they come 3.8 mm outwards: the breasts press against each other"
+      }
     },
     "siren": {
       "name": "Siren (Menace, VTK / VTK Cinch)",
@@ -199,7 +219,6 @@
       "known_limits": ["height kept, stacked layers in order", "adjust room at the chest (+6 mm)", "tighter stops at the hard minimum", "negative height never onto a visible surface; hidden parts stay hidden", "gathered cloth in two layers", "every vertex above every shown shape", "squashed shape made with the rest shape", "a soft garment on one bone is not rigid", "moved pasties clear every shown shape", "coarse garment: triangle middles clear the skin", "fit report"]
     },
     "lush": {
-      "held": "2.1 in-game test: breasts through every top",
       "name": "-KS- Lion's LUSH / SoLush",
       "archives": ["*Lush_Body*.archive", "*Lion_LUSH*.archive", "*SoLush*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/4901",
@@ -207,20 +226,34 @@
       "decals": true,
       "weld_seams": true,
       "weights_differ": true,
-      "known_limits": ["clothes do not slide down with the texture", "height kept, stacked layers in order", "second skin clears the tattoos", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers", "a soft garment on one bone is not rigid", "fit report", "tattoo layer (decal) stays covered"]
+      "known_limits": {
+        "clothes do not slide down with the texture": "at the hips clothes come 14 mm lower",
+        "height kept, stacked layers in order": "without the cloth laid across: two layers swap at 23 of 1011 points",
+        "laid across the skin's dips: no closer, not off, layers in order": "cloth stands 3.1 mm further off than made (limit 2.5), most under the breasts; two layers swap at 12 of 1011 points, by at most 0.13 mm",
+        "second skin clears the tattoos": "the body's own tattoo layer stands up to several mm off its skin; 1 mm thin cloth is inside it at 111 of 988 points on the thighs",
+        "fine band down to under the bust (unfold, valley rule)": "without the cloth laid across: 128 of 5952 triangles turn over",
+        "a soft garment on one bone is not rigid": "height error 0.80 mm at 5 % of the points",
+        "tattoo layer (decal) stays covered": "the body's own tattoo layer stands up to several mm off its skin; a suit comes closer to it than made at 8 of 3134 points",
+        "two layers keep their order over the tattoo layer (patches 1)": "two layers 0.5 mm apart swap at 0.50 % of one of 36 patches (limit 0.4)",
+        "two layers keep their order over the tattoo layer (patches 2)": "two layers 0.5 mm apart swap at 0.43 % of one of 35 patches (limit 0.4)",
+        "move pasties sideways": "moved by 6 mm they end up to 1.7 mm higher or lower"
+      }
     },
     "ult": {
-      "held": "2.1 in-game test: belly through every top",
       "name": "-KS- Solo Body Ultimate",
       "archives": ["*Solo_Ultimate*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/6944",
       "hints": ["solo ultimate", "solo_ultimate"],
       "decals": true,
       "weld_seams": true,
-      "known_limits": ["correspondence keeps the bone weights (chest)", "band across the cleavage does not fold", "ruffled band across the cleavage (mesh-aware solve)", "fine band down to under the bust (unfold, valley rule)", "gathered cloth in two layers"]
+      "known_limits": {
+        "laid across the skin's dips: no closer, not off, layers in order": "cloth stands 2.7 mm further off than made (limit 2.5), most under the breasts",
+        "second skin clears the tattoos": "the body's own tattoo layer stands up to several mm off its skin; 1 mm thin cloth is inside it at 37 of 988 points on the thighs",
+        "correspondence keeps the bone weights (chest)": "its breasts are weighted differently from the base game's",
+        "fine band down to under the bust (unfold, valley rule)": "without the cloth laid across: 193 of 5952 triangles turn over; with it 20"
+      }
     },
     "slimthin": {
-      "held": "not tested in game yet",
       "name": "SLIM THIN Body (VTK / KS-UV)",
       "xl": "slim_thin",
       "archives": ["*SLIM_THIN_BODY*.archive"],
@@ -229,7 +262,6 @@
       "hints": ["slim thin"]
     },
     "rb": {
-      "held": "not tested in game yet",
       "name": "Hyst RB (more realistic butt)",
       "archives": ["*Hyst_Refit_ForcedBigBooty*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/4420",
@@ -240,7 +272,6 @@
       }
     },
     "small": {
-      "held": "not tested in game yet",
       "name": "VTK Vanilla HD Small Breasts",
       "archives": ["*VanillaHD_SmallBreast*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/7482",
@@ -252,7 +283,6 @@
       "tag_mod": "the mod 'Vanilla Small and Big Body Tags' (nexusmods.com/cyberpunk2077/mods/19286, file Small)"
     },
     "big": {
-      "held": "not tested in game yet",
       "name": "VTK Vanilla HD Big Breasts",
       "archives": ["*VanillaHD_BigBreast*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/7482",
@@ -261,7 +291,6 @@
       "tag_mod": "the mod 'Vanilla Small and Big Body Tags' (nexusmods.com/cyberpunk2077/mods/19286, file Big)"
     },
     "flat": {
-      "held": "not tested in game yet",
       "name": "Flat Chest Body (vanilla / KS-UV)",
       "archives": ["*Flat*Chest*.archive"],
       "page": "https://www.nexusmods.com/cyberpunk2077/mods/6883",

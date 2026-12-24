@@ -1973,7 +1973,7 @@ def guess_body(texts, use=()):
             return m.group(2 if m.re.groups else 0), tag
     for t in texts:  # another body; 'Eve' / 'angel' that aren't hints above (e.g. a character's name) don't count
         for m in VARIANT_BODY.finditer(t):
-            if says_body(t, m) and (m.group(2).lower() not in tags or bodies()["bodies"][m.group(2).lower()].get("held")):
+            if says_body(t, m) and (m.group(2).lower() not in tags or bodies()["bodies"][m.group(2).lower()].get("held") or m.group(2).lower() in bodies()["ordinary_words"]):
                 return m.group(2), None
     return None
 
