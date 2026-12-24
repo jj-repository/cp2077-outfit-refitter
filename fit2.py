@@ -1731,7 +1731,7 @@ def squashed(X, Y, dW, ns, nt, bs, shown, A, lab, rigid, Fw=None):
     return Ys
 
 
-def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None, ink=None, mend=False):
+def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift=0.0, deltas=None, slide_ok=None, anchor=None, judge=None, ink=None, mend=False, lay=True):
     """Refit the primitives of one LOD of one mesh. Ps: [positions], Fs: [triangles (m, 3) per primitive or None],
     src / tgt: body specs (the shapes the garment was made for / is made for), shown: target body shapes the
     garment must clear (default: tgt), src_shown: [per primitive: height of each vertex over the source body as
@@ -1746,6 +1746,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
     ink: V's tattoo / scar decal layers shown on the target (refit.decal_layer) or None: every vertex keeps its original
     gap over the base game's layer (TATTOO over the source skin; INK_MIN .. INK_GAP) over them too.
     mend: even_out where the drape pulled the cloth apart (set by the fit itself, when it ends up torn without).
+    lay: False = not across the skin's small dips (drape): for a second fit that only clears (refit.shift_aside).
     -> ([new positions], info: dict with 'lifted' (mask per primitive), 'rot' (rotation per vertex, per primitive),
     'rigid' (number of rigid parts), 'bound' (vertices placed by their own height), 'slid' (True, False, or
     'too big' when the sliding solve was skipped), 'squashed' ([squashed positions per primitive] or None))."""
@@ -1901,7 +1902,7 @@ def fit(Ps, Fs, src, tgt, shown=None, src_shown=None, sig=None, extra=0.0, shift
                 Y += way * (zone * np.clip(1.5 - np.abs(h0) / 0.01, 0, 1) * (hold == 0))[:, None]
         # across the skin's small dips, unless the garment lies so close that it shows every one anyway (a stocking, a pasty)
         close, (lo, hi) = h0[vis & (h0 > 0) & (h0 < 0.015)], DRAPE_TIGHT
-        share = DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1) if not jewel and len(close) else 0
+        share = DRAPE * np.clip((np.median(close) - lo) / (hi - lo), 0, 1) if lay and not jewel and len(close) else 0
         lab, rig = rigid_parts(
             len(X), E, None if sig is None else np.vstack(sig)[first]
         )

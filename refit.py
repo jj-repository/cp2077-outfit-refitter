@@ -1244,7 +1244,7 @@ def shift_aside(Ps, Qs, Fs, info, tgt, shown, out, ink):
         _, q, nz, _ = fit2.height(fit2.rotate(Y0[m] - p0, np.tile(n0, (k, 1)), np.tile(n, (k, 1))) + p, bt)
         Y[m] = q + nz * fit2.height(Y0[m], bt)[0][:, None]
         turn[m] = fit2.rotate(np.eye(3), np.tile(n0, (3, 1)), np.tile(n, (3, 1))).T
-    new, more = fit2.fit(np.split(Y, cut), Fs, tgt, tgt, shown, slide_ok=False, ink=ink)
+    new, more = fit2.fit(np.split(Y, cut), Fs, tgt, tgt, shown, slide_ok=False, ink=ink, lay=False)  # only clears: laid across the dips once already
     sq = info.get("squashed")
     for i, (Q, t) in enumerate(zip(new, np.split(turn, cut))):
         info["rot"][i] = more["rot"][i] @ t @ info["rot"][i]
